@@ -2,6 +2,8 @@ import os
 import re
 import random
 import sqlite3
+import math
+from rank_card import generate_rank_card
 from datetime import datetime, timedelta
 import discord
 from discord import app_commands
@@ -76,6 +78,13 @@ def init_db():
         )''')
         migrate_market_db(cursor)
         conn.commit()
+        
+        cursor.execute('''CREATE TABLE IF NOT EXISTS levels (
+    		user_id INTEGER PRIMARY KEY,
+    		guild_id INTEGER NOT NULL,
+    		xp INTEGER DEFAULT 0,
+    		level INTEGER DEFAULT 0
+		)''')
 
 
 init_db()
@@ -344,6 +353,95 @@ async def serverinfo_command(interaction: discord.Interaction):
 async def set_server_info_command(interaction: discord.Interaction):
     await interaction.response.send_modal(ServerInfoModal(get_text_setting(SERVER_INFO_KEY)))
 
+@bot.tree.command(name="rank", description="Lorem ipsum")
+@discord.app_commands.describe(user="Select user (opsional)")
+async def rank_command(interaction: discord.Interaction, user: discord.Member = None):
+    target_user = user or interaction.user
+    await interaction.response.defer() # Loading state karena generate gambar butuh waktu
+
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        # Ambil data user
+        row = cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?", (target_user.id, interaction.guild.id)).fetchone()
+        
+        if not row:
+            return await interaction.followup.send(f"{target_user.mention} belum punya XP. Mulai ngobrol dong!")
+        
+        current_xp, current_level = row
+        max_xp = get_xp_for_level(current_level)
+
+        # Hitung Rank berdasarkan level tertinggi, jika sama lihat XP terbanyak
+        rank_row = cursor.execute('''
+            SELECT user_id FROM levels 
+            WHERE guild_id = ? 
+            ORDER BY level DESC, xp DESC
+        ''', (interaction.guild.id,)).fetchall()
+        
+        user_ids = [r[0] for r in rank_row]
+        rank = user_ids.index(target_user.id) + 1 if target_user.id in user_ids else len(user_ids)
+        total_users = len(user_ids)
+
+    # Panggil fungsi pembuat gambar
+    image_buffer = await generate_rank_card(target_user, current_level, current_xp, max_xp, rank, total_users)
+
+    # Kirim ke Discord
+    file = discord.File(fp=image_buffer, filename="rank.png")
+    
+    embed = discord.Embed(color=discord.Color.purple())
+    embed.set_image(url="attachment://rank.png")
+    
+    await interaction.followup.send(file=file, embed=embed)
+
+def get_xp_for_level(level):
+    # Rumus XP: Semakin tinggi level, semakin banyak XP yang dibutuhkan
+    return 100 * (level ** 2) + 100
+
+# Modifikasi event on_message yang sudah ada
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+
+    # --- SISTEM XP ---
+    if message.guild:
+        with sqlite3.connect(DB_NAME) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
+            (message.author.id, message.guild.id))
+            row = cursor.fetchone()
+
+            if not row:
+                cursor.execute("INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?)",
+                (message.author.id, message.guild.id, 10, 0))
+                conn.commit()
+            else:
+                current_xp, current_level = row
+                new_xp = current_xp + random.randint(15, 25) # Dapat 15-25 XP per pesan
+                
+                # Cek apakah naik level
+                if new_xp >= get_xp_for_level(current_level):
+                    new_level = current_level + 1
+                    new_xp = new_xp - get_xp_for_level(current_level)
+                    
+                    # Notifikasi Level Up
+                    await message.channel.send(f"**{message.author.display_name}**, you level up to *;;*Level {new_level}**!", delete_after=10)
+                else:
+                    new_level = current_level
+
+                cursor.execute("UPDATE levels SET xp = ?, level = ? WHERE user_id = ? AND guild_id = ?",
+                (new_xp, new_level, message.author.id, message.guild.id))
+                conn.commit()
+    # --- AKHIR SISTEM XP ---
+
+    if message.guild is None:
+        if message.content.strip().lower() == "abort":
+            # ... (kode abort bawaanmu)
+            return
+
+    if await handle_chat(bot, message):
+        return
+
+    await bot.process_commands(message)
 
 # ROLE PICKER
 class RoleSelectMenu(discord.ui.Select):
