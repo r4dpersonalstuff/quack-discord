@@ -20,8 +20,8 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, get_guild_setting, set_guild_setting, get_work_config,
-    format_work_config, WORK_COOLDOWN_KEY, WORK_MIN_KEY, WORK_MAX_KEY
+    LEADERBOARD_CHANNEL_KEY, get_guild_setting, set_guild_setting, update_work_config,
+    format_work_config
 )
 
 intents = discord.Intents.default()
@@ -503,25 +503,9 @@ async def leaderboard_command(interaction: discord.Interaction):
     work_max="Maximum Bobux earned per shift"
 )
 async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
-    # Nilai yang tidak diisi memakai nilai yang sedang berlaku, supaya validasi tetap konsisten
-    _, current_min, current_max = get_work_config(interaction.guild.id)
-    new_min = work_min if work_min is not None else current_min
-    new_max = work_max if work_max is not None else current_max
-
-    if any(v is not None and v < 0 for v in (work_cooldown_minutes, work_min, work_max)):
-        return await interaction.response.send_message("Values must be 0 or higher.", ephemeral=True)
-    if new_min > new_max:
-        return await interaction.response.send_message(
-            f"Minimum income cannot be higher than maximum ({new_min:,} - {new_max:,}).", ephemeral=True
-        )
-
-    for key, value in (
-        (WORK_COOLDOWN_KEY, work_cooldown_minutes),
-        (WORK_MIN_KEY, work_min),
-        (WORK_MAX_KEY, work_max)
-    ):
-        if value is not None:
-            set_guild_setting(interaction.guild.id, key, value)
+    error = update_work_config(interaction.guild.id, work_cooldown_minutes, work_min, work_max)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
 
     await interaction.response.send_message(
         f"Economy config\n{format_work_config(interaction.guild.id)}", ephemeral=True
@@ -820,6 +804,8 @@ async def settings_command(interaction: discord.Interaction):
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
 
+    leaderboard_status = get_status(leaderboard_id) if leaderboard_id else "Not Set (allowed everywhere)"
+
     embed = discord.Embed(
         title=f"Server config for {interaction.guild.name}",
         color=discord.Color.dark_theme()
@@ -832,7 +818,7 @@ async def settings_command(interaction: discord.Interaction):
         "FHD Channel (Buy / Hire)\n"
         f"Channels: {get_status(fhd_id)}\n\n"
         "Leaderboard Channel (/leaderboard)\n"
-        f"Channels: {get_status(leaderboard_id) if leaderboard_id else 'Not Set (allowed everywhere)'}\n\n"
+        f"Channels: {leaderboard_status}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"

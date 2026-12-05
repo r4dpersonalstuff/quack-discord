@@ -156,6 +156,27 @@ def get_work_config(guild_id: int):
     return max(0, cooldown), min(low, high), max(low, high)
 
 
+def update_work_config(guild_id: int, cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
+    """Simpan setting kerja untuk satu server. Return pesan error, atau None kalau berhasil."""
+    _, current_min, current_max = get_work_config(guild_id)
+    new_min = current_min if work_min is None else work_min
+    new_max = current_max if work_max is None else work_max
+
+    if any(v is not None and v < 0 for v in (cooldown_minutes, work_min, work_max)):
+        return "Values must be 0 or higher."
+    if new_min > new_max:
+        return f"Minimum income cannot be higher than maximum ({new_min:,} - {new_max:,})."
+
+    for key, value in (
+        (WORK_COOLDOWN_KEY, cooldown_minutes),
+        (WORK_MIN_KEY, work_min),
+        (WORK_MAX_KEY, work_max)
+    ):
+        if value is not None:
+            set_guild_setting(guild_id, key, value)
+    return None
+
+
 def work_shift(user_id: int, guild_id: int):
     """Return (earned, None) on success or (None, ready_at) while on cooldown."""
     cooldown_minutes, work_min, work_max = get_work_config(guild_id)
