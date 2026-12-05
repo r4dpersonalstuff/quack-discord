@@ -208,7 +208,7 @@ async def on_message(message: discord.Message):
                     new_xp = new_xp - get_xp_for_level(current_level)
 
                     # Notifikasi Level Up
-                    await message.channel.send(f"**{message.author.display_name}**, you level up to *;;*Level {new_level}**!", delete_after=10)
+                    await message.channel.send(f"**{message.author.display_name}**, you level up to **Level {new_level}**!", delete_after=10)
                 else:
                     new_level = current_level
 
