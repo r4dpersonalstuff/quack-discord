@@ -175,6 +175,7 @@ async def on_message(message: discord.Message):
     if message.author.bot:
         return
 
+    # DM: batalkan proses listing marketplace
     if message.guild is None:
         if message.content.strip().lower() == "abort":
             embed = discord.Embed(
@@ -184,6 +185,37 @@ async def on_message(message: discord.Message):
             )
             await message.channel.send(embed=embed)
             return
+
+    # --- SISTEM XP ---
+    if message.guild:
+        with sqlite3.connect(DB_NAME) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
+            (message.author.id, message.guild.id))
+            row = cursor.fetchone()
+
+            if not row:
+                cursor.execute("INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?)",
+                (message.author.id, message.guild.id, 10, 0))
+                conn.commit()
+            else:
+                current_xp, current_level = row
+                new_xp = current_xp + random.randint(15, 25) # Dapat 15-25 XP per pesan
+
+                # Cek apakah naik level
+                if new_xp >= get_xp_for_level(current_level):
+                    new_level = current_level + 1
+                    new_xp = new_xp - get_xp_for_level(current_level)
+
+                    # Notifikasi Level Up
+                    await message.channel.send(f"**{message.author.display_name}**, you level up to *;;*Level {new_level}**!", delete_after=10)
+                else:
+                    new_level = current_level
+
+                cursor.execute("UPDATE levels SET xp = ?, level = ? WHERE user_id = ? AND guild_id = ?",
+                (new_xp, new_level, message.author.id, message.guild.id))
+                conn.commit()
+    # --- AKHIR SISTEM XP ---
 
     if await handle_chat(bot, message):
         return
@@ -395,53 +427,6 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
 def get_xp_for_level(level):
     # Rumus XP: Semakin tinggi level, semakin banyak XP yang dibutuhkan
     return 100 * (level ** 2) + 100
-
-# Modifikasi event on_message yang sudah ada
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot:
-        return
-
-    # --- SISTEM XP ---
-    if message.guild:
-        with sqlite3.connect(DB_NAME) as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
-            (message.author.id, message.guild.id))
-            row = cursor.fetchone()
-
-            if not row:
-                cursor.execute("INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?)",
-                (message.author.id, message.guild.id, 10, 0))
-                conn.commit()
-            else:
-                current_xp, current_level = row
-                new_xp = current_xp + random.randint(15, 25) # Dapat 15-25 XP per pesan
-                
-                # Cek apakah naik level
-                if new_xp >= get_xp_for_level(current_level):
-                    new_level = current_level + 1
-                    new_xp = new_xp - get_xp_for_level(current_level)
-                    
-                    # Notifikasi Level Up
-                    await message.channel.send(f"**{message.author.display_name}**, you level up to *;;*Level {new_level}**!", delete_after=10)
-                else:
-                    new_level = current_level
-
-                cursor.execute("UPDATE levels SET xp = ?, level = ? WHERE user_id = ? AND guild_id = ?",
-                (new_xp, new_level, message.author.id, message.guild.id))
-                conn.commit()
-    # --- AKHIR SISTEM XP ---
-
-    if message.guild is None:
-        if message.content.strip().lower() == "abort":
-            # ... (kode abort bawaanmu)
-            return
-
-    if await handle_chat(bot, message):
-        return
-
-    await bot.process_commands(message)
 
 # ROLE PICKER
 class RoleSelectMenu(discord.ui.Select):
