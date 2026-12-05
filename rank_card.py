@@ -12,15 +12,14 @@ STATUS_BORDER_COLORS = {
 }
 
 
-# Cari ukuran font terbesar (mulai dari start_size, turun 1px) yang lebarnya masih muat di max_width
-def _fit_font(font_path, text, start_size, min_size, max_width):
-    size = start_size
-    while size > min_size:
-        font = ImageFont.truetype(font_path, size)
-        if font.getlength(text) <= max_width:
-            return font
-        size -= 1
-    return ImageFont.truetype(font_path, min_size)
+# Potong teks yang terlalu panjang dengan elipsis agar tidak menabrak bagian lain kartu
+def _truncate(font, text, max_width):
+    if font.getlength(text) <= max_width:
+        return text
+    ellipsis = "…"
+    while text and font.getlength(text + ellipsis) > max_width:
+        text = text[:-1]
+    return f"{text}{ellipsis}" if text else ellipsis
 
 
 async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None):
@@ -60,29 +59,33 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
         font_name = ImageFont.truetype("Poppins-Bold.ttf", 45)
         font_stats = ImageFont.truetype("Poppins-Bold.ttf", 30)
         font_xp = ImageFont.truetype("Poppins-Regular.ttf", 20)
+        font_label = ImageFont.truetype("Poppins-Regular.ttf", 22)   # label RANK/LEVEL (kecil)
+        font_value = ImageFont.truetype("Poppins-Bold.ttf", 32)      # angka (sedikit lebih besar)
     except IOError:
         # Fallback jika font tidak ditemukan
         font_username = ImageFont.load_default()
         font_name = ImageFont.load_default()
         font_stats = ImageFont.load_default()
         font_xp = ImageFont.load_default()
+        font_label = ImageFont.load_default()
+        font_value = ImageFont.load_default()
 
     # 4. Gambar Teks (Username, Rank, Level)
-    # Username
-    draw.text((250, 90), user.display_name, font=font_username, fill=(255, 255, 255, 255))
-    
-    # Rank
-    draw.text((700, 60), f"RANK #{rank}", font=font_stats, fill=(200, 200, 200, 255))
-    # Level (rata kanan, font mengecil otomatis agar tidak terpotong tepi kanan gambar)
-    level_text = f"LEVEL {level}"
-    rank_width = draw.textlength(f"RANK #{rank}", font=font_stats)
-    level_max_width = max(975 - (700 + rank_width) - 10, 1)  # sisa ruang di kanan teks RANK
-    try:
-        font_level = _fit_font("Poppins-Bold.ttf", level_text, 45, 16, level_max_width)
-    except OSError:
-        font_level = ImageFont.load_default()
-    level_x = 975 - draw.textlength(level_text, font=font_level)
-    draw.text((level_x, 40), level_text, font=font_level, fill=(170, 100, 255, 255))
+    # Username (dipotong dengan elipsis agar tidak menabrak blok RANK di kanan)
+    username_text = _truncate(font_username, user.display_name, 430)
+    draw.text((250, 90), username_text, font=font_username, fill=(255, 255, 255, 255))
+
+    # Rank & Level: pola sama (label kecil regular di atas, angka bold lebih besar di bawahnya)
+    rank_value = f"#{rank}"
+    level_value = str(level)
+
+    draw.text((700, 44), "RANK", font=font_label, fill=(200, 200, 200, 255))
+    draw.text((700, 74), rank_value, font=font_value, fill=(200, 200, 200, 255))
+
+    draw.text((975 - draw.textlength("LEVEL", font=font_label), 44), "LEVEL",
+              font=font_label, fill=(170, 100, 255, 255))
+    draw.text((975 - draw.textlength(level_value, font=font_value), 74), level_value,
+              font=font_value, fill=(170, 100, 255, 255))
 
     # 5. Gambar Progress Bar (XP)
     bar_x, bar_y = 250, 180
@@ -101,15 +104,19 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
 
     # Foreground Bar (Biru muda)
     if current_bar_width > 0:
-        # Gambar bagian biru muda dengan ujung membulat
+        # Radius dibatasi setengah lebar bar agar ujungnya tetap rapi saat XP masih sedikit
+        fill_radius = min(bar_radius, current_bar_width // 2)
         draw.rounded_rectangle(
             (bar_x, bar_y, bar_x + current_bar_width, bar_y + bar_height), 
-            radius=bar_radius, fill=(102, 204, 255, 255) # Warna biru muda
+            radius=fill_radius, fill=(102, 204, 255, 255) # Warna biru muda
         )
 
-    # Teks XP di atas bar
-    xp_text = f"{current_xp:,} / {max_xp:,} XP"
-    draw.text((bar_x + bar_width - 200, bar_y - 30), xp_text, font=font_xp, fill=(200, 200, 200, 255))
+    # Teks XP + persentase di atas bar (rata kanan dengan ujung bar)
+    xp_text = f"{current_xp:,} / {max_xp:,} XP  ·  {round(progress * 100)}%"
+    draw.text(
+        (bar_x + bar_width - draw.textlength(xp_text, font=font_xp), bar_y - 30),
+        xp_text, font=font_xp, fill=(200, 200, 200, 255)
+    )
 
     # Simpan gambar ke dalam buffer memory
     buffer = io.BytesIO()
