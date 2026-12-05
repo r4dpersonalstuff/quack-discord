@@ -1,7 +1,7 @@
 import io
 import aiohttp
 import discord
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 # Warna border avatar sesuai status user
 STATUS_BORDER_COLORS = {
@@ -22,6 +22,24 @@ def _truncate(font, text, max_width):
     return f"{text}{ellipsis}" if text else ellipsis
 
 
+# Avatar pengganti kalau unduhan avatar gagal: kotak abu-abu berisi inisial nama
+def _placeholder_avatar(size, initial=""):
+    avatar = Image.new("RGBA", (size, size), (60, 63, 75, 255))
+    if not initial:
+        return avatar
+    try:
+        font = ImageFont.truetype("Poppins-Bold.ttf", size // 2)
+        text_draw = ImageDraw.Draw(avatar)
+        left, top, right, bottom = text_draw.textbbox((0, 0), initial.upper(), font=font)
+        text_draw.text(
+            ((size - (right - left)) / 2 - left, (size - (bottom - top)) / 2 - top),
+            initial.upper(), font=font, fill=(200, 204, 212, 255)
+        )
+    except (OSError, ValueError):
+        pass
+    return avatar
+
+
 async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None):
     # 1. Siapkan Kanvas Dasar (Ukuran 1000x300)
     width, height = 1000, 300
@@ -33,15 +51,23 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
 
     draw = ImageDraw.Draw(bg)
 
-    # 2. Unduh Avatar User
-    async with aiohttp.ClientSession() as session:
-        async with session.get(str(user.display_avatar.replace(size=256, format='png').url)) as resp:
-            avatar_bytes = await resp.read()
-    
-    avatar = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
+    # 2. Unduh Avatar User (timeout 10 detik; kalau gagal, pakai avatar placeholder)
+    avatar = None
+    try:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(str(user.display_avatar.replace(size=256, format='png').url)) as resp:
+                resp.raise_for_status()
+                avatar_bytes = await resp.read()
+        avatar = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
+    except Exception:
+        avatar = None
+    if avatar is None:
+        name = getattr(user, "display_name", "") or ""
+        avatar = _placeholder_avatar(256, name[:1])
     avatar = avatar.resize((150, 150))
 
-    # Membuat Avatar menjadi bulat dengan border oranye
+    # Membuat avatar menjadi bulat
     mask = Image.new('L', (150, 150), 0)
     mask_draw = ImageDraw.Draw(mask)
     mask_draw.ellipse((0, 0, 150, 150), fill=255)
@@ -56,16 +82,12 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
     # 3. Load Font (Pastikan file font ada di folder yang sama)
     try:
         font_username = ImageFont.truetype("Poppins-Regular.ttf", 45)  # lebih kurus
-        font_name = ImageFont.truetype("Poppins-Bold.ttf", 45)
-        font_stats = ImageFont.truetype("Poppins-Bold.ttf", 30)
         font_xp = ImageFont.truetype("Poppins-Regular.ttf", 20)
         font_label = ImageFont.truetype("Poppins-Regular.ttf", 22)   # label RANK/LEVEL (kecil)
         font_value = ImageFont.truetype("Poppins-Bold.ttf", 32)      # angka (sedikit lebih besar)
     except IOError:
         # Fallback jika font tidak ditemukan
         font_username = ImageFont.load_default()
-        font_name = ImageFont.load_default()
-        font_stats = ImageFont.load_default()
         font_xp = ImageFont.load_default()
         font_label = ImageFont.load_default()
         font_value = ImageFont.load_default()
