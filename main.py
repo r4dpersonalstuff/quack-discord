@@ -18,6 +18,9 @@ from market import (
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
     MARKET_SKILLS, LISTING_TYPES, ContactPosterView
 )
+from economy import (
+    migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_eco_leaderboard
+)
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -79,6 +82,7 @@ def init_db():
             value TEXT NOT NULL
         )''')
         migrate_market_db(cursor)
+        migrate_economy_db(cursor)
         conn.commit()
         
         cursor.execute('''CREATE TABLE IF NOT EXISTS levels (
@@ -454,6 +458,39 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
         f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP.",
         ephemeral=True
     )
+
+
+# ECONOMY
+@bot.tree.command(name="balance", description="Show a member's coin balance")
+@app_commands.guild_only()
+@discord.app_commands.describe(user="Member to check (optional)")
+async def balance_command(interaction: discord.Interaction, user: discord.Member = None):
+    await send_balance(interaction, user or interaction.user)
+
+
+@bot.tree.command(name="daily", description="Claim your daily coin reward")
+@app_commands.guild_only()
+async def daily_command(interaction: discord.Interaction):
+    await send_daily(interaction)
+
+
+@bot.tree.command(name="work", description="Work a shift to earn coins")
+@app_commands.guild_only()
+async def work_command(interaction: discord.Interaction):
+    await send_work(interaction)
+
+
+@bot.tree.command(name="pay", description="Send coins to another member")
+@app_commands.guild_only()
+@discord.app_commands.describe(user="Member who receives the coins", amount="Amount of coins to send")
+async def pay_command(interaction: discord.Interaction, user: discord.Member, amount: int):
+    await send_pay(interaction, user, amount)
+
+
+@bot.tree.command(name="economy_leaderboard", description="Show the richest members in this server")
+@app_commands.guild_only()
+async def economy_leaderboard_command(interaction: discord.Interaction):
+    await send_eco_leaderboard(interaction)
 
 
 def apply_xp_gain(current_xp, current_level, amount):
