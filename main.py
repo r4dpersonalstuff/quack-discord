@@ -20,7 +20,8 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY
+    LEADERBOARD_CHANNEL_KEY, get_guild_setting, set_guild_setting, get_work_config,
+    format_work_config, WORK_COOLDOWN_KEY, WORK_MIN_KEY, WORK_MAX_KEY
 )
 
 intents = discord.Intents.default()
@@ -494,6 +495,39 @@ async def leaderboard_command(interaction: discord.Interaction):
     await send_leaderboard(interaction)
 
 
+@bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")
+@staff_only(administrator=True)
+@discord.app_commands.describe(
+    work_cooldown_minutes="Minutes between work shifts (0 = cooldown disabled)",
+    work_min="Minimum Bobux earned per shift",
+    work_max="Maximum Bobux earned per shift"
+)
+async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
+    # Nilai yang tidak diisi memakai nilai yang sedang berlaku, supaya validasi tetap konsisten
+    _, current_min, current_max = get_work_config(interaction.guild.id)
+    new_min = work_min if work_min is not None else current_min
+    new_max = work_max if work_max is not None else current_max
+
+    if any(v is not None and v < 0 for v in (work_cooldown_minutes, work_min, work_max)):
+        return await interaction.response.send_message("Values must be 0 or higher.", ephemeral=True)
+    if new_min > new_max:
+        return await interaction.response.send_message(
+            f"Minimum income cannot be higher than maximum ({new_min:,} - {new_max:,}).", ephemeral=True
+        )
+
+    for key, value in (
+        (WORK_COOLDOWN_KEY, work_cooldown_minutes),
+        (WORK_MIN_KEY, work_min),
+        (WORK_MAX_KEY, work_max)
+    ):
+        if value is not None:
+            set_guild_setting(interaction.guild.id, key, value)
+
+    await interaction.response.send_message(
+        f"Economy config\n{format_work_config(interaction.guild.id)}", ephemeral=True
+    )
+
+
 def apply_xp_gain(current_xp, current_level, amount):
     # Tambahkan XP; kalau melewati batas level, naikkan level dan sisakan kelebihannya
     new_xp = current_xp + amount
@@ -781,13 +815,13 @@ async def settings_command(interaction: discord.Interaction):
     review_id = get_setting("POST_REVIEW_CHANNEL_ID")
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
-    leaderboard_id = get_setting(LEADERBOARD_CHANNEL_KEY)
+    leaderboard_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
 
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
 
     embed = discord.Embed(
-        title=f"Marketplace config for {interaction.guild.name}",
+        title=f"Server config for {interaction.guild.name}",
         color=discord.Color.dark_theme()
     )
     embed.description = (
@@ -800,9 +834,11 @@ async def settings_command(interaction: discord.Interaction):
         "Leaderboard Channel (/leaderboard)\n"
         f"Channels: {get_status(leaderboard_id) if leaderboard_id else 'Not Set (allowed everywhere)'}\n\n"
         "Posting Limits (change with /market_limits)\n"
-        f"{format_market_limits()}"
+        f"{format_market_limits()}\n\n"
+        "Economy (change with /economy_config)\n"
+        f"{format_work_config(interaction.guild.id)}"
     )
-    embed.set_footer(text="Use the /set_channel command to change the configuration.")
+    embed.set_footer(text="Use /set_channel and /economy_config to change the configuration.")
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
@@ -821,7 +857,11 @@ async def settings_command(interaction: discord.Interaction):
     ]
 )
 async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel):
-    set_setting(target, channel.id)
+    # Leaderboard disimpan per-guild supaya channel server lain tidak ikut terkunci
+    if target == LEADERBOARD_CHANNEL_KEY:
+        set_guild_setting(interaction.guild.id, target, channel.id)
+    else:
+        set_setting(target, channel.id)
     target_names = {
         "POST_REVIEW_CHANNEL_ID": "Post Review Channel",
         "LFD_CHANNEL_ID": "LFD Channel (Sell Services)",

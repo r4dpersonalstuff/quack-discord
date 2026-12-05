@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import discord
 
-from market import DB_NAME, get_setting
+from market import DB_NAME
 
 # ========== CONFIG ==========
 CURRENCY_NAME = "Bobux"
@@ -17,11 +17,16 @@ DAILY_COOLDOWN = timedelta(hours=24)
 DAILY_STREAK_WINDOW = timedelta(hours=48)
 
 WORK_MIN, WORK_MAX = 50, 150
-WORK_COOLDOWN = timedelta(minutes=30)
+WORK_COOLDOWN_MINUTES = 30
 
 MAX_TRANSFER = 1_000_000
 LEADERBOARD_SIZE = 10
+
+# Setting ekonomi disimpan per-guild (tabel economy_settings)
 LEADERBOARD_CHANNEL_KEY = "LEADERBOARD_CHANNEL_ID"
+WORK_COOLDOWN_KEY = "WORK_COOLDOWN_MINUTES"
+WORK_MIN_KEY = "WORK_MIN"
+WORK_MAX_KEY = "WORK_MAX"
 
 
 # ========== DATABASE ==========
@@ -35,6 +40,12 @@ def migrate_economy_db(cursor):
         last_work TEXT,
         PRIMARY KEY (user_id, guild_id)
     )''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS economy_settings (
+        guild_id INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        value INTEGER NOT NULL,
+        PRIMARY KEY (guild_id, key)
+    )''')
 
 
 def _ensure_account(cursor, user_id: int, guild_id: int):
@@ -42,6 +53,24 @@ def _ensure_account(cursor, user_id: int, guild_id: int):
         "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
         (user_id, guild_id)
     )
+
+
+def get_guild_setting(guild_id: int, key: str, default: int = 0) -> int:
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.cursor().execute(
+            "SELECT value FROM economy_settings WHERE guild_id = ? AND key = ?", (guild_id, key)
+        ).fetchone()
+    return row[0] if row else default
+
+
+def set_guild_setting(guild_id: int, key: str, value: int):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.cursor().execute(
+            "INSERT INTO economy_settings (guild_id, key, value) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value",
+            (guild_id, key, value)
+        )
+        conn.commit()
 
 
 def get_balance(user_id: int, guild_id: int) -> int:
@@ -119,8 +148,17 @@ def claim_daily(user_id: int, guild_id: int):
     return (reward, streak), None
 
 
+def get_work_config(guild_id: int):
+    """Return (cooldown_minutes, work_min, work_max) for this server."""
+    cooldown = get_guild_setting(guild_id, WORK_COOLDOWN_KEY, WORK_COOLDOWN_MINUTES)
+    low = get_guild_setting(guild_id, WORK_MIN_KEY, WORK_MIN)
+    high = get_guild_setting(guild_id, WORK_MAX_KEY, WORK_MAX)
+    return max(0, cooldown), min(low, high), max(low, high)
+
+
 def work_shift(user_id: int, guild_id: int):
     """Return (earned, None) on success or (None, ready_at) while on cooldown."""
+    cooldown_minutes, work_min, work_max = get_work_config(guild_id)
     now = datetime.now()
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -131,11 +169,11 @@ def work_shift(user_id: int, guild_id: int):
         ).fetchone()[0]
 
         if last_work:
-            ready_at = datetime.fromisoformat(last_work) + WORK_COOLDOWN
+            ready_at = datetime.fromisoformat(last_work) + timedelta(minutes=cooldown_minutes)
             if ready_at > now:
                 return None, ready_at
 
-        earned = random.randint(WORK_MIN, WORK_MAX)
+        earned = random.randint(work_min, work_max)
         cursor.execute(
             "UPDATE economy SET balance = balance + ?, last_work = ? "
             "WHERE user_id = ? AND guild_id = ?",
@@ -148,6 +186,15 @@ def work_shift(user_id: int, guild_id: int):
 # ========== UI ==========
 def format_coins(amount: int) -> str:
     return f"{amount:,} {CURRENCY_EMOJI}"
+
+
+def format_work_config(guild_id: int) -> str:
+    cooldown_minutes, work_min, work_max = get_work_config(guild_id)
+    cooldown_text = f"{cooldown_minutes} minute(s)" if cooldown_minutes else "Disabled"
+    return (
+        f"Work cooldown: {cooldown_text}\n"
+        f"Work income: {format_coins(work_min)} - {format_coins(work_max)}"
+    )
 
 
 async def send_balance(interaction: discord.Interaction, user: discord.Member):
@@ -235,7 +282,7 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
 
 
 async def send_leaderboard(interaction: discord.Interaction):
-    channel_id = get_setting(LEADERBOARD_CHANNEL_KEY)
+    channel_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
     if channel_id and interaction.channel_id != channel_id:
         return await interaction.response.send_message(
             f"The leaderboard can only be used in <#{channel_id}>.", ephemeral=True
