@@ -21,6 +21,8 @@ from market import (
 
 intents = discord.Intents.default()
 intents.message_content = True
+# Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
+intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
@@ -381,16 +383,14 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         rank = user_ids.index(target_user.id) + 1 if target_user.id in user_ids else len(user_ids)
         total_users = len(user_ids)
 
-    # Panggil fungsi pembuat gambar
-    image_buffer = await generate_rank_card(target_user, current_level, current_xp, max_xp, rank, total_users)
+    # Panggil fungsi pembuat gambar (status dipakai untuk warna border avatar)
+    image_buffer = await generate_rank_card(
+        target_user, current_level, current_xp, max_xp, rank, total_users, target_user.status
+    )
 
-    # Kirim ke Discord
+    # Kirim ke Discord sebagai pesan biasa (tanpa embed)
     file = discord.File(fp=image_buffer, filename="rank.png")
-    
-    embed = discord.Embed(color=discord.Color.purple())
-    embed.set_image(url="attachment://rank.png")
-    
-    await interaction.followup.send(file=file, embed=embed)
+    await interaction.followup.send(file=file)
 
 def get_xp_for_level(level):
     # Rumus XP: Semakin tinggi level, semakin banyak XP yang dibutuhkan

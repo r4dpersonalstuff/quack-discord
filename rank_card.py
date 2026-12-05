@@ -1,8 +1,18 @@
 import io
 import aiohttp
+import discord
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users):
+# Warna border avatar sesuai status user
+STATUS_BORDER_COLORS = {
+    discord.Status.online: (87, 242, 135, 255),   # hijau
+    discord.Status.idle: (254, 231, 92, 255),     # kuning
+    discord.Status.dnd: (237, 66, 69, 255),       # merah
+    discord.Status.offline: (128, 132, 142, 255), # abu-abu
+}
+
+
+async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None):
     # 1. Siapkan Kanvas Dasar (Ukuran 1000x300)
     width, height = 1000, 300
     # Ganti dengan nama file background-mu. Jika tidak ada, pakai warna solid gelap.
@@ -29,23 +39,26 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users)
     # Tempel avatar di kiri (x=50, y=75)
     bg.paste(avatar, (50, 75), mask=mask)
     
-    # Gambar border avatar (opsional, warna oranye seperti digambar)
-    draw.ellipse((45, 70, 205, 230), outline=(255, 165, 0, 255), width=6)
+    # Gambar border avatar sesuai status user (default abu-abu)
+    border_color = STATUS_BORDER_COLORS.get(status, (128, 132, 142, 255))
+    draw.ellipse((45, 70, 205, 230), outline=border_color, width=6)
 
     # 3. Load Font (Pastikan file font ada di folder yang sama)
     try:
+        font_username = ImageFont.truetype("Poppins-Regular.ttf", 45)  # lebih kurus
         font_name = ImageFont.truetype("Poppins-Bold.ttf", 45)
         font_stats = ImageFont.truetype("Poppins-Bold.ttf", 30)
         font_xp = ImageFont.truetype("Poppins-Regular.ttf", 20)
     except IOError:
         # Fallback jika font tidak ditemukan
+        font_username = ImageFont.load_default()
         font_name = ImageFont.load_default()
         font_stats = ImageFont.load_default()
         font_xp = ImageFont.load_default()
 
     # 4. Gambar Teks (Username, Rank, Level)
     # Username
-    draw.text((250, 90), user.display_name, font=font_name, fill=(255, 255, 255, 255))
+    draw.text((250, 90), user.display_name, font=font_username, fill=(255, 255, 255, 255))
     
     # Rank
     draw.text((700, 60), f"RANK #{rank}", font=font_stats, fill=(200, 200, 200, 255))
@@ -67,12 +80,12 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users)
     progress = min(current_xp / max_xp, 1.0) if max_xp > 0 else 0
     current_bar_width = int(bar_width * progress)
 
-    # Foreground Bar (Ungu)
+    # Foreground Bar (Biru muda)
     if current_bar_width > 0:
-        # Gambar bagian ungu dengan ujung membulat
+        # Gambar bagian biru muda dengan ujung membulat
         draw.rounded_rectangle(
             (bar_x, bar_y, bar_x + current_bar_width, bar_y + bar_height), 
-            radius=bar_radius, fill=(120, 40, 250, 255) # Warna ungu
+            radius=bar_radius, fill=(102, 204, 255, 255) # Warna biru muda
         )
 
     # Teks XP di atas bar
