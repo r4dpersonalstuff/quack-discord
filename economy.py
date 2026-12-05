@@ -4,11 +4,11 @@ from datetime import datetime, timedelta
 
 import discord
 
-from market import DB_NAME
+from market import DB_NAME, get_setting
 
 # ========== CONFIG ==========
-CURRENCY_NAME = "Quack Coins"
-CURRENCY_EMOJI = "🪙"
+CURRENCY_NAME = "Bobux"
+CURRENCY_EMOJI = "💵"
 
 DAILY_BASE = 250
 DAILY_STREAK_BONUS = 50
@@ -21,6 +21,7 @@ WORK_COOLDOWN = timedelta(minutes=30)
 
 MAX_TRANSFER = 1_000_000
 LEADERBOARD_SIZE = 10
+LEADERBOARD_CHANNEL_KEY = "LEADERBOARD_CHANNEL_ID"
 
 
 # ========== DATABASE ==========
@@ -36,56 +37,38 @@ def migrate_economy_db(cursor):
     )''')
 
 
-def get_account(user_id: int, guild_id: int):
-    """Return (balance, last_daily, daily_streak, last_work) for a member."""
-    with sqlite3.connect(DB_NAME) as conn:
-        row = conn.cursor().execute(
-            "SELECT balance, last_daily, daily_streak, last_work FROM economy "
-            "WHERE user_id = ? AND guild_id = ?",
-            (user_id, guild_id)
-        ).fetchone()
-    return row if row else (0, None, 0, None)
-
-
-def save_account(user_id: int, guild_id: int, balance: int, last_daily, streak: int, last_work):
-    with sqlite3.connect(DB_NAME) as conn:
-        conn.cursor().execute(
-            "INSERT INTO economy (user_id, guild_id, balance, last_daily, daily_streak, last_work) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(user_id, guild_id) DO UPDATE SET balance = excluded.balance, "
-            "last_daily = excluded.last_daily, daily_streak = excluded.daily_streak, "
-            "last_work = excluded.last_work",
-            (user_id, guild_id, balance, last_daily, streak, last_work)
-        )
-        conn.commit()
+def _ensure_account(cursor, user_id: int, guild_id: int):
+    cursor.execute(
+        "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
+        (user_id, guild_id)
+    )
 
 
 def get_balance(user_id: int, guild_id: int) -> int:
-    return get_account(user_id, guild_id)[0]
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.cursor().execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+        ).fetchone()
+    return row[0] if row else 0
 
 
 def transfer_coins(sender_id: int, guild_id: int, target_id: int, amount: int) -> bool:
     """Move coins between two members. Returns False when the sender cannot afford it."""
+    if amount < 1:
+        return False
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
+        _ensure_account(cursor, sender_id, guild_id)
+        _ensure_account(cursor, target_id, guild_id)
+        # Satu UPDATE bersyarat: saldo tidak bisa minus walau ada dua transaksi bersamaan
         cursor.execute(
-            "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
-            (sender_id, guild_id)
+            "UPDATE economy SET balance = balance - ? "
+            "WHERE user_id = ? AND guild_id = ? AND balance >= ?",
+            (amount, sender_id, guild_id, amount)
         )
-        cursor.execute(
-            "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
-            (target_id, guild_id)
-        )
-        row = cursor.execute(
-            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (sender_id, guild_id)
-        ).fetchone()
-        if not row or row[0] < amount:
+        if cursor.rowcount == 0:
             conn.rollback()
             return False
-        cursor.execute(
-            "UPDATE economy SET balance = balance - ? WHERE user_id = ? AND guild_id = ?",
-            (amount, sender_id, guild_id)
-        )
         cursor.execute(
             "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
             (amount, target_id, guild_id)
@@ -106,37 +89,59 @@ def top_balances(guild_id: int, limit: int = LEADERBOARD_SIZE):
 # ========== REWARD LOGIC ==========
 def claim_daily(user_id: int, guild_id: int):
     """Return ((reward, streak), None) on success or (None, ready_at) while on cooldown."""
-    balance, last_daily, streak, last_work = get_account(user_id, guild_id)
     now = datetime.now()
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        _ensure_account(cursor, user_id, guild_id)
+        last_daily, streak = cursor.execute(
+            "SELECT last_daily, daily_streak FROM economy WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id)
+        ).fetchone()
 
-    if last_daily:
-        last_claim = datetime.fromisoformat(last_daily)
-        ready_at = last_claim + DAILY_COOLDOWN
-        if ready_at > now:
-            return None, ready_at
-        # Klaim berurutan dalam 48 jam dihitung sebagai streak, lewat dari itu direset
-        streak = streak + 1 if last_claim + DAILY_STREAK_WINDOW >= now else 1
-    else:
-        streak = 1
+        if last_daily:
+            last_claim = datetime.fromisoformat(last_daily)
+            ready_at = last_claim + DAILY_COOLDOWN
+            if ready_at > now:
+                return None, ready_at
+            # Klaim berurutan dalam 48 jam dihitung sebagai streak, lewat dari itu direset
+            streak = streak + 1 if last_claim + DAILY_STREAK_WINDOW >= now else 1
+        else:
+            streak = 1
 
-    streak = min(streak, DAILY_MAX_STREAK)
-    reward = DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1)
-    save_account(user_id, guild_id, balance + reward, now.isoformat(), streak, last_work)
+        streak = min(streak, DAILY_MAX_STREAK)
+        reward = DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1)
+        cursor.execute(
+            "UPDATE economy SET balance = balance + ?, last_daily = ?, daily_streak = ? "
+            "WHERE user_id = ? AND guild_id = ?",
+            (reward, now.isoformat(), streak, user_id, guild_id)
+        )
+        conn.commit()
     return (reward, streak), None
 
 
 def work_shift(user_id: int, guild_id: int):
     """Return (earned, None) on success or (None, ready_at) while on cooldown."""
-    balance, last_daily, streak, last_work = get_account(user_id, guild_id)
     now = datetime.now()
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        _ensure_account(cursor, user_id, guild_id)
+        last_work = cursor.execute(
+            "SELECT last_work FROM economy WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id)
+        ).fetchone()[0]
 
-    if last_work:
-        ready_at = datetime.fromisoformat(last_work) + WORK_COOLDOWN
-        if ready_at > now:
-            return None, ready_at
+        if last_work:
+            ready_at = datetime.fromisoformat(last_work) + WORK_COOLDOWN
+            if ready_at > now:
+                return None, ready_at
 
-    earned = random.randint(WORK_MIN, WORK_MAX)
-    save_account(user_id, guild_id, balance + earned, last_daily, streak, now.isoformat())
+        earned = random.randint(WORK_MIN, WORK_MAX)
+        cursor.execute(
+            "UPDATE economy SET balance = balance + ?, last_work = ? "
+            "WHERE user_id = ? AND guild_id = ?",
+            (earned, now.isoformat(), user_id, guild_id)
+        )
+        conn.commit()
     return earned, None
 
 
@@ -200,9 +205,9 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
     if target.id == interaction.user.id:
         return await interaction.response.send_message("You cannot pay yourself.", ephemeral=True)
     if target.bot:
-        return await interaction.response.send_message("Bots cannot hold coins.", ephemeral=True)
+        return await interaction.response.send_message(f"Bots cannot hold {CURRENCY_NAME}.", ephemeral=True)
     if amount < 1:
-        return await interaction.response.send_message("Amount must be at least 1 coin.", ephemeral=True)
+        return await interaction.response.send_message("Amount must be at least 1.", ephemeral=True)
     if amount > MAX_TRANSFER:
         return await interaction.response.send_message(
             f"Amount is too large. Maximum transfer is {format_coins(MAX_TRANSFER)}.", ephemeral=True
@@ -211,7 +216,8 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
     if not transfer_coins(interaction.user.id, interaction.guild.id, target.id, amount):
         balance = get_balance(interaction.user.id, interaction.guild.id)
         return await interaction.response.send_message(
-            f"You don't have enough coins. Your balance: **{format_coins(balance)}**.", ephemeral=True
+            f"You don't have enough {CURRENCY_NAME}. Your balance: **{format_coins(balance)}**.",
+            ephemeral=True
         )
 
     sender_balance = get_balance(interaction.user.id, interaction.guild.id)
@@ -228,11 +234,17 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-async def send_eco_leaderboard(interaction: discord.Interaction):
+async def send_leaderboard(interaction: discord.Interaction):
+    channel_id = get_setting(LEADERBOARD_CHANNEL_KEY)
+    if channel_id and interaction.channel_id != channel_id:
+        return await interaction.response.send_message(
+            f"The leaderboard can only be used in <#{channel_id}>.", ephemeral=True
+        )
+
     rows = top_balances(interaction.guild.id)
     if not rows:
         return await interaction.response.send_message(
-            "No one has earned any coins yet. Try /daily or /work.", ephemeral=True
+            f"No one has earned any {CURRENCY_NAME} yet. Try /daily or /work."
         )
 
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
@@ -246,4 +258,4 @@ async def send_eco_leaderboard(interaction: discord.Interaction):
         color=discord.Color.blue()
     )
     embed.set_footer(text=f"Top {len(rows)} balances in this server")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)

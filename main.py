@@ -19,7 +19,8 @@ from market import (
     MARKET_SKILLS, LISTING_TYPES, ContactPosterView
 )
 from economy import (
-    migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_eco_leaderboard
+    migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
+    LEADERBOARD_CHANNEL_KEY
 )
 
 intents = discord.Intents.default()
@@ -487,10 +488,10 @@ async def pay_command(interaction: discord.Interaction, user: discord.Member, am
     await send_pay(interaction, user, amount)
 
 
-@bot.tree.command(name="economy_leaderboard", description="Show the richest members in this server")
+@bot.tree.command(name="leaderboard", description="Show the richest members in this server")
 @app_commands.guild_only()
-async def economy_leaderboard_command(interaction: discord.Interaction):
-    await send_eco_leaderboard(interaction)
+async def leaderboard_command(interaction: discord.Interaction):
+    await send_leaderboard(interaction)
 
 
 def apply_xp_gain(current_xp, current_level, amount):
@@ -780,6 +781,7 @@ async def settings_command(interaction: discord.Interaction):
     review_id = get_setting("POST_REVIEW_CHANNEL_ID")
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
+    leaderboard_id = get_setting(LEADERBOARD_CHANNEL_KEY)
 
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
@@ -795,6 +797,8 @@ async def settings_command(interaction: discord.Interaction):
         f"Channels: {get_status(lfd_id)}\n\n"
         "FHD Channel (Buy / Hire)\n"
         f"Channels: {get_status(fhd_id)}\n\n"
+        "Leaderboard Channel (/leaderboard)\n"
+        f"Channels: {get_status(leaderboard_id) if leaderboard_id else 'Not Set (allowed everywhere)'}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}"
     )
@@ -812,7 +816,8 @@ async def settings_command(interaction: discord.Interaction):
     target=[
         discord.app_commands.Choice(name="Post Review Channel", value="POST_REVIEW_CHANNEL_ID"),
         discord.app_commands.Choice(name="LFD Channel (Sell Services)", value="LFD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID")
+        discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID"),
+        discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID")
     ]
 )
 async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel):
@@ -820,7 +825,8 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
     target_names = {
         "POST_REVIEW_CHANNEL_ID": "Post Review Channel",
         "LFD_CHANNEL_ID": "LFD Channel (Sell Services)",
-        "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)"
+        "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)",
+        "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel"
     }
     name = target_names.get(target, target)
     await interaction.response.send_message(
