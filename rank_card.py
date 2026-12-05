@@ -12,6 +12,17 @@ STATUS_BORDER_COLORS = {
 }
 
 
+# Cari ukuran font terbesar (mulai dari start_size, turun 1px) yang lebarnya masih muat di max_width
+def _fit_font(font_path, text, start_size, min_size, max_width):
+    size = start_size
+    while size > min_size:
+        font = ImageFont.truetype(font_path, size)
+        if font.getlength(text) <= max_width:
+            return font
+        size -= 1
+    return ImageFont.truetype(font_path, min_size)
+
+
 async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None):
     # 1. Siapkan Kanvas Dasar (Ukuran 1000x300)
     width, height = 1000, 300
@@ -62,8 +73,16 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
     
     # Rank
     draw.text((700, 60), f"RANK #{rank}", font=font_stats, fill=(200, 200, 200, 255))
-    # Level
-    draw.text((850, 40), f"LEVEL {level}", font=font_name, fill=(170, 100, 255, 255))
+    # Level (rata kanan, font mengecil otomatis agar tidak terpotong tepi kanan gambar)
+    level_text = f"LEVEL {level}"
+    rank_width = draw.textlength(f"RANK #{rank}", font=font_stats)
+    level_max_width = max(975 - (700 + rank_width) - 10, 1)  # sisa ruang di kanan teks RANK
+    try:
+        font_level = _fit_font("Poppins-Bold.ttf", level_text, 45, 16, level_max_width)
+    except OSError:
+        font_level = ImageFont.load_default()
+    level_x = 975 - draw.textlength(level_text, font=font_level)
+    draw.text((level_x, 40), level_text, font=font_level, fill=(170, 100, 255, 255))
 
     # 5. Gambar Progress Bar (XP)
     bar_x, bar_y = 250, 180
