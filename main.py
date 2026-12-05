@@ -23,6 +23,7 @@ from economy import (
     LEADERBOARD_CHANNEL_KEY, get_guild_setting, set_guild_setting, update_work_config,
     format_work_config
 )
+from guide import send_guide
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -380,6 +381,11 @@ async def rate_command(interaction: discord.Interaction, thing: str):
 @bot.tree.command(name="help", description="See what the bot can do")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=build_help_embed(), ephemeral=True)
+
+
+@bot.tree.command(name="guide", description="How the bot works: every feature, system and command")
+async def guide_command(interaction: discord.Interaction):
+    await send_guide(interaction)
 
 
 @bot.tree.command(name="serverinfo", description="Learn about this server")

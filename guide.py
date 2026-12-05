@@ -1,0 +1,262 @@
+import discord
+
+BOT_NAME = "RaDS"
+CURRENCY = "Bobux"
+CURRENCY_EMOJI = "💵"
+
+# Halaman pertama guide selalu berisi update terbaru.
+# Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
+UPDATES = [
+    {
+        "version": "2026-12-05",
+        "title": "Bobux economy, per-server settings & this guide",
+        "items": [
+            "**Bobux economy** is live: `/balance`, `/daily`, `/work`, `/pay` — balances are tracked per member, per server.",
+            "**`/leaderboard`** lists the top 10 richest members as a normal (non-ephemeral) message, with medals for the top 3.",
+            "**`/economy_config`** (admin) sets the work cooldown and income range for the server.",
+            "**Per-server settings**: the leaderboard channel no longer leaks between servers, and economy settings are stored per server.",
+            "**`/guide`** is here: this paged guide covers every system, command and interactive panel.",
+        ],
+    },
+]
+
+
+def _update_page():
+    latest = UPDATES[0]
+    lines = "\n".join(f"- {item}" for item in latest["items"])
+    description = (
+        f"**{latest['title']}**\n"
+        f"Released {latest['version']}\n\n"
+        f"{lines}\n\n"
+        "Page 1 of this guide always shows the newest update. "
+        "Use the buttons below to read how everything works."
+    )
+    return f"📢 Latest update - {latest['version']}", description
+
+
+def _page_contents():
+    return [
+        _update_page(),
+        (
+            "🚀 Getting started",
+            f"There are three ways to use {BOT_NAME}:\n\n"
+            "**1. Slash commands** — type `/` and pick a command. Commands that only staff may run show "
+            "their required permission in the command list (pages 8 and 9).\n"
+            "**2. Talking to the bot** — mention it, reply to one of its messages, or start a message with "
+            f"its name ({BOT_NAME}), and it answers from its intents (page 7).\n"
+            "**3. Persistent panels** — the marketplace panel and the role picker are ordinary messages "
+            "with buttons and dropdowns. They keep working after restarts.\n\n"
+            "**Where your data lives**\n"
+            "- XP, level and Bobux balance: per member, per server.\n"
+            "- Server settings (channels, posting limits, work income): per server.\n"
+            "- Marketplace listings and their review: one bot-wide database, reviewed in the channels staff configured.\n\n"
+            "**Reading this guide**\n"
+            "Use **Previous**, **Next** or **Latest update** below. Only the person who ran `/guide` can flip the pages.",
+        ),
+        (
+            "📈 Levels & rank card",
+            "**Earning XP**\n"
+            "- Every message you send gives **15-25 XP**; a brand new member's first counted message starts at 10 XP.\n"
+            "- Bot messages are ignored.\n"
+            "- You gain at most one level per message; leftover XP carries over.\n\n"
+            "**XP needed for the next level**\n"
+            "`100 x level² + 100` → Level 0 needs 100 XP, Level 1 needs 200, Level 2 needs 500, Level 3 needs 1,000.\n"
+            "The level-up announcement is posted in the channel and deletes itself after 10 seconds.\n\n"
+            "**`/rank [user]`** draws the rank card as an image:\n"
+            "- avatar ring shows presence: green online, yellow idle, red do not disturb, gray offline/invisible\n"
+            "- **RANK** (position by level, then XP) and **LEVEL** side by side\n"
+            "- progress bar to the next level with the exact XP and percentage\n\n"
+            "**`/xp <user> <amount>`** (Manage Messages) grants XP by hand; it rolls levels for you, so a large "
+            "amount can skip several levels at once.",
+        ),
+        (
+            f"💰 {CURRENCY} economy",
+            f"**{CURRENCY}** {CURRENCY_EMOJI} is the server currency. Balances are per member, per server, and no "
+            "transaction can push a balance below zero.\n\n"
+            "**Earning**\n"
+            f"- `/daily` — **250 {CURRENCY}** base, +50 per streak day, capped at 7 days (550 max). Cooldown 24 hours; "
+            "claim again within 48 hours to keep the streak, otherwise it restarts at day 1.\n"
+            f"- `/work` — a random shift of **50-150 {CURRENCY}** with a 30-minute cooldown (defaults, admin-adjustable).\n\n"
+            "**Using it**\n"
+            "- `/balance [user]` — your balance or someone else's.\n"
+            "- `/pay <user> <amount>` — 1 to 1,000,000. You cannot pay yourself or a bot, and an amount above your "
+            "balance is rejected without changing anything.\n\n"
+            "**`/leaderboard`** — top 10 balances above zero, medals for the top 3, shown publicly. When staff set a "
+            "leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
+            "**`/economy_config`** (Administrator) — saved per server:\n"
+            "- `work_cooldown_minutes` — 0 disables the work cooldown\n"
+            "- `work_min` and `work_max` — income range; the minimum cannot be higher than the maximum",
+        ),
+        (
+            "🛒 Marketplace",
+            "**For members**\n"
+            "1. Press **Open Request** on the marketplace panel — the rest happens in your DMs.\n"
+            "2. Choose the listing type: **Sell Services** or **Buy or Hire**.\n"
+            "3. Choose skills, then **Fill Details Form** for the title, description, rates/budget and portfolio.\n"
+            "4. Type `abort` in the DM (or press Cancel) at any time to stop.\n\n"
+            "Staff review the draft and press **Accept** (published to the Sell Services or Buy or Hire channel, the "
+            "author gets a DM) or **Deny** (a reason is required and sent to the author).\n\n"
+            "**On a live listing** press **Contact Poster** to send the poster a private inquiry through the bot. "
+            "There is a per-listing cooldown, and it fails if the poster has DMs closed.\n\n"
+            "**`/mypost`** — pick a listing from the dropdown, then **Edit** (live listings only), **Renew** (resets the "
+            "expiry clock), **Close** (confirm with *Yes, close it*) or **Back**.\n\n"
+            "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings.\n\n"
+            "**Staff setup**\n"
+            "- `/setup_market` — post the panel in the current channel\n"
+            "- `/set_channel` — review channel, Sell Services channel, Buy or Hire channel, leaderboard channel\n"
+            "- `/market_limits` — posting cooldown (default 24 h), max active posts (default 3), expiry in days (default 14); 0 disables each\n"
+            "- `/settings` — show the current configuration\n"
+            "- `/postremove <post_id>`, `/marketplaceban <user>`, `/marketplaceunban <user>` — moderation\n"
+            "Live listings expire automatically; owners renew them from `/mypost`.",
+        ),
+        (
+            "🧩 Roles, automation & announcements",
+            "**Role picker** — `/rolepicker` (Manage Roles) opens a two-step wizard: title, description and an optional "
+            "image, then up to 25 roles plus the destination channel. **Send Role Picker** posts a panel whose dropdown "
+            "lets members add or remove those roles themselves.\n\n"
+            "**Server info** — `/set_server_info` (Administrator) sets the description shown by `/serverinfo` and used "
+            "when someone asks the bot about the server. Leave it empty to fall back to the server's own description.\n\n"
+            "**Auto messages** — a random message from a channel's pool is posted on an interval:\n"
+            "- `/add_auto_msg <channel> <message> [delay_minutes]` — the first message of a new channel needs the interval (minimum 1 minute)\n"
+            "- `/set_auto_interval <channel> <delay_minutes>` — change the pace\n"
+            "- `/list_auto_msgs` — every pool with message IDs and intervals\n"
+            "- `/delete_auto_msg <msg_id>` — remove one message by its ID\n"
+            "All four need Manage Messages.\n\n"
+            "**Announcements**\n"
+            "- `/say <channel> <message>` — send a message as the bot\n"
+            "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
+        ),
+        (
+            "💬 Chatting with the bot",
+            f"Mention the bot, reply to one of its messages, or start a message with its name (`{BOT_NAME}`, or "
+            f"`hey {BOT_NAME}`). It is not a language model: it matches patterns and answers from a fixed set of "
+            "intents, in English and Indonesian.\n\n"
+            "**Small talk** — greetings, how it is doing, who it is, thanks, apologies, compliments, goodbyes, "
+            "laughs, short acknowledgements, and support when you sound down.\n\n"
+            "**About the server** — the description, member count, owner, and where the role picker is.\n\n"
+            "**Games & fun** — dice (`roll a d20`), coin flips, either/or choices (`pizza or burger`), ratings, "
+            "jokes, riddles, fun facts, rock paper scissors, truth or dare, would you rather, and a magic 8-ball "
+            "for yes/no questions.\n\n"
+            "**Utilities** — simple maths, password generator, UUID, word counting, summing numbers.\n\n"
+            "**Help** — `what can you do?` or `kamu bisa apa?` returns the short feature card, and "
+            "`how do I use the marketplace?` explains the posting flow.\n\n"
+            "**Marketplace DMs** — while posting, `abort` in the DM cancels the listing.",
+        ),
+        (
+            "📋 Commands — everyone",
+            "**`/guide`** — this guide\n"
+            "**`/help`** — short feature card\n"
+            "**`/rank [user]`** — rank card image\n"
+            f"**`/balance [user]`** — {CURRENCY} balance\n"
+            "**`/daily`** — daily reward\n"
+            "**`/work`** — work a shift\n"
+            f"**`/pay <user> <amount>`** — transfer {CURRENCY}\n"
+            "**`/leaderboard`** — richest members (may be limited to one channel)\n"
+            "**`/mypost`** — manage your marketplace listings\n"
+            "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
+            "**`/serverinfo`** — server description\n"
+            "**`/roll [max_value]`** — random number from 1 to max (default 100)\n"
+            "**`/coinflip`** — heads or tails\n"
+            "**`/rate <thing>`** — rate anything from 0% to 100%\n\n"
+            "Every command works in servers only. Optional arguments in `[brackets]` can be left out.",
+        ),
+        (
+            "🔧 Commands — staff & admins",
+            "**Manage Messages**\n"
+            "`/add_auto_msg <channel> <message> [delay_minutes]` — add a message to a channel's pool\n"
+            "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
+            "`/list_auto_msgs` — list pools, message IDs and intervals\n"
+            "`/delete_auto_msg <msg_id>` — delete a pool message\n"
+            "`/say <channel> <message>` — send a message as the bot\n"
+            "`/devlog <version> <title> <changes> <channel>` — post an update announcement\n"
+            "`/xp <user> <amount>` — grant XP\n"
+            "`/postremove <post_id>` — remove a listing with a reason\n\n"
+            "**Manage Roles**\n"
+            "`/rolepicker` — post a role picker panel\n"
+            "`/marketplaceban <user> [reason]` — revoke marketplace access\n"
+            "`/marketplaceunban <user>` — restore marketplace access\n\n"
+            "**Administrator**\n"
+            "`/set_server_info` — set the server description\n"
+            "`/economy_config [work_cooldown_minutes] [work_min] [work_max]` — work cooldown and income\n"
+            "`/setup_market` — post the marketplace panel\n"
+            "`/settings` — show the current configuration\n"
+            "`/set_channel <target> <channel>` — marketplace and leaderboard channels\n"
+            "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits",
+        ),
+    ]
+
+
+def build_pages():
+    """Build every guide page as an embed, newest update first."""
+    contents = _page_contents()
+    total = len(contents)
+    pages = []
+    for index, (title, description) in enumerate(contents, start=1):
+        embed = discord.Embed(
+            title=title[:256],
+            description=description,
+            color=discord.Color.gold() if index == 1 else discord.Color.blue()
+        )
+        embed.set_footer(text=f"Page {index}/{total} - /guide")
+        pages.append(embed)
+    return pages
+
+
+class GuideView(discord.ui.View):
+    def __init__(self, author_id: int, pages):
+        super().__init__(timeout=300)
+        self.author_id = author_id
+        self.pages = pages
+        self.index = 0
+
+        self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary)
+        self.page_label = discord.ui.Button(label="Page", style=discord.ButtonStyle.secondary, disabled=True)
+        self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.primary)
+        self.latest_button = discord.ui.Button(label="Latest update", style=discord.ButtonStyle.success)
+
+        self.previous_button.callback = self.go_previous
+        self.next_button.callback = self.go_next
+        self.latest_button.callback = self.go_latest
+
+        for item in (self.previous_button, self.page_label, self.next_button, self.latest_button):
+            self.add_item(item)
+        self._sync()
+
+    def _sync(self):
+        self.page_label.label = f"Page {self.index + 1}/{len(self.pages)}"
+        self.previous_button.disabled = self.index == 0
+        self.next_button.disabled = self.index == len(self.pages) - 1
+        self.latest_button.disabled = self.index == 0
+
+    async def _show(self, interaction: discord.Interaction):
+        self._sync()
+        await interaction.response.edit_message(embed=self.pages[self.index], view=self)
+
+    async def go_previous(self, interaction: discord.Interaction):
+        self.index = max(0, self.index - 1)
+        await self._show(interaction)
+
+    async def go_next(self, interaction: discord.Interaction):
+        self.index = min(len(self.pages) - 1, self.index + 1)
+        await self._show(interaction)
+
+    async def go_latest(self, interaction: discord.Interaction):
+        self.index = 0
+        await self._show(interaction)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This guide belongs to someone else. Run `/guide` to open your own.", ephemeral=True
+        )
+        return False
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+
+
+async def send_guide(interaction: discord.Interaction):
+    pages = build_pages()
+    await interaction.response.send_message(embed=pages[0], view=GuideView(interaction.user.id, pages))
