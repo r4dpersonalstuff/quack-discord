@@ -424,6 +424,48 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
     file = discord.File(fp=image_buffer, filename="rank.png")
     await interaction.followup.send(file=file)
 
+
+@bot.tree.command(name="xp", description="Give XP to a member (moderator only)")
+@staff_only(manage_messages=True)
+@discord.app_commands.describe(user="Member who receives the XP", amount="Amount of XP to give")
+async def xp_command(interaction: discord.Interaction, user: discord.Member, amount: int):
+    if amount < 1:
+        return await interaction.response.send_message("Amount must be at least 1 XP.", ephemeral=True)
+
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        row = cursor.execute(
+            "SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
+            (user.id, interaction.guild.id)
+        ).fetchone()
+
+        current_xp, current_level = row if row else (0, 0)
+        new_xp, new_level = apply_xp_gain(current_xp, current_level, amount)
+
+        cursor.execute(
+            "INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET xp = excluded.xp, level = excluded.level",
+            (user.id, interaction.guild.id, new_xp, new_level)
+        )
+        conn.commit()
+
+    await interaction.response.send_message(
+        f"Gave **{amount:,} XP** to {user.mention}.\n"
+        f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP.",
+        ephemeral=True
+    )
+
+
+def apply_xp_gain(current_xp, current_level, amount):
+    # Tambahkan XP; kalau melewati batas level, naikkan level dan sisakan kelebihannya
+    new_xp = current_xp + amount
+    new_level = current_level
+    while new_xp >= get_xp_for_level(new_level):
+        new_xp -= get_xp_for_level(new_level)
+        new_level += 1
+    return new_xp, new_level
+
+
 def get_xp_for_level(level):
     # Rumus XP: Semakin tinggi level, semakin banyak XP yang dibutuhkan
     return 100 * (level ** 2) + 100
