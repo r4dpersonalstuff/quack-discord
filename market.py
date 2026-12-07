@@ -1,9 +1,32 @@
+import os
 import sqlite3
 import re
 from datetime import datetime, timedelta
 import discord
 
-DB_NAME = "/data/auto_messages.db"
+
+def resolve_db_path() -> str:
+    """Tentukan lokasi database yang bisa dipakai di produksi maupun lokal.
+
+    Prioritas: env DB_PATH -> volume /data (produksi) -> folder data/ di
+    direktori kerja (lokal/CI). Folder induknya dibuat otomatis supaya
+    sqlite3 tidak gagal dengan "unable to open database file".
+    """
+    configured = os.getenv("DB_PATH")
+    if configured:
+        path = os.path.abspath(configured)
+    elif os.path.isdir("/data"):
+        path = os.path.join("/data", "auto_messages.db")
+    else:
+        path = os.path.abspath(os.path.join("data", "auto_messages.db"))
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    return path
+
+
+DB_PATH = resolve_db_path()
+DB_NAME = DB_PATH
 
 
 # ========== CONFIG ==========
@@ -118,19 +141,47 @@ class MarketSkillSelect(discord.ui.Select):
             color=discord.Color.blue()
         )
         embed.set_footer(text="Step 3 of 3 - Send 'abort' or click Cancel to exit")
-        await interaction.response.edit_message(embed=embed, view=MarketFillDetailsView(self.listing_type, selected))
+        view = MarketFillDetailsView(self.listing_type, selected)
+        view.message = interaction.message
+        await interaction.response.edit_message(embed=embed, view=view)
 
 
-class MarketSkillView(discord.ui.View):
+class MarketFlowView(discord.ui.View):
+    """Basis view alur listing di DM.
+
+    Discord tidak bisa memulihkan view non-persisten setelah bot restart, jadi
+    view ini diberi batas waktu dan memberi tahu user saat sesinya habis,
+    supaya panel tidak terlihat "hidup" tetapi tidak bereaksi.
+    """
+    timeout_seconds = 900
+
+    def __init__(self):
+        super().__init__(timeout=self.timeout_seconds)
+        self.message: discord.Message | None = None
+
+    async def on_timeout(self):
+        if not self.message:
+            return
+        try:
+            await self.message.edit(
+                content="This marketplace session has expired. Click Open Request again to start over.",
+                embed=None,
+                view=None,
+            )
+        except Exception:
+            pass
+
+
+class MarketSkillView(MarketFlowView):
     def __init__(self, listing_type: str):
-        super().__init__(timeout=None)
+        super().__init__()
         self.add_item(MarketSkillSelect(listing_type))
         self.add_item(CancelButton())
 
 
-class MarketFillDetailsView(discord.ui.View):
+class MarketFillDetailsView(MarketFlowView):
     def __init__(self, listing_type: str, selected_skills: list[str]):
-        super().__init__(timeout=None)
+        super().__init__()
         self.listing_type, self.selected_skills = listing_type, selected_skills
         self.add_item(CancelButton())
 
@@ -154,12 +205,14 @@ class MarketTypeSelect(discord.ui.Select):
             color=discord.Color.blue()
         )
         embed.set_footer(text="Step 2 of 3 - Send 'abort' or click Cancel to exit")
-        await interaction.response.edit_message(embed=embed, view=MarketSkillView(self.values[0]))
+        view = MarketSkillView(self.values[0])
+        view.message = interaction.message
+        await interaction.response.edit_message(embed=embed, view=view)
 
 
-class MarketTypeView(discord.ui.View):
+class MarketTypeView(MarketFlowView):
     def __init__(self):
-        super().__init__(timeout=None)
+        super().__init__()
         self.add_item(MarketTypeSelect())
         self.add_item(CancelButton())
 
@@ -232,34 +285,73 @@ class MarketReviewView(discord.ui.View):
             return await interaction.response.send_message("Post ID not found.", ephemeral=True)
 
         with sqlite3.connect(DB_NAME) as conn:
-            cursor = conn.cursor()
-            try:
-                cursor.execute("ALTER TABLE market_posts ADD COLUMN message_id INTEGER")
-            except sqlite3.OperationalError:
-                pass
+            row = conn.cursor().execute(
+                "SELECT author_id, listing_type, skills, title, description, rates_or_budget, portfolio, status "
+                "FROM market_posts WHERE id = ?",
+                (post_id,)
+            ).fetchone()
+        if not row or row[7] != 'PENDING':
+            return await interaction.response.send_message("This post has been reviewed previously.", ephemeral=True)
+        author_id, listing_type, skills, title, desc, rates, portfolio, _ = row
 
-            row = cursor.execute("SELECT author_id, listing_type, skills, title, description, rates_or_budget, portfolio, status FROM market_posts WHERE id = ?", (post_id,)).fetchone()
-            if not row or row[7] != 'PENDING':
-                return await interaction.response.send_message("This post has been reviewed previously.", ephemeral=True)
-            author_id, listing_type, skills, title, desc, rates, portfolio, _ = row
+        # Channel tujuan dicek SEBELUM post ditandai live. Kalau belum diatur,
+        # post tidak boleh berakhir sebagai ACCEPTED tanpa pesan yang terbit.
+        target_id = get_target_channel_id(listing_type)
+        ch = await fetch_text_channel(interaction.client, target_id)
+        if not ch:
+            return await interaction.response.send_message(
+                f"The target channel for **{listing_type}** is not configured. "
+                "Set it with `/set_channel` first; this post was not published.",
+                ephemeral=True
+            )
 
-            target_id = get_setting("LFD_CHANNEL_ID") if listing_type == "Sell Services" else get_setting("FHD_CHANNEL_ID")
-
-            ch = interaction.guild.get_channel(target_id)
-            if not ch and target_id:
-                try:
-                    ch = await interaction.guild.fetch_channel(target_id)
-                except Exception as e:
-                    print(f"Failed to retrieve the target channel {target_id}: {e}")
-
-            published_msg_id = None
-            if ch:
-                p_embed = build_published_embed(post_id, listing_type, title, desc, skills, rates, portfolio, author_id)
-                sent_msg = await ch.send(embed=p_embed, view=ContactPosterView())
-                published_msg_id = sent_msg.id
-
-            cursor.execute("UPDATE market_posts SET status = 'ACCEPTED', message_id = ?, published_at = ?, expiry_warned = 0 WHERE id = ?", (published_msg_id, datetime.now().isoformat(), post_id))
+        # Klaim atomik: hanya satu moderator yang bisa memindahkan PENDING -> PUBLISHING.
+        # Tanpa ini, dua klik Accept bersamaan dapat menerbitkan listing dua kali.
+        with sqlite3.connect(DB_NAME) as conn:
+            claimed = conn.cursor().execute(
+                "UPDATE market_posts SET status = 'PUBLISHING' WHERE id = ? AND status = 'PENDING'",
+                (post_id,)
+            ).rowcount == 1
             conn.commit()
+        if not claimed:
+            return await interaction.response.send_message("This post has been reviewed previously.", ephemeral=True)
+
+        try:
+            p_embed = build_published_embed(post_id, listing_type, title, desc, skills, rates, portfolio, author_id)
+            sent_msg = await ch.send(embed=p_embed, view=ContactPosterView())
+        except Exception as e:
+            with sqlite3.connect(DB_NAME) as conn:
+                conn.execute(
+                    "UPDATE market_posts SET status = 'PENDING' WHERE id = ? AND status = 'PUBLISHING'",
+                    (post_id,)
+                )
+                conn.commit()
+            return await interaction.response.send_message(
+                f"Failed to publish this listing to <#{target_id}>: `{e}`\nThe post was left as pending.",
+                ephemeral=True
+            )
+
+        try:
+            with sqlite3.connect(DB_NAME) as conn:
+                conn.execute(
+                    "UPDATE market_posts SET status = 'ACCEPTED', message_id = ?, published_at = ?, "
+                    "expiry_warned = 0 WHERE id = ?",
+                    (sent_msg.id, datetime.now().isoformat(), post_id)
+                )
+                conn.commit()
+        except Exception as e:
+            # Jangan tinggalkan pesan terbit yang tidak tercatat di database.
+            try:
+                await sent_msg.delete()
+            except Exception:
+                pass
+            with sqlite3.connect(DB_NAME) as conn:
+                conn.execute("UPDATE market_posts SET status = 'PENDING' WHERE id = ?", (post_id,))
+                conn.commit()
+            return await interaction.response.send_message(
+                f"Could not save the published listing: `{e}`\nThe post was left as pending.",
+                ephemeral=True
+            )
 
         try:
             author = await interaction.client.fetch_user(author_id)
@@ -299,7 +391,8 @@ class OpenMarketRequestView(discord.ui.View):
         embed = discord.Embed(title="New Listing", description="Hello. I'm here to help you with your journey into the RaDS Marketplace.\n\nFirst, what would you like to post?", color=discord.Color.blue())
         embed.set_footer(text="Step 1 of 3 - Send 'abort' or click Cancel to exit")
         try:
-            await interaction.user.send(embed=embed, view=MarketTypeView())
+            view = MarketTypeView()
+            view.message = await interaction.user.send(embed=embed, view=view)
             await interaction.response.send_message("Sent you a DM to get started with your marketplace listing.", ephemeral=True)
         except discord.Forbidden:
             await interaction.response.send_message("Failed to send DM. Please enable Direct Messages from server members in your Privacy Settings.", ephemeral=True)
@@ -421,6 +514,9 @@ def migrate_market_db(cursor):
         sender_id INTEGER NOT NULL,
         created_at TEXT NOT NULL
     )''')
+    # Post yang tertahan di PUBLISHING berarti bot berhenti di tengah proses
+    # publish; kembalikan ke PENDING agar bisa direview ulang dan tidak dianggap live.
+    cursor.execute("UPDATE market_posts SET status = 'PENDING' WHERE status = 'PUBLISHING'")
     cursor.execute(
         "UPDATE market_posts SET published_at = ? WHERE status = 'ACCEPTED' AND published_at IS NULL",
         (datetime.now().isoformat(),)

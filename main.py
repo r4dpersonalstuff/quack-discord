@@ -32,6 +32,39 @@ intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
+def migrate_levels_db(cursor):
+    """Pastikan tabel levels memakai PK (user_id, guild_id).
+
+    Skema lama memakai user_id sebagai PRIMARY KEY, sehingga member yang ada di
+    lebih dari satu server bentrok (IntegrityError) dan XP antar-server tercampur.
+    """
+    columns = cursor.execute("PRAGMA table_info(levels)").fetchall()
+    pk_columns = [column[1] for column in columns if column[5]]
+    if columns and pk_columns == ["user_id"]:
+        cursor.execute("DROP TABLE IF EXISTS levels_old")
+        cursor.execute("ALTER TABLE levels RENAME TO levels_old")
+        cursor.execute('''CREATE TABLE levels (
+            user_id INTEGER NOT NULL,
+            guild_id INTEGER NOT NULL,
+            xp INTEGER DEFAULT 0,
+            level INTEGER DEFAULT 0,
+            PRIMARY KEY (user_id, guild_id)
+        )''')
+        cursor.execute(
+            "INSERT OR IGNORE INTO levels (user_id, guild_id, xp, level) "
+            "SELECT user_id, guild_id, xp, level FROM levels_old"
+        )
+        cursor.execute("DROP TABLE levels_old")
+
+    cursor.execute('''CREATE TABLE IF NOT EXISTS levels (
+        user_id INTEGER NOT NULL,
+        guild_id INTEGER NOT NULL,
+        xp INTEGER DEFAULT 0,
+        level INTEGER DEFAULT 0,
+        PRIMARY KEY (user_id, guild_id)
+    )''')
+
+
 def init_db():
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -86,14 +119,8 @@ def init_db():
         )''')
         migrate_market_db(cursor)
         migrate_economy_db(cursor)
+        migrate_levels_db(cursor)
         conn.commit()
-        
-        cursor.execute('''CREATE TABLE IF NOT EXISTS levels (
-    		user_id INTEGER PRIMARY KEY,
-    		guild_id INTEGER NOT NULL,
-    		xp INTEGER DEFAULT 0,
-    		level INTEGER DEFAULT 0
-		)''')
 
 
 init_db()
@@ -177,6 +204,49 @@ async def before_check_market_expiry():
     await bot.wait_until_ready()
 
 
+FIRST_MESSAGE_XP = 10
+MESSAGE_XP_MIN, MESSAGE_XP_MAX = 15, 25
+
+
+def award_message_xp(user_id: int, guild_id: int):
+    """Tambah XP untuk satu pesan secara atomik. Return (level, leveled_up).
+
+    Memakai BEGIN IMMEDIATE supaya dua pesan yang diproses hampir bersamaan
+    tidak saling menimpa XP (read-modify-write) atau membuat baris ganda.
+    """
+    conn = sqlite3.connect(DB_NAME, timeout=10)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id)
+        ).fetchone()
+
+        if row is None:
+            xp, level, leveled_up = FIRST_MESSAGE_XP, 0, False
+        else:
+            xp, level = row
+            xp += random.randint(MESSAGE_XP_MIN, MESSAGE_XP_MAX)
+            leveled_up = False
+            while xp >= get_xp_for_level(level):
+                xp -= get_xp_for_level(level)
+                level += 1
+                leveled_up = True
+
+        conn.execute(
+            "INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, guild_id) DO UPDATE SET xp = excluded.xp, level = excluded.level",
+            (user_id, guild_id, xp, level)
+        )
+        conn.commit()
+        return level, leveled_up
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
@@ -194,34 +264,22 @@ async def on_message(message: discord.Message):
             return
 
     # --- SISTEM XP ---
+    # XP dihitung dan disimpan dalam satu transaksi (tanpa await di tengahnya),
+    # lalu pengumuman level up dikirim setelah commit.
     if message.guild:
-        with sqlite3.connect(DB_NAME) as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
-            (message.author.id, message.guild.id))
-            row = cursor.fetchone()
-
-            if not row:
-                cursor.execute("INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?)",
-                (message.author.id, message.guild.id, 10, 0))
-                conn.commit()
-            else:
-                current_xp, current_level = row
-                new_xp = current_xp + random.randint(15, 25) # Dapat 15-25 XP per pesan
-
-                # Cek apakah naik level
-                if new_xp >= get_xp_for_level(current_level):
-                    new_level = current_level + 1
-                    new_xp = new_xp - get_xp_for_level(current_level)
-
-                    # Notifikasi Level Up
-                    await message.channel.send(f"**{message.author.display_name}**, you level up to **Level {new_level}**!", delete_after=10)
-                else:
-                    new_level = current_level
-
-                cursor.execute("UPDATE levels SET xp = ?, level = ? WHERE user_id = ? AND guild_id = ?",
-                (new_xp, new_level, message.author.id, message.guild.id))
-                conn.commit()
+        try:
+            new_level, leveled_up = award_message_xp(message.author.id, message.guild.id)
+            if leveled_up:
+                try:
+                    await message.channel.send(
+                        f"**{message.author.display_name}**, you level up to **Level {new_level}**!",
+                        delete_after=10
+                    )
+                except discord.HTTPException as e:
+                    print(f"Failed to send the level-up message in {message.channel.id}: {e}")
+        except Exception as e:
+            # Kegagalan XP tidak boleh mematikan chat dan command di server ini.
+            print(f"XP update failed for {message.author.id} in {message.guild.id}: {e}")
     # --- AKHIR SISTEM XP ---
 
     if await handle_chat(bot, message):
@@ -400,6 +458,7 @@ async def set_server_info_command(interaction: discord.Interaction):
     await interaction.response.send_modal(ServerInfoModal(get_text_setting(SERVER_INFO_KEY)))
 
 @bot.tree.command(name="rank", description="Lorem ipsum")
+@app_commands.guild_only()
 @discord.app_commands.describe(user="Select user (opsional)")
 async def rank_command(interaction: discord.Interaction, user: discord.Member = None):
     target_user = user or interaction.user
@@ -456,7 +515,7 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
 
         cursor.execute(
             "INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET xp = excluded.xp, level = excluded.level",
+            "ON CONFLICT(user_id, guild_id) DO UPDATE SET xp = excluded.xp, level = excluded.level",
             (user.id, interaction.guild.id, new_xp, new_level)
         )
         conn.commit()
@@ -900,6 +959,9 @@ async def on_ready():
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
+    # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
+    # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
+    bot.add_view(RolePickerDropdownView())
 
     try:
         synced = await bot.tree.sync()
