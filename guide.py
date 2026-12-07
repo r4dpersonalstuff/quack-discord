@@ -2,7 +2,7 @@ import discord
 
 BOT_NAME = "RaDS"
 CURRENCY = "Bobux"
-CURRENCY_EMOJI = "💵"
+CURRENCY_EMOJI = "🅱️"
 
 # Halaman pertama guide selalu berisi update terbaru.
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.

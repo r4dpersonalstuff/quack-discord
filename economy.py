@@ -8,7 +8,7 @@ from market import DB_NAME
 
 # ========== CONFIG ==========
 CURRENCY_NAME = "Bobux"
-CURRENCY_EMOJI = "💵"
+CURRENCY_EMOJI = "🅱️"
 
 DAILY_BASE = 250
 DAILY_STREAK_BONUS = 50
