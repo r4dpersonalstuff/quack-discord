@@ -20,10 +20,11 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, get_guild_setting, set_guild_setting, update_work_config,
-    format_work_config
+    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, get_guild_setting, set_guild_setting,
+    update_work_config, format_work_config, enforce_command_channel
 )
 from guide import send_guide
+from shop import migrate_shop_db, send_shop, send_buy, SHOP_ITEMS
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -120,6 +121,7 @@ def init_db():
         migrate_market_db(cursor)
         migrate_economy_db(cursor)
         migrate_levels_db(cursor)
+        migrate_shop_db(cursor)
         conn.commit()
 
 
@@ -560,6 +562,24 @@ async def leaderboard_command(interaction: discord.Interaction):
     await send_leaderboard(interaction)
 
 
+@bot.tree.command(name="shop", description="Browse the server shop")
+@app_commands.guild_only()
+async def shop_command(interaction: discord.Interaction):
+    if not await enforce_command_channel(interaction, "shop"):
+        return
+    await send_shop(interaction)
+
+
+@bot.tree.command(name="buy", description="Buy an item from the shop")
+@app_commands.guild_only()
+@discord.app_commands.describe(item="Item to buy")
+@discord.app_commands.choices(
+    item=[discord.app_commands.Choice(name=i["name"], value=i["id"]) for i in SHOP_ITEMS]
+)
+async def buy_command(interaction: discord.Interaction, item: str):
+    await send_buy(interaction, item)
+
+
 @bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")
 @staff_only(administrator=True)
 @discord.app_commands.describe(
@@ -865,6 +885,7 @@ async def settings_command(interaction: discord.Interaction):
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
     leaderboard_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
+    shop_id = get_guild_setting(interaction.guild.id, SHOP_CHANNEL_KEY)
 
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
@@ -884,6 +905,8 @@ async def settings_command(interaction: discord.Interaction):
         f"Channels: {get_status(fhd_id)}\n\n"
         "Leaderboard Channel (/leaderboard)\n"
         f"Channels: {leaderboard_status}\n\n"
+        "Shop Channel (/shop)\n"
+        f"Channels: {get_status(shop_id) if shop_id else 'Not Set (allowed everywhere)'}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"
@@ -893,33 +916,48 @@ async def settings_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="set_channel", description="Set a target channel for the Marketplace")
+@bot.tree.command(name="set_channel", description="Set a target channel for the Marketplace, leaderboard or shop")
 @staff_only(administrator=True)
 @discord.app_commands.describe(
     target="Select which channel setting to update",
-    channel="Select the target text channel"
+    channel="Select the target text channel (leave empty to clear a per-server lock)"
 )
 @discord.app_commands.choices(
     target=[
         discord.app_commands.Choice(name="Post Review Channel", value="POST_REVIEW_CHANNEL_ID"),
         discord.app_commands.Choice(name="LFD Channel (Sell Services)", value="LFD_CHANNEL_ID"),
         discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID")
+        discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID"),
+        discord.app_commands.Choice(name="Shop Channel", value="SHOP_CHANNEL_ID")
     ]
 )
-async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel):
-    # Leaderboard disimpan per-guild supaya channel server lain tidak ikut terkunci
-    if target == LEADERBOARD_CHANNEL_KEY:
-        set_guild_setting(interaction.guild.id, target, channel.id)
+async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
+    # Leaderboard dan shop disimpan per-guild supaya channel server lain tidak ikut terkunci
+    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY)
+    if channel is None and not guild_scoped:
+        return await interaction.response.send_message(
+            "A channel is required for this setting.", ephemeral=True
+        )
+
+    if guild_scoped:
+        # 0 berarti tidak ada lock, command boleh dipakai di channel mana pun
+        set_guild_setting(interaction.guild.id, target, channel.id if channel else 0)
     else:
         set_setting(target, channel.id)
+
     target_names = {
         "POST_REVIEW_CHANNEL_ID": "Post Review Channel",
         "LFD_CHANNEL_ID": "LFD Channel (Sell Services)",
         "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)",
-        "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel"
+        "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel",
+        "SHOP_CHANNEL_ID": "Shop Channel"
     }
     name = target_names.get(target, target)
+    if channel is None:
+        return await interaction.response.send_message(
+            f"{name} lock cleared. Members can use it in any channel again.",
+            ephemeral=True
+        )
     await interaction.response.send_message(
         f"{name} has been successfully set to {channel.mention} (`{channel.id}`).",
         ephemeral=True

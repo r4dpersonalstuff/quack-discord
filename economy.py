@@ -24,6 +24,15 @@ LEADERBOARD_SIZE = 10
 
 # Setting ekonomi disimpan per-guild (tabel economy_settings)
 LEADERBOARD_CHANNEL_KEY = "LEADERBOARD_CHANNEL_ID"
+SHOP_CHANNEL_KEY = "SHOP_CHANNEL_ID"
+
+# Command yang bisa dikunci ke satu channel per server.
+COMMAND_CHANNEL_KEYS = {
+    "leaderboard": LEADERBOARD_CHANNEL_KEY,
+    "shop": SHOP_CHANNEL_KEY,
+}
+# Pesan salah channel hilang otomatis setelah beberapa detik.
+CHANNEL_LOCK_MESSAGE_SECONDS = 5
 WORK_COOLDOWN_KEY = "WORK_COOLDOWN_MINUTES"
 WORK_MIN_KEY = "WORK_MIN"
 WORK_MAX_KEY = "WORK_MAX"
@@ -71,6 +80,33 @@ def set_guild_setting(guild_id: int, key: str, value: int):
             (guild_id, key, value)
         )
         conn.commit()
+
+
+def get_command_channel(guild_id: int, command: str) -> int:
+    key = COMMAND_CHANNEL_KEYS.get(command)
+    return get_guild_setting(guild_id, key) if key else 0
+
+
+async def enforce_command_channel(interaction: discord.Interaction, command: str) -> bool:
+    """Cek apakah command boleh dipakai di channel ini.
+
+    Return True kalau boleh. Kalau channel belum diatur, command bebas dipakai.
+    Kalau dipakai di channel yang salah, kirim pesan singkat berbahasa Inggris
+    yang hilang otomatis setelah beberapa detik.
+    """
+    if interaction.guild is None:
+        return True
+    channel_id = get_command_channel(interaction.guild.id, command)
+    if not channel_id or interaction.channel_id == channel_id:
+        return True
+    try:
+        await interaction.response.send_message(
+            f"Please use this command in <#{channel_id}>.",
+            delete_after=CHANNEL_LOCK_MESSAGE_SECONDS
+        )
+    except discord.HTTPException as e:
+        print(f"Failed to send the channel-lock notice: {e}")
+    return False
 
 
 def get_balance(user_id: int, guild_id: int) -> int:
@@ -303,11 +339,8 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
 
 
 async def send_leaderboard(interaction: discord.Interaction):
-    channel_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
-    if channel_id and interaction.channel_id != channel_id:
-        return await interaction.response.send_message(
-            f"The leaderboard can only be used in <#{channel_id}>.", ephemeral=True
-        )
+    if not await enforce_command_channel(interaction, "leaderboard"):
+        return
 
     rows = top_balances(interaction.guild.id)
     if not rows:
