@@ -21,7 +21,8 @@ from market import (
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
     LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, get_guild_setting, set_guild_setting,
-    update_work_config, format_work_config, enforce_command_channel
+    update_work_config, format_work_config, enforce_command_channel, get_balance,
+    CURRENCY_EMOJI
 )
 from guide import send_guide
 from shop import migrate_shop_db, send_shop, send_buy, SHOP_ITEMS
@@ -522,6 +523,34 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
     await interaction.response.send_message(
         f"Gave **{amount:,} XP** to {user.mention}.\n"
         f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
+    )
+
+
+@bot.tree.command(name="bobux", description="Give Bobux to a member (moderator only)")
+@staff_only(manage_messages=True)
+@discord.app_commands.describe(user="Member who receives the Bobux", amount="Amount of Bobux to give")
+async def bobux_command(interaction: discord.Interaction, user: discord.Member, amount: int):
+    if amount < 1:
+        return await interaction.response.send_message("Amount must be at least 1 Bobux.")
+    if user.bot:
+        return await interaction.response.send_message("Bots cannot hold Bobux.")
+
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
+            (user.id, interaction.guild.id)
+        )
+        cursor.execute(
+            "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
+            (amount, user.id, interaction.guild.id)
+        )
+        conn.commit()
+
+    new_balance = get_balance(user.id, interaction.guild.id)
+    await interaction.response.send_message(
+        f"Gave **{amount:,} {CURRENCY_EMOJI}** to {user.mention}.\n"
+        f"Now **{new_balance:,} {CURRENCY_EMOJI}**."
     )
 
 
