@@ -310,8 +310,7 @@ async def add_auto_msg(
 
         if not sched and (delay_minutes is None or delay_minutes < 1):
             return await interaction.response.send_message(
-                "This channel does not yet have an interval schedule. Please provide the 'delay_minutes' parameter (minimum 1 minute).",
-                ephemeral=True
+                "This channel does not yet have an interval schedule. Please provide the 'delay_minutes' parameter (minimum 1 minute)."
             )
 
         if delay_minutes and delay_minutes >= 1:
@@ -330,8 +329,7 @@ async def add_auto_msg(
     await interaction.response.send_message(
         f"Message added to the auto-message pool {channel.mention}.\n"
         f"Interval Channel: every {current_delay} minutes (1 random message will be sent).\n"
-        f"Message: {message}",
-        ephemeral=True
+        f"Message: {message}"
     )
 
 
@@ -340,7 +338,7 @@ async def add_auto_msg(
 @discord.app_commands.describe(channel="Target channel", delay_minutes="Interval delay in minutes")
 async def set_auto_interval(interaction: discord.Interaction, channel: discord.TextChannel, delay_minutes: int):
     if delay_minutes < 1:
-        return await interaction.response.send_message("Minimum interval is 1 minute.", ephemeral=True)
+        return await interaction.response.send_message("Minimum interval is 1 minute.")
 
     next_run = (datetime.now() + timedelta(minutes=delay_minutes)).isoformat()
     with sqlite3.connect(DB_NAME) as conn:
@@ -353,8 +351,7 @@ async def set_auto_interval(interaction: discord.Interaction, channel: discord.T
         conn.commit()
 
     await interaction.response.send_message(
-        f"Auto-message interval for {channel.mention} has been changed to every {delay_minutes} minutes.",
-        ephemeral=True
+        f"Auto-message interval for {channel.mention} has been changed to every {delay_minutes} minutes."
     )
 
 
@@ -366,7 +363,7 @@ async def list_auto_msgs(interaction: discord.Interaction):
         schedules = cursor.execute("SELECT channel_id, delay_minutes FROM channel_schedules").fetchall()
 
         if not schedules:
-            return await interaction.response.send_message("There are no active auto-message schedules.", ephemeral=True)
+            return await interaction.response.send_message("There are no active auto-message schedules.")
 
         embed = discord.Embed(title="Active Automated Messages (Random Pool)", color=discord.Color.blue())
         for ch_id, delay in schedules:
@@ -379,7 +376,7 @@ async def list_auto_msgs(interaction: discord.Interaction):
                     inline=False
                 )
 
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="delete_auto_msg", description="Delete an automated message from pool by ID")
@@ -389,7 +386,7 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
         cursor = conn.cursor()
         row = cursor.execute("SELECT channel_id FROM auto_messages WHERE id = ?", (msg_id,)).fetchone()
         if not row:
-            return await interaction.response.send_message(f"Auto-message ID `#{msg_id}` was not found.", ephemeral=True)
+            return await interaction.response.send_message(f"Auto-message ID `#{msg_id}` was not found.")
 
         ch_id = row[0]
         cursor.execute("DELETE FROM auto_messages WHERE id = ?", (msg_id,))
@@ -400,7 +397,7 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 
         conn.commit()
 
-    await interaction.response.send_message(f"Deleted auto-message ID `#{msg_id}`.", ephemeral=True)
+    await interaction.response.send_message(f"Deleted auto-message ID `#{msg_id}`.")
 
 
 # ANNOUNCEMENTS
@@ -408,7 +405,7 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 @staff_only(manage_messages=True)
 async def say_custom(interaction: discord.Interaction, message: str, channel: discord.TextChannel):
     await channel.send(message)
-    await interaction.response.send_message(f"Message sent to {channel.mention}.", ephemeral=True)
+    await interaction.response.send_message(f"Message sent to {channel.mention}.")
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
@@ -417,7 +414,7 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
     embed = discord.Embed(title=f"Devlog [{version}]: {title}", description=changes, color=discord.Color.blue(), timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
     await channel.send(embed=embed)
-    await interaction.response.send_message(f"Devlog posted to {channel.mention}.", ephemeral=True)
+    await interaction.response.send_message(f"Devlog posted to {channel.mention}.")
 
 
 # FUN & UTILITY
@@ -503,7 +500,7 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
 @discord.app_commands.describe(user="Member who receives the XP", amount="Amount of XP to give")
 async def xp_command(interaction: discord.Interaction, user: discord.Member, amount: int):
     if amount < 1:
-        return await interaction.response.send_message("Amount must be at least 1 XP.", ephemeral=True)
+        return await interaction.response.send_message("Amount must be at least 1 XP.")
 
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -524,8 +521,7 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
 
     await interaction.response.send_message(
         f"Gave **{amount:,} XP** to {user.mention}.\n"
-        f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP.",
-        ephemeral=True
+        f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
     )
 
 
@@ -590,10 +586,10 @@ async def buy_command(interaction: discord.Interaction, item: str):
 async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
     error = update_work_config(interaction.guild.id, work_cooldown_minutes, work_min, work_max)
     if error:
-        return await interaction.response.send_message(error, ephemeral=True)
+        return await interaction.response.send_message(error)
 
     await interaction.response.send_message(
-        f"Economy config\n{format_work_config(interaction.guild.id)}", ephemeral=True
+        f"Economy config\n{format_work_config(interaction.guild.id)}"
     )
 
 
@@ -700,16 +696,16 @@ class RolePickerSetupView(discord.ui.View):
     @discord.ui.button(label="Send Role Picker", style=discord.ButtonStyle.success, row=2)
     async def publish_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.selected_roles:
-            return await interaction.response.send_message("Select at least 1 role first in the first dropdown.", ephemeral=True)
+            return await interaction.response.send_message("Select at least 1 role first in the first dropdown.")
         if not self.target_channel_id:
-            return await interaction.response.send_message("Select a destination channel first in the second dropdown.", ephemeral=True)
+            return await interaction.response.send_message("Select a destination channel first in the second dropdown.")
 
         target_ch = interaction.guild.get_channel(self.target_channel_id)
         if not target_ch:
             try:
                 target_ch = await interaction.guild.fetch_channel(self.target_channel_id)
             except Exception as e:
-                return await interaction.response.send_message(f"Failed to access the destination channel: `{e}`", ephemeral=True)
+                return await interaction.response.send_message(f"Failed to access the destination channel: `{e}`")
 
         embed = discord.Embed(title=self.embed_title, description=self.embed_description, color=discord.Color.blue())
         if self.image_url:
@@ -718,7 +714,7 @@ class RolePickerSetupView(discord.ui.View):
         try:
             await target_ch.send(embed=embed, view=RolePickerDropdownView(self.selected_roles))
         except discord.Forbidden:
-            return await interaction.response.send_message(f"The bot does not have permission to send messages in {target_ch.mention}.", ephemeral=True)
+            return await interaction.response.send_message(f"The bot does not have permission to send messages in {target_ch.mention}.")
         except Exception as e:
             return await interaction.response.send_message(f"Error while sending: `{e}`", ephemeral=False)
 
@@ -758,7 +754,7 @@ class RolePickerModal(discord.ui.Modal, title="Setup Role Picker"):
             color=discord.Color.blue()
         )
         view = RolePickerSetupView(self.title_input.value, self.desc_input.value, img_url)
-        await interaction.response.send_message(embed=preview_embed, view=view, ephemeral=True)
+        await interaction.response.send_message(embed=preview_embed, view=view)
 
 
 @bot.tree.command(name="rolepicker", description="Create a role picker embed with interactive form & dropdown")
@@ -783,7 +779,7 @@ async def setup_market_command(interaction: discord.Interaction):
     )
     embed.set_footer(text="RaDS Marketplace - Safe & Secure Transactions")
     await interaction.channel.send(embed=embed, view=OpenMarketRequestView())
-    await interaction.response.send_message("Marketplace panel created.", ephemeral=True)
+    await interaction.response.send_message("Marketplace panel created.")
 
 
 @bot.tree.command(name="marketplaceban", description="Ban a user from accessing Marketplace channels")
@@ -913,7 +909,7 @@ async def settings_command(interaction: discord.Interaction):
         f"{format_work_config(interaction.guild.id)}"
     )
     embed.set_footer(text="Use /set_channel and /economy_config to change the configuration.")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="set_channel", description="Set a target channel for the Marketplace, leaderboard or shop")
@@ -936,7 +932,7 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
     guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY)
     if channel is None and not guild_scoped:
         return await interaction.response.send_message(
-            "A channel is required for this setting.", ephemeral=True
+            "A channel is required for this setting."
         )
 
     if guild_scoped:
@@ -955,12 +951,10 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
     name = target_names.get(target, target)
     if channel is None:
         return await interaction.response.send_message(
-            f"{name} lock cleared. Members can use it in any channel again.",
-            ephemeral=True
+            f"{name} lock cleared. Members can use it in any channel again."
         )
     await interaction.response.send_message(
-        f"{name} has been successfully set to {channel.mention} (`{channel.id}`).",
-        ephemeral=True
+        f"{name} has been successfully set to {channel.mention} (`{channel.id}`)."
     )
 
 
@@ -978,13 +972,13 @@ async def market_limits_command(interaction: discord.Interaction, cooldown_hours
         "POST_EXPIRY_DAYS": expiry_days
     }
     if any(v is not None and v < 0 for v in updates.values()):
-        return await interaction.response.send_message("Values must be 0 or higher.", ephemeral=True)
+        return await interaction.response.send_message("Values must be 0 or higher.")
 
     for key, value in updates.items():
         if value is not None:
             set_setting(key, value)
 
-    await interaction.response.send_message(f"Marketplace posting limits\n{format_market_limits()}", ephemeral=True)
+    await interaction.response.send_message(f"Marketplace posting limits\n{format_market_limits()}")
 
 
 # BOT EVENTS

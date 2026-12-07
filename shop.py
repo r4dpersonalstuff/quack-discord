@@ -79,14 +79,13 @@ async def send_shop(interaction: discord.Interaction):
 async def send_buy(interaction: discord.Interaction, item_id: str):
     item = ITEMS_BY_ID.get(item_id)
     if item is None:
-        return await interaction.response.send_message("That item is not available.", ephemeral=True)
+        return await interaction.response.send_message("That item is not available.")
 
     if not purchase_item(interaction.user.id, interaction.guild.id, item):
         balance = get_balance(interaction.user.id, interaction.guild.id)
         return await interaction.response.send_message(
             f"You don't have enough {CURRENCY_EMOJI}. **{item['name']}** costs "
-            f"**{format_coins(item['price'])}** and your balance is **{format_coins(balance)}**.",
-            ephemeral=True
+            f"**{format_coins(item['price'])}** and your balance is **{format_coins(balance)}**."
         )
 
     balance = get_balance(interaction.user.id, interaction.guild.id)
@@ -98,4 +97,4 @@ async def send_buy(interaction: discord.Interaction, item_id: str):
         ),
         color=discord.Color.green()
     )
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)

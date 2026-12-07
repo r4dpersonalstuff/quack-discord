@@ -268,8 +268,7 @@ async def send_daily(interaction: discord.Interaction):
     result, ready_at = claim_daily(interaction.user.id, interaction.guild.id)
     if result is None:
         return await interaction.response.send_message(
-            f"You already claimed your daily reward. Come back <t:{int(ready_at.timestamp())}:R>.",
-            ephemeral=True
+            f"You already claimed your daily reward. Come back <t:{int(ready_at.timestamp())}:R>."
         )
 
     reward, streak = result
@@ -282,15 +281,14 @@ async def send_daily(interaction: discord.Interaction):
         ),
         color=discord.Color.green()
     )
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
 async def send_work(interaction: discord.Interaction):
     earned, ready_at = work_shift(interaction.user.id, interaction.guild.id)
     if earned is None:
         return await interaction.response.send_message(
-            f"You are still tired. You can work again <t:{int(ready_at.timestamp())}:R>.",
-            ephemeral=True
+            f"You are still tired. You can work again <t:{int(ready_at.timestamp())}:R>."
         )
 
     balance = get_balance(interaction.user.id, interaction.guild.id)
@@ -302,7 +300,7 @@ async def send_work(interaction: discord.Interaction):
         ),
         color=discord.Color.green()
     )
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)
 
 
 async def send_pay(interaction: discord.Interaction, target: discord.Member, amount: int):
