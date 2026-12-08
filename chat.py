@@ -635,8 +635,7 @@ def h_are_you_bot(bot, message, lang, text=""):
 
 
 def h_creator(bot, message, lang, text=""):
-    g = message.guild.name
-    return L(lang, f"I was built for {g} by its dev team.", f"Aku dibuat untuk {g} oleh tim developernya."), None
+    return "My creator is **Nocviel**.", None
 
 
 def h_age(bot, message, lang, text=""):
@@ -782,8 +781,10 @@ _INTENT_DEFS = [
         (r"\b(kamu|kau)\s+(itu\s+)?(bot|robot|manusia|ai|asli|hidup)\b|\bapakah kamu (bot|manusia|ai)\b",),
     ]),
     ("creator", h_creator, [
-        (r"\b(who|siapa)\b", r"\b(made|created|built|programmed|developed|coded|bikin|membuat|dibuat|pembuat|developer|creator)\b",
+        (r"\b(who|who's|siapa)\b", r"\b(creator|maker|pembuat|pembikin)\b"),
+        (r"\b(who|who's|siapa)\b", r"\b(made|created|built|programmed|developed|coded|bikin|membuat|dibuat)\b",
          r"\b(you|u|your|ur|bot|kamu|kau|botnya|mu)\b"),
+        (r"\b(who|who's|siapa)\b", r"\b(developer|dev|programmer)\b", r"\b(bot|you|your|ur|kamu)\b"),
     ]),
     ("age", h_age, [
         (r"\bhow old are you\b|\bumur(mu|\s+kamu)?\b|\bberapa umur\b|\busia(mu|\s+kamu)\b",),
