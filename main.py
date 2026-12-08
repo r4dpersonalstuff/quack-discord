@@ -446,11 +446,164 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 
 
 # ANNOUNCEMENTS
-@bot.tree.command(name="say", description="Send a custom message to a specific channel")
+SAY_TYPE_PLAIN = "plain"
+SAY_TYPE_EMBED = "embed"
+MAX_SAY_LENGTH = 2000
+
+
+class SayContentModal(discord.ui.Modal, title="Write your message"):
+    message_input = discord.ui.TextInput(
+        label="Message",
+        style=discord.TextStyle.paragraph,
+        placeholder="Type the message to send as the bot...",
+        max_length=MAX_SAY_LENGTH,
+    )
+
+    def __init__(self, panel: "SayPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.message_input.default = panel.message or None
+        self.add_item(self.message_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        content = self.message_input.value.strip()
+        if not content:
+            return await interaction.response.send_message(
+                "The message cannot be empty.", ephemeral=True
+            )
+        self.panel.message = content
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class SayPanelView(discord.ui.View):
+    def __init__(self, author_id: int, default_channel_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.channel_id = default_channel_id
+        self.message = ""
+        self.message_type = SAY_TYPE_PLAIN
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Channel to send the message to",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            default_values=[discord.Object(id=default_channel_id)],
+            row=0,
+        )
+        self.channel_select.callback = self.pick_channel
+
+        self.type_select = discord.ui.Select(
+            placeholder="Message type",
+            options=[
+                discord.SelectOption(label="Plain message", value=SAY_TYPE_PLAIN,
+                                     description="Send it as a normal text message", default=True),
+                discord.SelectOption(label="Embed", value=SAY_TYPE_EMBED,
+                                     description="Send it as a blue embed card"),
+            ],
+            row=1,
+        )
+        self.type_select.callback = self.pick_type
+
+        self.add_item(self.channel_select)
+        self.add_item(self.type_select)
+
+    def panel_embed(self) -> discord.Embed:
+        preview = self.message if len(self.message) <= 900 else self.message[:900] + "..."
+        embed = discord.Embed(
+            title="📨 Send a message",
+            description=(
+                f"**Channel:** <#{self.channel_id}>\n"
+                f"**Type:** {'Plain message' if self.message_type == SAY_TYPE_PLAIN else 'Embed'}\n"
+                f"**Message:** {preview if preview else '*not written yet*'}"
+                "\n\nPick the channel and type below, then press **Write Message** "
+                "and **Send Message**."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    async def pick_channel(self, interaction: discord.Interaction):
+        self.channel_id = int(self.channel_select.values[0].id)
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_type(self, interaction: discord.Interaction):
+        self.message_type = self.type_select.values[0]
+        for option in self.type_select.options:
+            option.default = option.value == self.message_type
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Write Message", style=discord.ButtonStyle.secondary, row=2)
+    async def write(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(SayContentModal(self))
+
+    @discord.ui.button(label="Send Message", style=discord.ButtonStyle.primary, row=2)
+    async def send(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.message:
+            return await interaction.response.send_message(
+                "Write the message first with **Write Message**.", ephemeral=True
+            )
+
+        channel = interaction.guild.get_channel(self.channel_id)
+        if channel is None:
+            try:
+                channel = await interaction.guild.fetch_channel(self.channel_id)
+            except Exception:
+                channel = None
+        if channel is None:
+            return await interaction.response.send_message(
+                "That channel no longer exists.", ephemeral=True
+            )
+
+        await interaction.response.defer()
+        try:
+            if self.message_type == SAY_TYPE_PLAIN:
+                await channel.send(self.message)
+            else:
+                embed = discord.Embed(
+                    description=self.message,
+                    color=discord.Color.blurple(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                embed.set_footer(text=f"Posted by {interaction.user.display_name}")
+                await channel.send(embed=embed)
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True
+            )
+        except discord.HTTPException as e:
+            return await interaction.followup.send(
+                f"Failed to send the message: `{e}`", ephemeral=True
+            )
+
+        done = discord.Embed(
+            title="Message sent",
+            description=(
+                f"Sent the {'plain message' if self.message_type == SAY_TYPE_PLAIN else 'embed'} "
+                f"to {channel.mention}."
+            ),
+            color=discord.Color.green(),
+        )
+        await interaction.edit_original_response(embed=done, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=2)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        done = discord.Embed(title="Message cancelled", color=discord.Color.red())
+        await interaction.response.edit_message(embed=done, view=None)
+
+
+@bot.tree.command(name="say", description="Open a panel to send a custom message to a channel")
 @staff_only(manage_messages=True)
-async def say_custom(interaction: discord.Interaction, message: str, channel: discord.TextChannel):
-    await channel.send(message)
-    await interaction.response.send_message(f"Message sent to {channel.mention}.")
+async def say_custom(interaction: discord.Interaction):
+    view = SayPanelView(interaction.user.id, interaction.channel.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
