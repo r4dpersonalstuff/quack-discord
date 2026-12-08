@@ -29,6 +29,10 @@ from economy import (
 )
 from guide import send_guide
 from shop import migrate_shop_db, send_shop, send_buy, send_inventory, SHOP_ITEMS
+from trivia import (
+    migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
+    TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
+)
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -126,6 +130,7 @@ def init_db():
         migrate_economy_db(cursor)
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
+        migrate_trivia_db(cursor)
         conn.commit()
 
 
@@ -218,6 +223,19 @@ async def before_check_market_expiry():
     await bot.wait_until_ready()
 
 
+@tasks.loop(seconds=TRIVIA_TICK_SECONDS)
+async def check_trivia_events():
+    try:
+        await trivia_tick(bot)
+    except Exception as e:
+        print(f"Trivia scheduler failed: {e}")
+
+
+@check_trivia_events.before_loop
+async def before_check_trivia_events():
+    await bot.wait_until_ready()
+
+
 FIRST_MESSAGE_XP = 10
 MESSAGE_XP_MIN, MESSAGE_XP_MAX = 15, 25
 
@@ -297,6 +315,19 @@ async def on_message(message: discord.Message):
             # Kegagalan XP tidak boleh mematikan chat dan command di server ini.
             print(f"XP update failed for {message.author.id} in {message.guild.id}: {e}")
     # --- AKHIR SISTEM XP ---
+
+    # --- TRIVIA ---
+    # Jawaban dicatat dulu supaya tidak ikut diproses sebagai chat biasa.
+    if message.guild:
+        try:
+            if record_trivia_answer(message):
+                try:
+                    await message.add_reaction("✅")
+                except discord.HTTPException:
+                    pass
+                return
+        except Exception as e:
+            print(f"Trivia answer recording failed for {message.author.id}: {e}")
 
     if await handle_chat(bot, message):
         return
@@ -659,6 +690,12 @@ async def inventory_command(interaction: discord.Interaction):
     await send_inventory(interaction)
 
 
+@bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")
+@staff_only(manage_messages=True)
+async def trivia_command(interaction: discord.Interaction):
+    await send_trivia_panel(interaction)
+
+
 @bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")
 @staff_only(administrator=True)
 @discord.app_commands.describe(
@@ -973,6 +1010,7 @@ async def settings_command(interaction: discord.Interaction):
     leaderboard_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
     shop_id = get_guild_setting(interaction.guild.id, SHOP_CHANNEL_KEY)
     mod_log_id = get_guild_setting(interaction.guild.id, MOD_LOG_CHANNEL_KEY)
+    trivia_reminder_id = get_guild_setting(interaction.guild.id, TRIVIA_REMINDER_CHANNEL_KEY)
 
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
@@ -996,6 +1034,8 @@ async def settings_command(interaction: discord.Interaction):
         f"Channels: {get_status(shop_id) if shop_id else 'Not Set (allowed everywhere)'}\n\n"
         "Mod Log Channel (/bobux audit)\n"
         f"Channels: {get_status(mod_log_id) if mod_log_id else 'Not Set (no audit log)'}\n\n"
+        "Trivia Reminder Channel (/trivia reminder)\n"
+        f"Channels: {get_status(trivia_reminder_id) if trivia_reminder_id else 'Not Set (event channel)'}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"
@@ -1019,12 +1059,14 @@ async def settings_command(interaction: discord.Interaction):
         discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID"),
         discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID"),
         discord.app_commands.Choice(name="Shop Channel", value="SHOP_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Mod Log Channel", value="MOD_LOG_CHANNEL_ID")
+        discord.app_commands.Choice(name="Mod Log Channel", value="MOD_LOG_CHANNEL_ID"),
+        discord.app_commands.Choice(name="Trivia Reminder Channel", value=TRIVIA_REMINDER_CHANNEL_KEY)
     ]
 )
 async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
     # Leaderboard, shop, dan mod log disimpan per-guild supaya channel server lain tidak ikut terkunci
-    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY)
+    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY,
+                              TRIVIA_REMINDER_CHANNEL_KEY)
     if channel is None and not guild_scoped:
         return await interaction.response.send_message(
             "A channel is required for this setting."
@@ -1042,7 +1084,8 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
         "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)",
         "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel",
         "SHOP_CHANNEL_ID": "Shop Channel",
-        "MOD_LOG_CHANNEL_ID": "Mod Log Channel"
+        "MOD_LOG_CHANNEL_ID": "Mod Log Channel",
+        TRIVIA_REMINDER_CHANNEL_KEY: "Trivia Reminder Channel"
     }
     name = target_names.get(target, target)
     if channel is None:
@@ -1050,6 +1093,7 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
             "MOD_LOG_CHANNEL_ID": f"{name} cleared. Moderator actions will no longer be logged.",
             "SHOP_CHANNEL_ID": f"{name} lock cleared. Members can use /shop and /buy in any channel again.",
             "LEADERBOARD_CHANNEL_ID": f"{name} lock cleared. Members can use /leaderboard in any channel again.",
+            TRIVIA_REMINDER_CHANNEL_KEY: f"{name} cleared. Trivia reminders will be posted in the event channel.",
         }
         return await interaction.response.send_message(
             cleared.get(target, f"{name} lock cleared.")
@@ -1106,6 +1150,8 @@ async def on_ready():
         check_scheduled_messages.start()
     if not check_market_expiry.is_running():
         check_market_expiry.start()
+    if not check_trivia_events.is_running():
+        check_trivia_events.start()
 
 
 TOKEN = os.getenv("DISCORD_TOKEN")

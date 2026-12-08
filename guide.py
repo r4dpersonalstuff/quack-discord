@@ -9,6 +9,17 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-08",
+        "title": "Automatic trivia events",
+        "items": [
+            "**`/trivia`** (moderators) opens a setup panel: pick a category, channel and reminder role, then fill in the title, question count, start time, seconds per question and points.",
+            "Trivia runs by itself: a reminder 15 minutes before the start, one question at a time, the correct answer and everyone who got it after each round, and a final top 10 with gold, silver and bronze.",
+            "Members answer in the channel with **A/B/C/D**, **1-4** or the option text; only the first answer from each member counts.",
+            "**5 categories, 100 questions each**: general knowledge, science, history, geography and entertainment (film, music, games and anime).",
+            "Events survive restarts because they are stored in the database, and scheduled or running events can be cancelled from the panel.",
+        ],
+    },
+    {
+        "version": "2026-12-08",
         "title": "Shop, inventory, daily streaks & a safer economy",
         "items": [
             "**`/shop`** and **`/buy`** are live: browse the catalogue with Previous/Next buttons and spend Bobux on items.",
@@ -209,7 +220,32 @@ def _page_contents():
             "`/setup_market` — post the marketplace panel\n"
             "`/settings` — show the current configuration\n"
             "`/set_channel <target> <channel>` — marketplace, leaderboard, shop and mod-log channels\n"
-            "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits",
+            "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits\n"
+            "`/trivia` — open the trivia event panel (moderator)",
+        ),
+        (
+            "🎯 Trivia events",
+            "**`/trivia`** (Manage Messages) opens a private setup panel only you can use.\n\n"
+            "**Filling the panel**\n"
+            "1. Choose a **category**: general knowledge, science, history, geography or entertainment — 100 questions each.\n"
+            "2. Choose the **channel** where the event runs and, optionally, a **role to ping** for the reminder.\n"
+            "   The reminder is posted to the **Trivia Reminder Channel** set with `/set_channel` (defaults to the event channel).\n"
+            "3. Press **Configure & Schedule** and fill in the title, number of questions (1-100), start time, "
+            "seconds per question (5-300) and points per correct answer (1-100).\n\n"
+            "Start time is entered in **UTC**: `19:30` (today, or tomorrow if that time already passed), "
+            "`2026-12-08 19:30`, `+30m`, `in 2h` or `now`. Every time is shown to members as a Discord "
+            "timestamp in their own timezone.\n\n"
+            "**What happens automatically**\n"
+            "- The bot posts a summary when the event is scheduled and a **reminder 15 minutes** before it starts.\n"
+            "- At the start time it posts question 1. Members answer with **A/B/C/D**, **1-4** or the option text; "
+            "their first answer counts and the bot reacts with ✅ to confirm it was recorded.\n"
+            "- When the per-question timer ends, the correct answer is revealed together with everyone who got it, "
+            "and each of them earns the configured points. The next question follows immediately.\n"
+            "- After the last question the bot posts the final standings: 🥇 🥈 🥉 and the rest of the **top 10**, "
+            "plus how many members took part.\n\n"
+            "Option order is shuffled per question and every event stores its own question set, "
+            "so nothing repeats within a quiz and restarts do not lose progress.\n\n"
+            "**Cancelling** — press **Cancel Event** on the panel and pick a scheduled or running event.",
         ),
     ]
 
