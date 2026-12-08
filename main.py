@@ -452,17 +452,18 @@ MAX_SAY_LENGTH = 2000
 
 
 class SayContentModal(discord.ui.Modal, title="Write your message"):
-    message_input = discord.ui.TextInput(
-        label="Message",
-        style=discord.TextStyle.paragraph,
-        placeholder="Type the message to send as the bot...",
-        max_length=MAX_SAY_LENGTH,
-    )
-
     def __init__(self, panel: "SayPanelView"):
         super().__init__(timeout=600)
         self.panel = panel
-        self.message_input.default = panel.message or None
+        # Input dibuat di __init__ saja. Kalau ditaruh sebagai atribut kelas,
+        # discord.py menambahkannya otomatis dan add_item kedua kali error.
+        self.message_input = discord.ui.TextInput(
+            label="Message",
+            style=discord.TextStyle.paragraph,
+            placeholder="Type the message to send as the bot...",
+            default=panel.message or None,
+            max_length=MAX_SAY_LENGTH,
+        )
         self.add_item(self.message_input)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -587,7 +588,7 @@ class SayPanelView(discord.ui.View):
             title="Message sent",
             description=(
                 f"Sent the {'plain message' if self.message_type == SAY_TYPE_PLAIN else 'embed'} "
-                f"to {channel.mention}."
+                f"to {channel.mention} by {interaction.user.mention}."
             ),
             color=discord.Color.green(),
         )
@@ -603,7 +604,7 @@ class SayPanelView(discord.ui.View):
 @staff_only(manage_messages=True)
 async def say_custom(interaction: discord.Interaction):
     view = SayPanelView(interaction.user.id, interaction.channel.id)
-    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
