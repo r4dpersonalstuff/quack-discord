@@ -8,6 +8,19 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-08",
+        "title": "Shop, inventory, daily streaks & a safer economy",
+        "items": [
+            "**`/shop`** and **`/buy`** are live: browse the catalogue with Previous/Next buttons and spend Bobux on items.",
+            "**`/inventory`** shows what you own; items now give real effects (a rank-card badge plus small XP and work bonuses).",
+            "**Daily streaks** run up to 30 days with milestone bonuses at day 7 and day 30.",
+            "**`/leaderboard`** is paged and shows up to the top 100 members.",
+            "**Every Bobux change is now logged** (daily, work, pay, purchases, moderator grants) for audits.",
+            "**`/bobux` guardrails**: no self-grants, a per-call cap the server owner can exceed, and an optional mod-log channel.",
+            "**`/economy_config`** now validates values and includes the `/bobux` cap.",
+        ],
+    },
+    {
         "version": "2026-12-05",
         "title": "Bobux economy, per-server settings & this guide",
         "items": [
@@ -72,20 +85,31 @@ def _page_contents():
         (
             f"💰 {CURRENCY} economy",
             f"**{CURRENCY}** {CURRENCY_EMOJI} is the server currency. Balances are per member, per server, and no "
-            "transaction can push a balance below zero.\n\n"
+            "transaction can push a balance below zero. Every change is recorded in an append-only ledger, so "
+            "staff can trace any balance back to its source.\n\n"
             "**Earning**\n"
-            f"- `/daily` — **250 {CURRENCY}** base, +50 per streak day, capped at 7 days (550 max). Cooldown 24 hours; "
-            "claim again within 48 hours to keep the streak, otherwise it restarts at day 1.\n"
+            f"- `/daily` — **250 {CURRENCY}** base, +50 per streak day, up to a 30-day streak. Claim again within "
+            "48 hours to keep the streak, otherwise it restarts at day 1. Milestones pay extra: "
+            f"**+250 {CURRENCY}** at day 7 and **+1,000 {CURRENCY}** at day 30. Cooldown 24 hours.\n"
             f"- `/work` — a random shift of **50-150 {CURRENCY}** with a 30-minute cooldown (defaults, admin-adjustable).\n\n"
             "**Using it**\n"
-            "- `/balance [user]` — your balance or someone else's.\n"
+            "- `/balance [user]` — your balance, badge and who someone else is.\n"
             "- `/pay <user> <amount>` — 1 to 1,000,000. You cannot pay yourself or a bot, and an amount above your "
-            "balance is rejected without changing anything.\n\n"
-            "**`/leaderboard`** — top 10 balances above zero, medals for the top 3, shown publicly. When staff set a "
-            "leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
-            "**`/economy_config`** (Administrator) — saved per server:\n"
-            "- `work_cooldown_minutes` — 0 disables the work cooldown\n"
-            "- `work_min` and `work_max` — income range; the minimum cannot be higher than the maximum",
+            "balance is rejected without changing anything.\n"
+            "- `/shop` — the catalogue, paged with **Previous**/**Next** (5 items per page); only you can flip the pages.\n"
+            "- `/buy <item>` — deducts the price and adds the item to your inventory, in one transaction.\n"
+            "- `/inventory` — everything you own, with the effects each item grants.\n\n"
+            "**Item effects**\n"
+            "Items can grant a **badge** shown on your rank card and in `/balance`, plus a permanent bonus to "
+            "XP per message or `/work` income. Effects stack by taking the highest value, so buying the same item "
+            "again raises its quantity but not its bonus.\n\n"
+            "**`/leaderboard`** — paged top 100 balances above zero, 10 per page, medals for the top 3, shown "
+            "publicly. When staff set a leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
+            "**`/economy_config`** (Administrator) — saved per server, all values validated:\n"
+            "- `work_cooldown_minutes` — 0 disables the work cooldown, maximum 10,080 (7 days)\n"
+            "- `work_min` and `work_max` — income range, up to 100,000 each; the minimum cannot be higher than the maximum\n"
+            "- `bobux_cap` — largest single `/bobux` grant moderators may give (default 1,000,000); only the server "
+            "owner can exceed it",
         ),
         (
             "🛒 Marketplace",
@@ -151,7 +175,10 @@ def _page_contents():
             "**`/daily`** — daily reward\n"
             "**`/work`** — work a shift\n"
             f"**`/pay <user> <amount>`** — transfer {CURRENCY}\n"
-            "**`/leaderboard`** — richest members (may be limited to one channel)\n"
+            "**`/leaderboard`** — richest members, paged (may be limited to one channel)\n"
+            "**`/shop`** — browse the item catalogue\n"
+            "**`/buy <item>`** — buy an item with Bobux\n"
+            "**`/inventory`** — your items and their effects\n"
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
@@ -170,6 +197,7 @@ def _page_contents():
             "`/say <channel> <message>` — send a message as the bot\n"
             "`/devlog <version> <title> <changes> <channel>` — post an update announcement\n"
             "`/xp <user> <amount>` — grant XP\n"
+            "`/bobux <user> <amount>` — grant Bobux; no self-grants, capped per call (owner can exceed), logged to the mod-log channel\n"
             "`/postremove <post_id>` — remove a listing with a reason\n\n"
             "**Manage Roles**\n"
             "`/rolepicker` — post a role picker panel\n"
@@ -177,10 +205,10 @@ def _page_contents():
             "`/marketplaceunban <user>` — restore marketplace access\n\n"
             "**Administrator**\n"
             "`/set_server_info` — set the server description\n"
-            "`/economy_config [work_cooldown_minutes] [work_min] [work_max]` — work cooldown and income\n"
+            "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"
             "`/settings` — show the current configuration\n"
-            "`/set_channel <target> <channel>` — marketplace and leaderboard channels\n"
+            "`/set_channel <target> <channel>` — marketplace, leaderboard, shop and mod-log channels\n"
             "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits",
         ),
     ]

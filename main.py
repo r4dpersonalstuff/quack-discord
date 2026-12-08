@@ -1,8 +1,10 @@
 import os
 import re
 import random
+import secrets
 import sqlite3
 import math
+import traceback
 from rank_card import generate_rank_card
 from datetime import datetime, timedelta
 import discord
@@ -20,12 +22,13 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, get_guild_setting, set_guild_setting,
-    update_work_config, format_work_config, enforce_command_channel, get_balance,
-    CURRENCY_EMOJI
+    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, BOBUX_CAP_KEY,
+    BOBUX_CAP_DEFAULT, get_guild_setting, set_guild_setting,
+    update_work_config, format_work_config, format_bobux_cap, enforce_command_channel,
+    get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI
 )
 from guide import send_guide
-from shop import migrate_shop_db, send_shop, send_buy, SHOP_ITEMS
+from shop import migrate_shop_db, send_shop, send_buy, send_inventory, SHOP_ITEMS
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -143,7 +146,15 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
     if isinstance(error, (app_commands.MissingPermissions, app_commands.CheckFailure)):
         msg = "You don't have permission to use this command."
     else:
-        msg = f"There was an error: `{error}`"
+        # Detail error hanya masuk log; user cuma dapat kode rujukan singkat.
+        error_id = secrets.token_hex(3).upper()
+        guild_id = getattr(interaction.guild, "id", None)
+        print(f"[ERR-{error_id}] Command error (guild={guild_id}, user={interaction.user.id})")
+        traceback.print_exception(type(error), error, error.__traceback__)
+        msg = (
+            "Something went wrong while running that command."
+            f" Reference: `ERR-{error_id}` - staff can look it up in the bot logs."
+        )
     if interaction.response.is_done():
         await interaction.followup.send(msg, ephemeral=True)
     else:
@@ -225,11 +236,13 @@ def award_message_xp(user_id: int, guild_id: int):
             (user_id, guild_id)
         ).fetchone()
 
+        xp_multiplier, _, _ = get_bonuses(user_id, guild_id)
         if row is None:
             xp, level, leveled_up = FIRST_MESSAGE_XP, 0, False
         else:
             xp, level = row
-            xp += random.randint(MESSAGE_XP_MIN, MESSAGE_XP_MAX)
+            gain = max(1, round(random.randint(MESSAGE_XP_MIN, MESSAGE_XP_MAX) * xp_multiplier))
+            xp += gain
             leveled_up = False
             while xp >= get_xp_for_level(level):
                 xp -= get_xp_for_level(level)
@@ -475,6 +488,9 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         current_xp, current_level = row
         max_xp = get_xp_for_level(current_level)
 
+        # Badge kosmetik dari item shop (kalau ada)
+        badge = get_bonuses(target_user.id, interaction.guild.id)[2]
+
         # Hitung Rank berdasarkan level tertinggi, jika sama lihat XP terbanyak
         rank_row = cursor.execute('''
             SELECT user_id FROM levels 
@@ -488,7 +504,8 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
 
     # Panggil fungsi pembuat gambar (status dipakai untuk warna border avatar)
     image_buffer = await generate_rank_card(
-        target_user, current_level, current_xp, max_xp, rank, total_users, target_user.status
+        target_user, current_level, current_xp, max_xp, rank, total_users, target_user.status,
+        badge=badge
     )
 
     # Kirim ke Discord sebagai pesan biasa (tanpa embed)
@@ -526,6 +543,24 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
     )
 
 
+async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
+    """Kirim salinan audit ke mod-log channel server, kalau sudah diatur."""
+    channel_id = get_guild_setting(interaction.guild.id, MOD_LOG_CHANNEL_KEY)
+    if not channel_id:
+        return
+    channel = interaction.guild.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await interaction.guild.fetch_channel(channel_id)
+        except Exception as e:
+            print(f"Failed to fetch the mod-log channel {channel_id}: {e}")
+            return
+    try:
+        await channel.send(embed=embed)
+    except Exception as e:
+        print(f"Failed to send to the mod-log channel {channel_id}: {e}")
+
+
 @bot.tree.command(name="bobux", description="Give Bobux to a member (moderator only)")
 @staff_only(manage_messages=True)
 @discord.app_commands.describe(user="Member who receives the Bobux", amount="Amount of Bobux to give")
@@ -534,24 +569,37 @@ async def bobux_command(interaction: discord.Interaction, user: discord.Member, 
         return await interaction.response.send_message("Amount must be at least 1 Bobux.")
     if user.bot:
         return await interaction.response.send_message("Bots cannot hold Bobux.")
-
-    with sqlite3.connect(DB_NAME) as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT OR IGNORE INTO economy (user_id, guild_id, balance) VALUES (?, ?, 0)",
-            (user.id, interaction.guild.id)
+    if user.id == interaction.user.id:
+        return await interaction.response.send_message(
+            "You cannot grant Bobux to yourself. Ask another moderator."
         )
-        cursor.execute(
-            "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
-            (amount, user.id, interaction.guild.id)
-        )
-        conn.commit()
 
-    new_balance = get_balance(user.id, interaction.guild.id)
-    await interaction.response.send_message(
-        f"Gave **{amount:,} {CURRENCY_EMOJI}** to {user.mention}.\n"
-        f"Now **{new_balance:,} {CURRENCY_EMOJI}**."
+    cap = get_guild_setting(interaction.guild.id, BOBUX_CAP_KEY, BOBUX_CAP_DEFAULT)
+    is_owner = interaction.user.id == interaction.guild.owner_id
+    if amount > cap and not is_owner:
+        return await interaction.response.send_message(
+            f"Maximum grant per call is **{format_coins(cap)}**. "
+            "Only the server owner can exceed it."
+        )
+
+    before, new_balance = add_balance(
+        interaction.guild.id, user.id, amount, "mod_grant", interaction.user.id
     )
+    await interaction.response.send_message(
+        f"Gave **{format_coins(amount)}** to {user.mention}.\n"
+        f"Now **{format_coins(new_balance)}** (was {format_coins(before)})."
+    )
+
+    audit = discord.Embed(
+        title="Bobux Grant",
+        color=discord.Color.orange(),
+        timestamp=discord.utils.utcnow()
+    )
+    audit.add_field(name="Moderator", value=f"{interaction.user.mention} (`{interaction.user.id}`)", inline=False)
+    audit.add_field(name="Member", value=f"{user.mention} (`{user.id}`)", inline=False)
+    audit.add_field(name="Amount", value=format_coins(amount), inline=True)
+    audit.add_field(name="Balance", value=f"{format_coins(before)} → {format_coins(new_balance)}", inline=True)
+    await send_mod_log(interaction, audit)
 
 
 # ECONOMY
@@ -605,20 +653,33 @@ async def buy_command(interaction: discord.Interaction, item: str):
     await send_buy(interaction, item)
 
 
+@bot.tree.command(name="inventory", description="Show the items you own")
+@app_commands.guild_only()
+async def inventory_command(interaction: discord.Interaction):
+    await send_inventory(interaction)
+
+
 @bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")
 @staff_only(administrator=True)
 @discord.app_commands.describe(
-    work_cooldown_minutes="Minutes between work shifts (0 = cooldown disabled)",
-    work_min="Minimum Bobux earned per shift",
-    work_max="Maximum Bobux earned per shift"
+    work_cooldown_minutes="Minutes between work shifts (0 = cooldown disabled, max 10080)",
+    work_min="Minimum Bobux earned per shift (max 100,000)",
+    work_max="Maximum Bobux earned per shift (max 100,000)",
+    bobux_cap="Largest single /bobux grant moderators can give (owner can exceed)"
 )
-async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
-    error = update_work_config(interaction.guild.id, work_cooldown_minutes, work_min, work_max)
+async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None, bobux_cap: int = None):
+    if bobux_cap is not None and bobux_cap < 1:
+        return await interaction.response.send_message("The /bobux cap must be at least 1.")
+
+    error = update_work_config(
+        interaction.guild.id, work_cooldown_minutes, work_min, work_max, bobux_cap
+    )
     if error:
         return await interaction.response.send_message(error)
 
     await interaction.response.send_message(
-        f"Economy config\n{format_work_config(interaction.guild.id)}"
+        f"Economy config\n{format_work_config(interaction.guild.id)}\n"
+        f"Bobux grant cap: {format_bobux_cap(interaction.guild.id)}"
     )
 
 
@@ -911,6 +972,7 @@ async def settings_command(interaction: discord.Interaction):
     fhd_id = get_setting("FHD_CHANNEL_ID")
     leaderboard_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
     shop_id = get_guild_setting(interaction.guild.id, SHOP_CHANNEL_KEY)
+    mod_log_id = get_guild_setting(interaction.guild.id, MOD_LOG_CHANNEL_KEY)
 
     def get_status(ch_id):
         return f"<#{ch_id}>" if ch_id else "Not Set"
@@ -930,12 +992,15 @@ async def settings_command(interaction: discord.Interaction):
         f"Channels: {get_status(fhd_id)}\n\n"
         "Leaderboard Channel (/leaderboard)\n"
         f"Channels: {leaderboard_status}\n\n"
-        "Shop Channel (/shop)\n"
+        "Shop Channel (/shop, /buy)\n"
         f"Channels: {get_status(shop_id) if shop_id else 'Not Set (allowed everywhere)'}\n\n"
+        "Mod Log Channel (/bobux audit)\n"
+        f"Channels: {get_status(mod_log_id) if mod_log_id else 'Not Set (no audit log)'}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"
-        f"{format_work_config(interaction.guild.id)}"
+        f"{format_work_config(interaction.guild.id)}\n"
+        f"Bobux grant cap: {format_bobux_cap(interaction.guild.id)}"
     )
     embed.set_footer(text="Use /set_channel and /economy_config to change the configuration.")
     await interaction.response.send_message(embed=embed)
@@ -953,12 +1018,13 @@ async def settings_command(interaction: discord.Interaction):
         discord.app_commands.Choice(name="LFD Channel (Sell Services)", value="LFD_CHANNEL_ID"),
         discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID"),
         discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Shop Channel", value="SHOP_CHANNEL_ID")
+        discord.app_commands.Choice(name="Shop Channel", value="SHOP_CHANNEL_ID"),
+        discord.app_commands.Choice(name="Mod Log Channel", value="MOD_LOG_CHANNEL_ID")
     ]
 )
 async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
-    # Leaderboard dan shop disimpan per-guild supaya channel server lain tidak ikut terkunci
-    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY)
+    # Leaderboard, shop, dan mod log disimpan per-guild supaya channel server lain tidak ikut terkunci
+    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY)
     if channel is None and not guild_scoped:
         return await interaction.response.send_message(
             "A channel is required for this setting."
@@ -975,12 +1041,18 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
         "LFD_CHANNEL_ID": "LFD Channel (Sell Services)",
         "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)",
         "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel",
-        "SHOP_CHANNEL_ID": "Shop Channel"
+        "SHOP_CHANNEL_ID": "Shop Channel",
+        "MOD_LOG_CHANNEL_ID": "Mod Log Channel"
     }
     name = target_names.get(target, target)
     if channel is None:
+        cleared = {
+            "MOD_LOG_CHANNEL_ID": f"{name} cleared. Moderator actions will no longer be logged.",
+            "SHOP_CHANNEL_ID": f"{name} lock cleared. Members can use /shop and /buy in any channel again.",
+            "LEADERBOARD_CHANNEL_ID": f"{name} lock cleared. Members can use /leaderboard in any channel again.",
+        }
         return await interaction.response.send_message(
-            f"{name} lock cleared. Members can use it in any channel again."
+            cleared.get(target, f"{name} lock cleared.")
         )
     await interaction.response.send_message(
         f"{name} has been successfully set to {channel.mention} (`{channel.id}`)."

@@ -145,7 +145,11 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
     )
     embed.add_field(
         name=L(lang, "Commands", "Perintah"),
-        value="`/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`",
+        value=(
+            "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
+            "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
+            "`/guide` lists every command, system and staff tool."
+        ),
         inline=False,
     )
     return embed

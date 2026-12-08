@@ -40,7 +40,7 @@ def _placeholder_avatar(size, initial=""):
     return avatar
 
 
-async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None):
+async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users, status=None, badge=None):
     # 1. Siapkan Kanvas Dasar (Ukuran 1000x300)
     width, height = 1000, 300
     # Ganti dengan nama file background-mu. Jika tidak ada, pakai warna solid gelap.
@@ -94,8 +94,22 @@ async def generate_rank_card(user, level, current_xp, max_xp, rank, total_users,
 
     # 4. Gambar Teks (Username, Rank, Level)
     # Username (dipotong dengan elipsis agar tidak menabrak blok RANK di kanan)
-    username_text = _truncate(font_username, user.display_name, 430)
+    username_text = _truncate(font_username, user.display_name, 380 if badge else 430)
     draw.text((250, 90), username_text, font=font_username, fill=(255, 255, 255, 255))
+
+    # Badge kosmetik dari item shop, digambar sebagai pill di kanan username
+    if badge:
+        try:
+            badge_font = ImageFont.truetype("Poppins-Bold.ttf", 18)
+        except IOError:
+            badge_font = font_label
+        badge_width = draw.textlength(badge, font=badge_font)
+        badge_x = min(250 + draw.textlength(username_text, font=font_username) + 16, 660)
+        draw.rounded_rectangle(
+            (badge_x, 100, badge_x + badge_width + 24, 130),
+            radius=15, fill=(170, 100, 255, 255)
+        )
+        draw.text((badge_x + 12, 105), badge, font=badge_font, fill=(255, 255, 255, 255))
 
     # Rank & Level: pola sama (label kecil regular di atas, angka bold lebih besar di bawahnya)
     rank_value = f"#{rank}"

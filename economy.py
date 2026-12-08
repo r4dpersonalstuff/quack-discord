@@ -1,6 +1,6 @@
 import random
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 
@@ -12,19 +12,29 @@ CURRENCY_EMOJI = "🅱️"
 
 DAILY_BASE = 250
 DAILY_STREAK_BONUS = 50
-DAILY_MAX_STREAK = 7
+DAILY_MAX_STREAK = 30
+# Bonus tambahan saat streak mencapai jumlah hari tertentu.
+DAILY_MILESTONES = {7: 250, 30: 1_000}
 DAILY_COOLDOWN = timedelta(hours=24)
 DAILY_STREAK_WINDOW = timedelta(hours=48)
 
 WORK_MIN, WORK_MAX = 50, 150
 WORK_COOLDOWN_MINUTES = 30
+# Batas atas config supaya satu salah input tidak menghancurkan ekonomi server.
+MAX_WORK_COOLDOWN_MINUTES = 10_080  # 7 hari
+MAX_WORK_INCOME = 100_000
 
 MAX_TRANSFER = 1_000_000
 LEADERBOARD_SIZE = 10
+LEADERBOARD_MAX_ROWS = 100
+
+# Batas default pemberian /bobux; hanya owner server yang boleh melewatinya.
+BOBUX_CAP_DEFAULT = 1_000_000
 
 # Setting ekonomi disimpan per-guild (tabel economy_settings)
 LEADERBOARD_CHANNEL_KEY = "LEADERBOARD_CHANNEL_ID"
 SHOP_CHANNEL_KEY = "SHOP_CHANNEL_ID"
+MOD_LOG_CHANNEL_KEY = "MOD_LOG_CHANNEL_ID"
 
 # Command yang bisa dikunci ke satu channel per server.
 COMMAND_CHANNEL_KEYS = {
@@ -36,6 +46,7 @@ CHANNEL_LOCK_MESSAGE_SECONDS = 5
 WORK_COOLDOWN_KEY = "WORK_COOLDOWN_MINUTES"
 WORK_MIN_KEY = "WORK_MIN"
 WORK_MAX_KEY = "WORK_MAX"
+BOBUX_CAP_KEY = "BOBUX_GRANT_CAP"
 
 
 # ========== DATABASE ==========
@@ -55,6 +66,51 @@ def migrate_economy_db(cursor):
         value INTEGER NOT NULL,
         PRIMARY KEY (guild_id, key)
     )''')
+    # Append-only ledger: satu baris untuk setiap perubahan saldo.
+    cursor.execute('''CREATE TABLE IF NOT EXISTS economy_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        delta INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        actor_id INTEGER,
+        balance_after INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    )''')
+    cursor.execute('''CREATE INDEX IF NOT EXISTS economy_log_guild_user
+        ON economy_log (guild_id, user_id, id)''')
+    # Efek permanen dari item yang sudah dibeli (badge & multiplier).
+    cursor.execute('''CREATE TABLE IF NOT EXISTS economy_bonus (
+        user_id INTEGER NOT NULL,
+        guild_id INTEGER NOT NULL,
+        xp_multiplier REAL NOT NULL DEFAULT 1.0,
+        work_multiplier REAL NOT NULL DEFAULT 1.0,
+        badge TEXT,
+        PRIMARY KEY (user_id, guild_id)
+    )''')
+
+
+def _connect():
+    return sqlite3.connect(DB_NAME, timeout=10)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_timestamp(value):
+    """Baca waktu yang tersimpan, baik epoch (baru) maupun ISO lama."""
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(value), tz=timezone.utc)
+    except (TypeError, ValueError, OSError):
+        pass
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _ensure_account(cursor, user_id: int, guild_id: int):
@@ -65,7 +121,7 @@ def _ensure_account(cursor, user_id: int, guild_id: int):
 
 
 def get_guild_setting(guild_id: int, key: str, default: int = 0) -> int:
-    with sqlite3.connect(DB_NAME) as conn:
+    with _connect() as conn:
         row = conn.cursor().execute(
             "SELECT value FROM economy_settings WHERE guild_id = ? AND key = ?", (guild_id, key)
         ).fetchone()
@@ -73,7 +129,7 @@ def get_guild_setting(guild_id: int, key: str, default: int = 0) -> int:
 
 
 def set_guild_setting(guild_id: int, key: str, value: int):
-    with sqlite3.connect(DB_NAME) as conn:
+    with _connect() as conn:
         conn.cursor().execute(
             "INSERT INTO economy_settings (guild_id, key, value) VALUES (?, ?, ?) "
             "ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value",
@@ -109,8 +165,52 @@ async def enforce_command_channel(interaction: discord.Interaction, command: str
     return False
 
 
+# ========== LEDGER ==========
+def log_change(cursor, guild_id: int, user_id: int, delta: int, reason: str,
+               actor_id: int = None, balance_after: int = 0):
+    """Catat satu perubahan saldo. Dipanggil di dalam transaksi yang sama."""
+    cursor.execute(
+        "INSERT INTO economy_log (guild_id, user_id, delta, reason, actor_id, balance_after, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (guild_id, user_id, delta, reason, actor_id, balance_after, str(int(_now().timestamp())))
+    )
+
+
+def _credit(cursor, guild_id: int, user_id: int, amount: int, reason: str, actor_id: int = None) -> int:
+    """Tambah saldo + catat ledger. Return saldo setelah perubahan."""
+    _ensure_account(cursor, user_id, guild_id)
+    cursor.execute(
+        "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
+        (amount, user_id, guild_id)
+    )
+    balance_after = cursor.execute(
+        "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+    ).fetchone()[0]
+    log_change(cursor, guild_id, user_id, amount, reason, actor_id, balance_after)
+    return balance_after
+
+
+def add_balance(guild_id: int, user_id: int, amount: int, reason: str, actor_id: int = None):
+    """Tambah saldo secara atomik. Return (saldo_lama, saldo_baru)."""
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _ensure_account(conn.cursor(), user_id, guild_id)
+        before = conn.execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+        ).fetchone()[0]
+        after = _credit(conn.cursor(), guild_id, user_id, amount, reason, actor_id)
+        conn.commit()
+        return before, after
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_balance(user_id: int, guild_id: int) -> int:
-    with sqlite3.connect(DB_NAME) as conn:
+    with _connect() as conn:
         row = conn.cursor().execute(
             "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
         ).fetchone()
@@ -121,7 +221,9 @@ def transfer_coins(sender_id: int, guild_id: int, target_id: int, amount: int) -
     """Move coins between two members. Returns False when the sender cannot afford it."""
     if amount < 1:
         return False
-    with sqlite3.connect(DB_NAME) as conn:
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
         _ensure_account(cursor, sender_id, guild_id)
         _ensure_account(cursor, target_id, guild_id)
@@ -134,16 +236,22 @@ def transfer_coins(sender_id: int, guild_id: int, target_id: int, amount: int) -
         if cursor.rowcount == 0:
             conn.rollback()
             return False
-        cursor.execute(
-            "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
-            (amount, target_id, guild_id)
-        )
+        sender_balance = cursor.execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (sender_id, guild_id)
+        ).fetchone()[0]
+        log_change(cursor, guild_id, sender_id, -amount, "transfer_out", sender_id, sender_balance)
+        target_balance = _credit(cursor, guild_id, target_id, amount, "transfer_in", sender_id)
         conn.commit()
-    return True
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def top_balances(guild_id: int, limit: int = LEADERBOARD_SIZE):
-    with sqlite3.connect(DB_NAME) as conn:
+    with _connect() as conn:
         return conn.cursor().execute(
             "SELECT user_id, balance FROM economy WHERE guild_id = ? AND balance > 0 "
             "ORDER BY balance DESC, user_id ASC LIMIT ?",
@@ -151,11 +259,49 @@ def top_balances(guild_id: int, limit: int = LEADERBOARD_SIZE):
         ).fetchall()
 
 
+def recent_changes(guild_id: int, user_id: int, limit: int = 10):
+    with _connect() as conn:
+        return conn.cursor().execute(
+            "SELECT delta, reason, created_at FROM economy_log "
+            "WHERE guild_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",
+            (guild_id, user_id, limit)
+        ).fetchall()
+
+
+# ========== ITEM BONUSES ==========
+def get_bonuses(user_id: int, guild_id: int):
+    """Return (xp_multiplier, work_multiplier, badge) milik member."""
+    with _connect() as conn:
+        row = conn.cursor().execute(
+            "SELECT xp_multiplier, work_multiplier, badge FROM economy_bonus "
+            "WHERE user_id = ? AND guild_id = ?",
+            (user_id, guild_id)
+        ).fetchone()
+    if not row:
+        return 1.0, 1.0, None
+    return row[0] or 1.0, row[1] or 1.0, row[2]
+
+
+def grant_item_bonus(cursor, user_id: int, guild_id: int, xp_multiplier: float = 1.0,
+                     work_multiplier: float = 1.0, badge: str = None):
+    """Terapkan efek item. Multiplier diambil nilai tertinggi, badge terbaru dipakai."""
+    cursor.execute(
+        "INSERT INTO economy_bonus (user_id, guild_id, xp_multiplier, work_multiplier, badge) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, guild_id) DO UPDATE SET "
+        "xp_multiplier = MAX(xp_multiplier, excluded.xp_multiplier), "
+        "work_multiplier = MAX(work_multiplier, excluded.work_multiplier), "
+        "badge = COALESCE(excluded.badge, badge)",
+        (user_id, guild_id, xp_multiplier, work_multiplier, badge)
+    )
+
+
 # ========== REWARD LOGIC ==========
 def claim_daily(user_id: int, guild_id: int):
-    """Return ((reward, streak), None) on success or (None, ready_at) while on cooldown."""
-    now = datetime.now()
-    with sqlite3.connect(DB_NAME) as conn:
+    """Return ((reward, streak, milestone), None) atau (None, ready_at) saat cooldown."""
+    now = _now()
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
         _ensure_account(cursor, user_id, guild_id)
         last_daily, streak = cursor.execute(
@@ -163,10 +309,11 @@ def claim_daily(user_id: int, guild_id: int):
             (user_id, guild_id)
         ).fetchone()
 
-        if last_daily:
-            last_claim = datetime.fromisoformat(last_daily)
+        last_claim = _parse_timestamp(last_daily)
+        if last_claim:
             ready_at = last_claim + DAILY_COOLDOWN
             if ready_at > now:
+                conn.rollback()
                 return None, ready_at
             # Klaim berurutan dalam 48 jam dihitung sebagai streak, lewat dari itu direset
             streak = streak + 1 if last_claim + DAILY_STREAK_WINDOW >= now else 1
@@ -174,14 +321,24 @@ def claim_daily(user_id: int, guild_id: int):
             streak = 1
 
         streak = min(streak, DAILY_MAX_STREAK)
-        reward = DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1)
+        milestone = DAILY_MILESTONES.get(streak, 0)
+        reward = DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1) + milestone
         cursor.execute(
             "UPDATE economy SET balance = balance + ?, last_daily = ?, daily_streak = ? "
             "WHERE user_id = ? AND guild_id = ?",
-            (reward, now.isoformat(), streak, user_id, guild_id)
+            (reward, str(int(now.timestamp())), streak, user_id, guild_id)
         )
+        balance_after = cursor.execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+        ).fetchone()[0]
+        log_change(cursor, guild_id, user_id, reward, "daily", user_id, balance_after)
         conn.commit()
-    return (reward, streak), None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return (reward, streak, milestone), None
 
 
 def get_work_config(guild_id: int):
@@ -189,35 +346,55 @@ def get_work_config(guild_id: int):
     cooldown = get_guild_setting(guild_id, WORK_COOLDOWN_KEY, WORK_COOLDOWN_MINUTES)
     low = get_guild_setting(guild_id, WORK_MIN_KEY, WORK_MIN)
     high = get_guild_setting(guild_id, WORK_MAX_KEY, WORK_MAX)
-    return max(0, cooldown), min(low, high), max(low, high)
+    cooldown = min(max(0, cooldown), MAX_WORK_COOLDOWN_MINUTES)
+    return cooldown, min(low, high), max(low, high)
 
 
-def update_work_config(guild_id: int, cooldown_minutes: int = None, work_min: int = None, work_max: int = None):
-    """Simpan setting kerja untuk satu server. Return pesan error, atau None kalau berhasil."""
+def apply_work_settings(guild_id: int, cooldown_minutes: int = None,
+                        work_min: int = None, work_max: int = None,
+                        bobux_cap: int = None):
+    """Simpan setting ekonomi untuk satu server. Return pesan error, atau None kalau berhasil."""
     _, current_min, current_max = get_work_config(guild_id)
     new_min = current_min if work_min is None else work_min
     new_max = current_max if work_max is None else work_max
 
-    if any(v is not None and v < 0 for v in (cooldown_minutes, work_min, work_max)):
+    if any(v is not None and v < 0 for v in (cooldown_minutes, work_min, work_max, bobux_cap)):
         return "Values must be 0 or higher."
+    if cooldown_minutes is not None and cooldown_minutes > MAX_WORK_COOLDOWN_MINUTES:
+        return f"Work cooldown cannot exceed {MAX_WORK_COOLDOWN_MINUTES:,} minutes (7 days)."
+    if new_min > MAX_WORK_INCOME or new_max > MAX_WORK_INCOME:
+        return f"Work income cannot exceed {MAX_WORK_INCOME:,} per shift."
     if new_min > new_max:
         return f"Minimum income cannot be higher than maximum ({new_min:,} - {new_max:,})."
+    if bobux_cap is not None and bobux_cap > MAX_TRANSFER:
+        return f"The /bobux cap cannot exceed {MAX_TRANSFER:,}."
 
     for key, value in (
         (WORK_COOLDOWN_KEY, cooldown_minutes),
         (WORK_MIN_KEY, work_min),
-        (WORK_MAX_KEY, work_max)
+        (WORK_MAX_KEY, work_max),
+        (BOBUX_CAP_KEY, bobux_cap),
     ):
         if value is not None:
             set_guild_setting(guild_id, key, value)
     return None
 
 
+# Nama lama dipertahankan supaya pemanggil lain tetap jalan.
+def update_work_config(guild_id: int, cooldown_minutes: int = None,
+                       work_min: int = None, work_max: int = None,
+                       bobux_cap: int = None):
+    return apply_work_settings(guild_id, cooldown_minutes, work_min, work_max, bobux_cap)
+
+
 def work_shift(user_id: int, guild_id: int):
     """Return (earned, None) on success or (None, ready_at) while on cooldown."""
     cooldown_minutes, work_min, work_max = get_work_config(guild_id)
-    now = datetime.now()
-    with sqlite3.connect(DB_NAME) as conn:
+    _, work_multiplier, _ = get_bonuses(user_id, guild_id)
+    now = _now()
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
         _ensure_account(cursor, user_id, guild_id)
         last_work = cursor.execute(
@@ -225,18 +402,29 @@ def work_shift(user_id: int, guild_id: int):
             (user_id, guild_id)
         ).fetchone()[0]
 
-        if last_work:
-            ready_at = datetime.fromisoformat(last_work) + timedelta(minutes=cooldown_minutes)
+        last_shift = _parse_timestamp(last_work)
+        if last_shift:
+            ready_at = last_shift + timedelta(minutes=cooldown_minutes)
             if ready_at > now:
+                conn.rollback()
                 return None, ready_at
 
-        earned = random.randint(work_min, work_max)
+        earned = max(1, round(random.randint(work_min, work_max) * work_multiplier)) if work_max > 0 else 0
         cursor.execute(
             "UPDATE economy SET balance = balance + ?, last_work = ? "
             "WHERE user_id = ? AND guild_id = ?",
-            (earned, now.isoformat(), user_id, guild_id)
+            (earned, str(int(now.timestamp())), user_id, guild_id)
         )
+        balance_after = cursor.execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+        ).fetchone()[0]
+        log_change(cursor, guild_id, user_id, earned, "work", user_id, balance_after)
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
     return earned, None
 
 
@@ -254,11 +442,17 @@ def format_work_config(guild_id: int) -> str:
     )
 
 
+def format_bobux_cap(guild_id: int) -> str:
+    return format_coins(get_guild_setting(guild_id, BOBUX_CAP_KEY, BOBUX_CAP_DEFAULT))
+
+
 async def send_balance(interaction: discord.Interaction, user: discord.Member):
     balance = get_balance(user.id, interaction.guild.id)
+    _, _, badge = get_bonuses(user.id, interaction.guild.id)
     embed = discord.Embed(
         title=f"{CURRENCY_NAME} Balance",
-        description=f"{user.mention} has **{format_coins(balance)}**.",
+        description=f"{user.mention} has **{format_coins(balance)}**."
+                    + (f"\nBadge: {badge}" if badge else ""),
         color=discord.Color.blue()
     )
     await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -271,14 +465,17 @@ async def send_daily(interaction: discord.Interaction):
             f"You already claimed your daily reward. Come back <t:{int(ready_at.timestamp())}:R>."
         )
 
-    reward, streak = result
+    reward, streak, milestone = result
     balance = get_balance(interaction.user.id, interaction.guild.id)
+    description = (
+        f"You received **{format_coins(reward)}** (streak: **{streak} day(s)**).\n"
+        f"New balance: **{format_coins(balance)}**"
+    )
+    if milestone:
+        description += f"\n🎉 **{streak}-day streak milestone:** +{format_coins(milestone)} extra!"
     embed = discord.Embed(
         title="Daily Reward Claimed",
-        description=(
-            f"You received **{format_coins(reward)}** (streak: **{streak} day(s)**).\n"
-            f"New balance: **{format_coins(balance)}**"
-        ),
+        description=description,
         color=discord.Color.green()
     )
     await interaction.response.send_message(embed=embed)
@@ -336,25 +533,86 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
+class LeaderboardView(discord.ui.View):
+    """Papan skor dengan tombol Previous/Next, hanya untuk pemanggilnya."""
+
+    PER_PAGE = 10
+
+    def __init__(self, author_id: int, guild_name: str, rows):
+        super().__init__(timeout=180)
+        self.author_id = author_id
+        self.guild_name = guild_name
+        self.rows = rows
+        self.page = 0
+
+        self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary)
+        self.page_label = discord.ui.Button(label="Page", style=discord.ButtonStyle.secondary, disabled=True)
+        self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.primary)
+        self.previous_button.callback = self.go_previous
+        self.next_button.callback = self.go_next
+        for item in (self.previous_button, self.page_label, self.next_button):
+            self.add_item(item)
+        self._sync()
+
+    @property
+    def total_pages(self):
+        return max(1, (len(self.rows) + self.PER_PAGE - 1) // self.PER_PAGE)
+
+    def _sync(self):
+        self.page_label.label = f"Page {self.page + 1}/{self.total_pages}"
+        self.previous_button.disabled = self.page == 0
+        self.next_button.disabled = self.page >= self.total_pages - 1
+
+    def build_embed(self) -> discord.Embed:
+        start = self.page * self.PER_PAGE
+        chunk = self.rows[start:start + self.PER_PAGE]
+        medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+        lines = [
+            f"{medals.get(pos, f'**{pos}.**')} <@{user_id}> - **{format_coins(balance)}**"
+            for pos, (user_id, balance) in enumerate(chunk, start=start + 1)
+        ]
+        embed = discord.Embed(
+            title=f"Richest Members - {CURRENCY_NAME}",
+            description="\n".join(lines),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"Top {len(self.rows)} balances in {self.guild_name}")
+        return embed
+
+    async def _show(self, interaction: discord.Interaction):
+        self._sync()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def go_previous(self, interaction: discord.Interaction):
+        self.page = max(0, self.page - 1)
+        await self._show(interaction)
+
+    async def go_next(self, interaction: discord.Interaction):
+        self.page = min(self.total_pages - 1, self.page + 1)
+        await self._show(interaction)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "Run `/leaderboard` yourself to browse it.", ephemeral=True
+        )
+        return False
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+
+
 async def send_leaderboard(interaction: discord.Interaction):
     if not await enforce_command_channel(interaction, "leaderboard"):
         return
 
-    rows = top_balances(interaction.guild.id)
+    rows = top_balances(interaction.guild.id, LEADERBOARD_MAX_ROWS)
     if not rows:
         return await interaction.response.send_message(
             f"No one has earned any {CURRENCY_NAME} yet. Try /daily or /work."
         )
 
-    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-    lines = [
-        f"{medals.get(pos, f'**{pos}.**')} <@{user_id}> - **{format_coins(balance)}**"
-        for pos, (user_id, balance) in enumerate(rows, start=1)
-    ]
-    embed = discord.Embed(
-        title=f"Richest Members - {CURRENCY_NAME}",
-        description="\n".join(lines),
-        color=discord.Color.blue()
-    )
-    embed.set_footer(text=f"Top {len(rows)} balances in this server")
-    await interaction.response.send_message(embed=embed)
+    view = LeaderboardView(interaction.user.id, interaction.guild.name, rows)
+    await interaction.response.send_message(embed=view.build_embed(), view=view)
