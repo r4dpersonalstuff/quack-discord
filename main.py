@@ -449,6 +449,38 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 SAY_TYPE_PLAIN = "plain"
 SAY_TYPE_EMBED = "embed"
 MAX_SAY_LENGTH = 2000
+DEFAULT_EMBED_COLOR = 0x5865F2
+EMBED_COLOR_NAMES = {
+    "blurple": 0x5865F2,
+    "blue": 0x3498DB,
+    "green": 0x57F287,
+    "red": 0xED4245,
+    "yellow": 0xFEE75C,
+    "orange": 0xE67E22,
+    "purple": 0x9B59B6,
+    "pink": 0xEB459E,
+    "white": 0xFFFFFF,
+    "black": 0x010101,
+}
+
+
+def parse_embed_color(text: str):
+    """Turn a hex code or color name into an int. Return None if it is not valid."""
+    value = text.strip().lower()
+    if value.startswith("#"):
+        value = value[1:]
+    if not value:
+        return None
+    if value in EMBED_COLOR_NAMES:
+        return EMBED_COLOR_NAMES[value]
+    if len(value) == 3:
+        value = "".join(char * 2 for char in value)
+    if len(value) != 6:
+        return None
+    try:
+        return int(value, 16)
+    except ValueError:
+        return None
 
 
 class SayContentModal(discord.ui.Modal, title="Write your message"):
@@ -466,12 +498,44 @@ class SayContentModal(discord.ui.Modal, title="Write your message"):
         )
         self.add_item(self.message_input)
 
+        # Title dan color hanya muncul untuk type embed, dan keduanya opsional.
+        self.title_input = None
+        self.color_input = None
+        if panel.message_type == SAY_TYPE_EMBED:
+            self.title_input = discord.ui.TextInput(
+                label="Embed title (optional)",
+                placeholder="Leave empty for a title-less embed",
+                default=panel.embed_title or None,
+                required=False,
+                max_length=256,
+            )
+            self.color_input = discord.ui.TextInput(
+                label="Embed color (optional)",
+                placeholder="#5865F2, 57F287 or a name such as blue",
+                default=panel.embed_color or None,
+                required=False,
+                max_length=32,
+            )
+            self.add_item(self.title_input)
+            self.add_item(self.color_input)
+
     async def on_submit(self, interaction: discord.Interaction):
         content = self.message_input.value.strip()
         if not content:
             return await interaction.response.send_message(
                 "The message cannot be empty.", ephemeral=True
             )
+
+        if self.panel.message_type == SAY_TYPE_EMBED:
+            self.panel.embed_title = self.title_input.value.strip()
+            color_text = self.color_input.value.strip()
+            if color_text and parse_embed_color(color_text) is None:
+                return await interaction.response.send_message(
+                    "That color is not valid. Use a hex code like `#5865F2` or a name such as `blue`.",
+                    ephemeral=True,
+                )
+            self.panel.embed_color = color_text
+
         self.panel.message = content
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -483,6 +547,8 @@ class SayPanelView(discord.ui.View):
         self.channel_id = default_channel_id
         self.message = ""
         self.message_type = SAY_TYPE_PLAIN
+        self.embed_title = ""
+        self.embed_color = ""
 
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Channel to send the message to",
@@ -507,17 +573,31 @@ class SayPanelView(discord.ui.View):
         self.add_item(self.channel_select)
         self.add_item(self.type_select)
 
+    def resolve_color(self) -> int:
+        if self.embed_color:
+            parsed = parse_embed_color(self.embed_color)
+            if parsed is not None:
+                return parsed
+        return DEFAULT_EMBED_COLOR
+
     def panel_embed(self) -> discord.Embed:
         preview = self.message if len(self.message) <= 900 else self.message[:900] + "..."
+        lines = [
+            f"**Channel:** <#{self.channel_id}>",
+            f"**Type:** {'Plain message' if self.message_type == SAY_TYPE_PLAIN else 'Embed'}",
+        ]
+        if self.message_type == SAY_TYPE_EMBED:
+            lines.append(f"**Title:** {self.embed_title or '*none*'}")
+            lines.append(f"**Color:** `#{self.resolve_color():06X}`")
+        lines.append(f"**Message:** {preview if preview else '*not written yet*'}")
+        lines.append("")
+        lines.append(
+            "Pick the channel and type below, then press **Write Message** "
+            "and **Send Message**."
+        )
         embed = discord.Embed(
             title="📨 Send a message",
-            description=(
-                f"**Channel:** <#{self.channel_id}>\n"
-                f"**Type:** {'Plain message' if self.message_type == SAY_TYPE_PLAIN else 'Embed'}\n"
-                f"**Message:** {preview if preview else '*not written yet*'}"
-                "\n\nPick the channel and type below, then press **Write Message** "
-                "and **Send Message**."
-            ),
+            description="\n".join(lines),
             color=discord.Color.blurple(),
         )
         embed.set_footer(text="Only this moderator can use this panel.")
@@ -569,8 +649,9 @@ class SayPanelView(discord.ui.View):
                 await channel.send(self.message)
             else:
                 embed = discord.Embed(
+                    title=self.embed_title or None,
                     description=self.message,
-                    color=discord.Color.blurple(),
+                    color=self.resolve_color(),
                     timestamp=discord.utils.utcnow(),
                 )
                 embed.set_footer(text=f"Posted by {interaction.user.display_name}")
