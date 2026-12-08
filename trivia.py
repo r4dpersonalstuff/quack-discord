@@ -642,8 +642,7 @@ class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
 
         await interaction.response.send_message(
             f"Trivia **{title}** is scheduled (event #{event_id}) in <#{self.channel_id}>.\n"
-            f"Starts {_format_when(starts_at)}. A reminder is sent 15 minutes before the start.",
-            ephemeral=True,
+            f"Starts {_format_when(starts_at)}. A reminder is sent 15 minutes before the start."
         )
 
 
@@ -778,4 +777,4 @@ class TriviaSetupView(discord.ui.View):
 
 async def send_trivia_panel(interaction: discord.Interaction):
     view = TriviaSetupView(interaction.user.id, interaction.channel.id)
-    await interaction.response.send_message(embed=view._panel_embed(), view=view, ephemeral=True)
+    await interaction.response.send_message(embed=view._panel_embed(), view=view)
