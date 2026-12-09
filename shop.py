@@ -15,6 +15,8 @@ ITEMS_PER_PAGE = 5
 MAX_ITEM_NAME = 80
 MAX_ITEM_PERKS = 500
 MAX_ITEM_PRICE = 1_000_000
+MAX_ITEM_BADGE = 32
+MAX_ITEM_BONUS = 100
 
 
 # ========== DATABASE ==========
@@ -24,9 +26,21 @@ def migrate_shop_db(cursor):
         name TEXT NOT NULL,
         price INTEGER NOT NULL,
         perks TEXT NOT NULL DEFAULT '',
+        badge TEXT NOT NULL DEFAULT '',
+        xp_bonus INTEGER NOT NULL DEFAULT 0,
+        work_bonus INTEGER NOT NULL DEFAULT 0,
         created_by INTEGER,
         created_at TEXT NOT NULL
     )''')
+    # Tambah kolom efek untuk database lama yang belum punya kolom ini.
+    columns = {row[1] for row in cursor.execute("PRAGMA table_info(shop_items)").fetchall()}
+    for column, definition in (
+        ("badge", "TEXT NOT NULL DEFAULT ''"),
+        ("xp_bonus", "INTEGER NOT NULL DEFAULT 0"),
+        ("work_bonus", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in columns:
+            cursor.execute(f"ALTER TABLE shop_items ADD COLUMN {column} {definition}")
     cursor.execute('''CREATE TABLE IF NOT EXISTS shop_purchases (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
@@ -57,11 +71,24 @@ def _slugify(name: str) -> str:
     return (slug or "item")[:60]
 
 
+def _build_effects(badge: str, xp_bonus: int, work_bonus: int) -> dict:
+    """Turn the stored bonus values into the effect keys that purchases use."""
+    effects = {}
+    if badge:
+        effects["badge"] = badge
+    if xp_bonus:
+        effects["xp_multiplier"] = 1 + min(max(xp_bonus, 0), MAX_ITEM_BONUS) / 100
+    if work_bonus:
+        effects["work_multiplier"] = 1 + min(max(work_bonus, 0), MAX_ITEM_BONUS) / 100
+    return effects
+
+
 def get_shop_items() -> list:
     """Return every item in the shop, oldest first."""
     with sqlite3.connect(DB_NAME, timeout=10) as conn:
         rows = conn.cursor().execute(
-            "SELECT id, name, price, perks FROM shop_items ORDER BY created_at ASC, rowid ASC"
+            "SELECT id, name, price, perks, badge, xp_bonus, work_bonus FROM shop_items "
+            "ORDER BY created_at ASC, rowid ASC"
         ).fetchall()
     return [
         {
@@ -69,9 +96,9 @@ def get_shop_items() -> list:
             "name": name,
             "price": price,
             "description": perks or "",
-            "effects": {},
+            "effects": _build_effects(badge or "", xp_bonus or 0, work_bonus or 0),
         }
-        for item_id, name, price, perks in rows
+        for item_id, name, price, perks, badge, xp_bonus, work_bonus in rows
     ]
 
 
@@ -82,7 +109,15 @@ def find_shop_item(item_id: str):
     return None
 
 
-def create_shop_item(name: str, price: int, perks: str, created_by: int):
+def create_shop_item(
+    name: str,
+    price: int,
+    perks: str,
+    created_by: int,
+    badge: str = "",
+    xp_bonus: int = 0,
+    work_bonus: int = 0,
+):
     """Add a new item. Return its ID, or None if the name is already used."""
     item_id = _slugify(name)
     with sqlite3.connect(DB_NAME, timeout=10) as conn:
@@ -94,9 +129,11 @@ def create_shop_item(name: str, price: int, perks: str, created_by: int):
         if exists:
             return None
         cursor.execute(
-            "INSERT INTO shop_items (id, name, price, perks, created_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (item_id, name, price, perks, created_by, _now_iso())
+            "INSERT INTO shop_items "
+            "(id, name, price, perks, badge, xp_bonus, work_bonus, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (item_id, name, price, perks, badge, min(max(xp_bonus, 0), MAX_ITEM_BONUS),
+             min(max(work_bonus, 0), MAX_ITEM_BONUS), created_by, _now_iso())
         )
         conn.commit()
     return item_id
@@ -392,6 +429,62 @@ class ItemDetailsModal(discord.ui.Modal, title="Item details"):
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
+def _parse_bonus(text: str, label: str):
+    """Return (value, error). An empty field means 0."""
+    value = text.strip().replace("%", "").strip()
+    if not value:
+        return 0, None
+    try:
+        number = int(value)
+    except ValueError:
+        return None, f"The {label} must be a whole number, for example `5`."
+    if number < 0 or number > MAX_ITEM_BONUS:
+        return None, f"The {label} must be between 0 and {MAX_ITEM_BONUS} percent."
+    return number, None
+
+
+class ItemEffectsModal(discord.ui.Modal, title="Item effects"):
+    def __init__(self, panel: "SetItemView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.badge_input = discord.ui.TextInput(
+            label="Badge name (optional)",
+            placeholder="Shown on the rank card and in /balance",
+            default=panel.badge or None,
+            required=False,
+            max_length=MAX_ITEM_BADGE,
+        )
+        self.xp_input = discord.ui.TextInput(
+            label="XP bonus % (optional)",
+            placeholder="For example: 5",
+            default=str(panel.xp_bonus) if panel.xp_bonus else None,
+            required=False,
+            max_length=3,
+        )
+        self.work_input = discord.ui.TextInput(
+            label="Work income bonus % (optional)",
+            placeholder="For example: 10",
+            default=str(panel.work_bonus) if panel.work_bonus else None,
+            required=False,
+            max_length=3,
+        )
+        for item in (self.badge_input, self.xp_input, self.work_input):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        xp_bonus, error = _parse_bonus(self.xp_input.value, "XP bonus")
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        work_bonus, error = _parse_bonus(self.work_input.value, "work income bonus")
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+
+        self.panel.badge = self.badge_input.value.strip()
+        self.panel.xp_bonus = xp_bonus
+        self.panel.work_bonus = work_bonus
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
 class SetItemView(discord.ui.View):
     """Panel to create one shop item. Only the moderator who ran /set_item can use it."""
 
@@ -401,6 +494,19 @@ class SetItemView(discord.ui.View):
         self.name = ""
         self.price = 0
         self.perks = ""
+        self.badge = ""
+        self.xp_bonus = 0
+        self.work_bonus = 0
+
+    def effects_list(self) -> str:
+        parts = []
+        if self.badge:
+            parts.append(f"badge {self.badge}")
+        if self.xp_bonus:
+            parts.append(f"+{self.xp_bonus}% XP")
+        if self.work_bonus:
+            parts.append(f"+{self.work_bonus}% work income")
+        return ", ".join(parts) or "*none*"
 
     def panel_embed(self) -> discord.Embed:
         embed = discord.Embed(
@@ -408,8 +514,9 @@ class SetItemView(discord.ui.View):
             description=(
                 f"**Name:** {self.name or '*not set*'}\n"
                 f"**Price:** {format_coins(self.price) if self.price else '*not set*'}\n"
-                f"**Perks:** {self.perks or '*none*'}\n\n"
-                "Press **Write Details**, then **Create Item**."
+                f"**Perks:** {self.perks or '*none*'}\n"
+                f"**Effects:** {self.effects_list()}\n\n"
+                "Press **Write Details** and **Set Effects**, then **Create Item**."
             ),
             color=discord.Color.blurple(),
         )
@@ -428,14 +535,21 @@ class SetItemView(discord.ui.View):
     async def write(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ItemDetailsModal(self))
 
-    @discord.ui.button(label="Create Item", style=discord.ButtonStyle.primary, row=0)
+    @discord.ui.button(label="Set Effects", style=discord.ButtonStyle.secondary, row=0)
+    async def set_effects(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ItemEffectsModal(self))
+
+    @discord.ui.button(label="Create Item", style=discord.ButtonStyle.primary, row=1)
     async def create(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.name or not self.price:
             return await interaction.response.send_message(
                 "Set the name and the price first with **Write Details**.", ephemeral=True
             )
 
-        item_id = create_shop_item(self.name, self.price, self.perks, interaction.user.id)
+        item_id = create_shop_item(
+            self.name, self.price, self.perks, interaction.user.id,
+            badge=self.badge, xp_bonus=self.xp_bonus, work_bonus=self.work_bonus,
+        )
         if item_id is None:
             return await interaction.response.send_message(
                 f"An item named **{self.name}** already exists.", ephemeral=True
@@ -445,14 +559,15 @@ class SetItemView(discord.ui.View):
             title="Item created",
             description=(
                 f"**{self.name}** - {format_coins(self.price)} (ID: `{item_id}`)\n"
-                f"{self.perks or '*No perks*'}\n\n"
+                f"{self.perks or '*No perks*'}\n"
+                f"Effects: {self.effects_list()}\n\n"
                 f"Added to the shop by {interaction.user.mention}."
             ),
             color=discord.Color.green(),
         )
         await interaction.response.edit_message(embed=done, view=None)
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=0)
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
         done = discord.Embed(title="Item creation cancelled", color=discord.Color.red())
         await interaction.response.edit_message(embed=done, view=None)
