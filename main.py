@@ -28,7 +28,9 @@ from economy import (
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI
 )
 from guide import send_guide
-from shop import migrate_shop_db, send_shop, send_buy, send_inventory, SHOP_ITEMS
+from shop import (
+    migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel, get_shop_items
+)
 from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
@@ -911,18 +913,33 @@ async def shop_command(interaction: discord.Interaction):
 
 @bot.tree.command(name="buy", description="Buy an item from the shop")
 @app_commands.guild_only()
-@discord.app_commands.describe(item="Item to buy")
-@discord.app_commands.choices(
-    item=[discord.app_commands.Choice(name=i["name"], value=i["id"]) for i in SHOP_ITEMS]
-)
+@discord.app_commands.describe(item="Name of the item to buy")
 async def buy_command(interaction: discord.Interaction, item: str):
     await send_buy(interaction, item)
+
+
+@buy_command.autocomplete("item")
+async def buy_item_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list:
+    wanted = current.strip().lower()
+    return [
+        discord.app_commands.Choice(name=item["name"], value=item["id"])
+        for item in get_shop_items()
+        if wanted in item["name"].lower()
+    ][:25]
 
 
 @bot.tree.command(name="inventory", description="Show the items you own")
 @app_commands.guild_only()
 async def inventory_command(interaction: discord.Interaction):
     await send_inventory(interaction)
+
+
+@bot.tree.command(name="set_item", description="Open a panel to create a new shop item")
+@staff_only(administrator=True)
+async def set_item_command(interaction: discord.Interaction):
+    await send_set_item_panel(interaction)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")
