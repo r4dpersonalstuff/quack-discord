@@ -29,7 +29,8 @@ from economy import (
 )
 from guide import send_guide
 from shop import (
-    migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel, get_shop_items
+    migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
+    send_manage_item_panel, get_shop_items
 )
 from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
@@ -940,6 +941,12 @@ async def inventory_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def set_item_command(interaction: discord.Interaction):
     await send_set_item_panel(interaction)
+
+
+@bot.tree.command(name="manage_item", description="Open a panel to change or remove a shop item")
+@staff_only(administrator=True)
+async def manage_item_command(interaction: discord.Interaction):
+    await send_manage_item_panel(interaction)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")

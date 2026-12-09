@@ -29,6 +29,7 @@ def migrate_shop_db(cursor):
         badge TEXT NOT NULL DEFAULT '',
         xp_bonus INTEGER NOT NULL DEFAULT 0,
         work_bonus INTEGER NOT NULL DEFAULT 0,
+        role_id INTEGER NOT NULL DEFAULT 0,
         created_by INTEGER,
         created_at TEXT NOT NULL
     )''')
@@ -38,6 +39,7 @@ def migrate_shop_db(cursor):
         ("badge", "TEXT NOT NULL DEFAULT ''"),
         ("xp_bonus", "INTEGER NOT NULL DEFAULT 0"),
         ("work_bonus", "INTEGER NOT NULL DEFAULT 0"),
+        ("role_id", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in columns:
             cursor.execute(f"ALTER TABLE shop_items ADD COLUMN {column} {definition}")
@@ -87,8 +89,8 @@ def get_shop_items() -> list:
     """Return every item in the shop, oldest first."""
     with sqlite3.connect(DB_NAME, timeout=10) as conn:
         rows = conn.cursor().execute(
-            "SELECT id, name, price, perks, badge, xp_bonus, work_bonus FROM shop_items "
-            "ORDER BY created_at ASC, rowid ASC"
+            "SELECT id, name, price, perks, badge, xp_bonus, work_bonus, role_id "
+            "FROM shop_items ORDER BY created_at ASC, rowid ASC"
         ).fetchall()
     return [
         {
@@ -97,8 +99,9 @@ def get_shop_items() -> list:
             "price": price,
             "description": perks or "",
             "effects": _build_effects(badge or "", xp_bonus or 0, work_bonus or 0),
+            "role_id": role_id or 0,
         }
-        for item_id, name, price, perks, badge, xp_bonus, work_bonus in rows
+        for item_id, name, price, perks, badge, xp_bonus, work_bonus, role_id in rows
     ]
 
 
@@ -117,6 +120,7 @@ def create_shop_item(
     badge: str = "",
     xp_bonus: int = 0,
     work_bonus: int = 0,
+    role_id: int = 0,
 ):
     """Add a new item. Return its ID, or None if the name is already used."""
     item_id = _slugify(name)
@@ -130,13 +134,54 @@ def create_shop_item(
             return None
         cursor.execute(
             "INSERT INTO shop_items "
-            "(id, name, price, perks, badge, xp_bonus, work_bonus, created_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, name, price, perks, badge, xp_bonus, work_bonus, role_id, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (item_id, name, price, perks, badge, min(max(xp_bonus, 0), MAX_ITEM_BONUS),
-             min(max(work_bonus, 0), MAX_ITEM_BONUS), created_by, _now_iso())
+             min(max(work_bonus, 0), MAX_ITEM_BONUS), role_id or 0, created_by, _now_iso())
         )
         conn.commit()
     return item_id
+
+
+def update_shop_item(
+    item_id: str,
+    name: str,
+    price: int,
+    perks: str,
+    badge: str = "",
+    xp_bonus: int = 0,
+    work_bonus: int = 0,
+    role_id: int = 0,
+):
+    """Change every field of an item. Return an error text, or None on success.
+
+    The item ID stays the same, so old purchases and inventories keep working.
+    """
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
+        cursor = conn.cursor()
+        exists = cursor.execute(
+            "SELECT 1 FROM shop_items WHERE id != ? AND lower(name) = lower(?)",
+            (item_id, name)
+        ).fetchone()
+        if exists:
+            return f"An item named **{name}** already exists."
+        cursor.execute(
+            "UPDATE shop_items SET name = ?, price = ?, perks = ?, badge = ?, "
+            "xp_bonus = ?, work_bonus = ?, role_id = ? WHERE id = ?",
+            (name, price, perks, badge, min(max(xp_bonus, 0), MAX_ITEM_BONUS),
+             min(max(work_bonus, 0), MAX_ITEM_BONUS), role_id or 0, item_id)
+        )
+        conn.commit()
+    return None
+
+
+def delete_shop_item(item_id: str) -> bool:
+    """Remove an item from the shop. Return True if it was there."""
+    with sqlite3.connect(DB_NAME, timeout=10) as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM shop_items WHERE id = ?", (item_id,))
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 def purchase_item(user_id: int, guild_id: int, item: dict):
@@ -219,7 +264,7 @@ def _format_effects(item: dict) -> str:
     return ", ".join(parts)
 
 
-def build_shop_embed(page: int = 0, items: list = None) -> discord.Embed:
+def build_shop_embed(page: int = 0, items: list = None, guild=None) -> discord.Embed:
     items = get_shop_items() if items is None else items
     total_pages = max(1, (len(items) + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
     page = min(max(0, page), total_pages - 1)
@@ -233,6 +278,9 @@ def build_shop_embed(page: int = 0, items: list = None) -> discord.Embed:
         effects = _format_effects(item)
         if effects:
             block += f"\nEffects: {effects}"
+        role = guild.get_role(item["role_id"]) if guild and item.get("role_id") else None
+        if role:
+            block += f"\nRole: {role.mention}"
         blocks.append(block)
 
     embed = discord.Embed(
@@ -247,9 +295,10 @@ def build_shop_embed(page: int = 0, items: list = None) -> discord.Embed:
 class ShopView(discord.ui.View):
     """Katalog dengan tombol Previous/Next, hanya untuk pemanggilnya."""
 
-    def __init__(self, author_id: int):
+    def __init__(self, author_id: int, guild=None):
         super().__init__(timeout=180)
         self.author_id = author_id
+        self.guild = guild
         self.page = 0
         # Simpan daftar item sekali, supaya urutan halaman tidak berubah saat dibuka.
         self.items = get_shop_items()
@@ -274,7 +323,7 @@ class ShopView(discord.ui.View):
     async def _show(self, interaction: discord.Interaction):
         self._sync()
         await interaction.response.edit_message(
-            embed=build_shop_embed(self.page, self.items), view=self
+            embed=build_shop_embed(self.page, self.items, self.guild), view=self
         )
 
     async def go_previous(self, interaction: discord.Interaction):
@@ -302,8 +351,10 @@ async def send_shop(interaction: discord.Interaction):
     items = get_shop_items()
     if not items:
         return await interaction.response.send_message("The shop is empty right now.", ephemeral=True)
-    view = ShopView(interaction.user.id)
-    await interaction.response.send_message(embed=build_shop_embed(0, items), view=view)
+    view = ShopView(interaction.user.id, interaction.guild)
+    await interaction.response.send_message(
+        embed=build_shop_embed(0, items, interaction.guild), view=view
+    )
 
 
 def _resolve_item(item_id: str):
@@ -316,6 +367,21 @@ def _resolve_item(item_id: str):
         if item["name"].lower() == wanted:
             return item
     return None
+
+
+async def _give_item_role(interaction: discord.Interaction, item: dict) -> str:
+    """Give the buyer the role that the item sells. Return a note for the reply."""
+    role = interaction.guild.get_role(item["role_id"])
+    if role is None:
+        return "The role for this item no longer exists. Ask an admin to fix the item."
+    try:
+        await interaction.user.add_roles(role, reason=f"Bought {item['name']}")
+    except discord.Forbidden:
+        return (
+            f"I could not give you {role.mention}. My role must be above it "
+            "in the server role list."
+        )
+    return f"You now have the role {role.mention}."
 
 
 async def send_buy(interaction: discord.Interaction, item_id: str):
@@ -339,6 +405,8 @@ async def send_buy(interaction: discord.Interaction, item_id: str):
     effects = _format_effects(item)
     if effects:
         description += f"\nActive effects: {effects}"
+    if item.get("role_id"):
+        description += "\n" + await _give_item_role(interaction, item)
     embed = discord.Embed(
         title="Purchase Complete",
         description=description,
@@ -376,6 +444,22 @@ async def send_inventory(interaction: discord.Interaction):
 
 
 # ========== /set_item PANEL ==========
+class RoleSelect(discord.ui.RoleSelect):
+    """Pick the role that buyers receive. Used by /set_item and /manage_item."""
+
+    def __init__(self, panel, row: int):
+        super().__init__(
+            placeholder="Role to give buyers (optional)",
+            min_values=0,
+            max_values=1,
+            row=row,
+        )
+        self.panel = panel
+
+    async def callback(self, interaction: discord.Interaction):
+        await self.panel.set_role(interaction, self.values[0].id if self.values else 0)
+
+
 class ItemDetailsModal(discord.ui.Modal, title="Item details"):
     def __init__(self, panel: "SetItemView"):
         super().__init__(timeout=600)
@@ -497,6 +581,8 @@ class SetItemView(discord.ui.View):
         self.badge = ""
         self.xp_bonus = 0
         self.work_bonus = 0
+        self.role_id = 0
+        self.add_item(RoleSelect(self, row=2))
 
     def effects_list(self) -> str:
         parts = []
@@ -508,6 +594,15 @@ class SetItemView(discord.ui.View):
             parts.append(f"+{self.work_bonus}% work income")
         return ", ".join(parts) or "*none*"
 
+    def role_text(self) -> str:
+        if not self.role_id:
+            return "*none*"
+        return f"<@&{self.role_id}>"
+
+    async def set_role(self, interaction: discord.Interaction, role_id: int):
+        self.role_id = role_id
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
     def panel_embed(self) -> discord.Embed:
         embed = discord.Embed(
             title="Create a shop item",
@@ -515,7 +610,8 @@ class SetItemView(discord.ui.View):
                 f"**Name:** {self.name or '*not set*'}\n"
                 f"**Price:** {format_coins(self.price) if self.price else '*not set*'}\n"
                 f"**Perks:** {self.perks or '*none*'}\n"
-                f"**Effects:** {self.effects_list()}\n\n"
+                f"**Effects:** {self.effects_list()}\n"
+                f"**Role sold:** {self.role_text()}\n\n"
                 "Press **Write Details** and **Set Effects**, then **Create Item**."
             ),
             color=discord.Color.blurple(),
@@ -549,6 +645,7 @@ class SetItemView(discord.ui.View):
         item_id = create_shop_item(
             self.name, self.price, self.perks, interaction.user.id,
             badge=self.badge, xp_bonus=self.xp_bonus, work_bonus=self.work_bonus,
+            role_id=self.role_id,
         )
         if item_id is None:
             return await interaction.response.send_message(
@@ -560,7 +657,8 @@ class SetItemView(discord.ui.View):
             description=(
                 f"**{self.name}** - {format_coins(self.price)} (ID: `{item_id}`)\n"
                 f"{self.perks or '*No perks*'}\n"
-                f"Effects: {self.effects_list()}\n\n"
+                f"Effects: {self.effects_list()}\n"
+                f"Role sold: {self.role_text()}\n\n"
                 f"Added to the shop by {interaction.user.mention}."
             ),
             color=discord.Color.green(),
@@ -575,4 +673,259 @@ class SetItemView(discord.ui.View):
 
 async def send_set_item_panel(interaction: discord.Interaction):
     view = SetItemView(interaction.user.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view)
+
+
+# ========== /manage_item PANEL ==========
+def _stored_fields(item: dict) -> dict:
+    """Turn an item dict back into the values that are written to the database."""
+    effects = item.get("effects") or {}
+    return {
+        "name": item["name"],
+        "price": item["price"],
+        "perks": item["description"],
+        "badge": effects.get("badge", ""),
+        "xp_bonus": round((effects.get("xp_multiplier", 1.0) - 1) * 100),
+        "work_bonus": round((effects.get("work_multiplier", 1.0) - 1) * 100),
+        "role_id": item.get("role_id", 0),
+    }
+
+
+def _item_options(items: list) -> list:
+    return [
+        discord.SelectOption(
+            label=item["name"][:100],
+            value=item["id"],
+            description=format_coins(item["price"])[:100],
+        )
+        for item in items[:25]
+    ]
+
+
+class ManageDetailsModal(discord.ui.Modal, title="Edit item details"):
+    def __init__(self, panel: "ManageItemView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        fields = _stored_fields(panel.item)
+        self.name_input = discord.ui.TextInput(
+            label="Item name",
+            default=fields["name"],
+            max_length=MAX_ITEM_NAME,
+        )
+        self.price_input = discord.ui.TextInput(
+            label="Price in Bobux",
+            default=str(fields["price"]),
+            max_length=8,
+        )
+        self.perks_input = discord.ui.TextInput(
+            label="Perks (optional)",
+            style=discord.TextStyle.paragraph,
+            default=fields["perks"] or None,
+            required=False,
+            max_length=MAX_ITEM_PERKS,
+        )
+        for item in (self.name_input, self.price_input, self.perks_input):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        name = self.name_input.value.strip()
+        if not name:
+            return await interaction.response.send_message(
+                "The item name cannot be empty.", ephemeral=True
+            )
+        price_text = self.price_input.value.strip().replace(",", "").replace("_", "")
+        try:
+            price = int(price_text)
+        except ValueError:
+            return await interaction.response.send_message(
+                "The price must be a whole number, for example `500`.", ephemeral=True
+            )
+        if price < 1 or price > MAX_ITEM_PRICE:
+            return await interaction.response.send_message(
+                f"The price must be between 1 and {format_coins(MAX_ITEM_PRICE)}.",
+                ephemeral=True,
+            )
+        await self.panel.save(
+            interaction, name=name, price=price, perks=self.perks_input.value.strip()
+        )
+
+
+class ManageEffectsModal(discord.ui.Modal, title="Edit item effects"):
+    def __init__(self, panel: "ManageItemView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        fields = _stored_fields(panel.item)
+        self.badge_input = discord.ui.TextInput(
+            label="Badge name (optional)",
+            default=fields["badge"] or None,
+            required=False,
+            max_length=MAX_ITEM_BADGE,
+        )
+        self.xp_input = discord.ui.TextInput(
+            label="XP bonus % (optional)",
+            default=str(fields["xp_bonus"]) if fields["xp_bonus"] else None,
+            required=False,
+            max_length=3,
+        )
+        self.work_input = discord.ui.TextInput(
+            label="Work income bonus % (optional)",
+            default=str(fields["work_bonus"]) if fields["work_bonus"] else None,
+            required=False,
+            max_length=3,
+        )
+        for item in (self.badge_input, self.xp_input, self.work_input):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        xp_bonus, error = _parse_bonus(self.xp_input.value, "XP bonus")
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        work_bonus, error = _parse_bonus(self.work_input.value, "work income bonus")
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        await self.panel.save(
+            interaction,
+            badge=self.badge_input.value.strip(),
+            xp_bonus=xp_bonus,
+            work_bonus=work_bonus,
+        )
+
+
+class ManageItemView(discord.ui.View):
+    """Panel to change or remove one shop item. Only the moderator who ran it can use it."""
+
+    def __init__(self, author_id: int, items: list):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.items = items
+        self.item = items[0] if items else None
+        self.confirm_remove = False
+
+        self.item_select = discord.ui.Select(
+            placeholder="Choose an item to change", options=_item_options(items), row=0
+        )
+        self.item_select.callback = self.pick_item
+        self.add_item(self.item_select)
+        self.add_item(RoleSelect(self, row=1))
+
+    def effects_list(self) -> str:
+        if not self.item:
+            return "*none*"
+        effects = _format_effects(self.item)
+        parts = effects.split(", ") if effects else []
+        return ", ".join(parts) or "*none*"
+
+    def role_text(self) -> str:
+        if not self.item or not self.item.get("role_id"):
+            return "*none*"
+        return f"<@&{self.item['role_id']}>"
+
+    def panel_embed(self) -> discord.Embed:
+        if not self.item:
+            return discord.Embed(
+                title="Manage a shop item",
+                description="The shop is empty. Use `/set_item` to create an item.",
+                color=discord.Color.blurple(),
+            )
+        item = self.item
+        embed = discord.Embed(
+            title="Manage a shop item",
+            description=(
+                f"**Name:** {item['name']}\\n"
+                f"**Price:** {format_coins(item['price'])}\\n"
+                f"**ID:** `{item['id']}`\\n"
+                f"**Perks:** {item['description'] or '*none*'}\\n"
+                f"**Effects:** {self.effects_list()}\\n"
+                f"**Role sold:** {self.role_text()}\\n\\n"
+                "Choose an item, then use a button. The item ID never changes."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    async def _refresh(self, interaction: discord.Interaction):
+        items = get_shop_items()
+        self.items = items
+        if self.item:
+            self.item = next((row for row in items if row["id"] == self.item["id"]), None)
+        self.item_select.options = _item_options(items)
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_item(self, interaction: discord.Interaction):
+        chosen = self.item_select.values[0] if self.item_select.values else None
+        self.item = next((row for row in self.items if row["id"] == chosen), None)
+        self.confirm_remove = False
+        await self._refresh(interaction)
+
+    async def save(self, interaction: discord.Interaction, **changes):
+        if not self.item:
+            return await interaction.response.send_message(
+                "Choose an item first.", ephemeral=True
+            )
+        fields = _stored_fields(self.item)
+        fields.update(changes)
+        error = update_shop_item(self.item["id"], **fields)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.confirm_remove = False
+        await self._refresh(interaction)
+
+    async def set_role(self, interaction: discord.Interaction, role_id: int):
+        await self.save(interaction, role_id=role_id)
+
+    @discord.ui.button(label="Edit Details", style=discord.ButtonStyle.secondary, row=2)
+    async def edit_details(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.item:
+            return await interaction.response.send_message(
+                "Choose an item first.", ephemeral=True
+            )
+        await interaction.response.send_modal(ManageDetailsModal(self))
+
+    @discord.ui.button(label="Edit Effects", style=discord.ButtonStyle.secondary, row=2)
+    async def edit_effects(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.item:
+            return await interaction.response.send_message(
+                "Choose an item first.", ephemeral=True
+            )
+        await interaction.response.send_modal(ManageEffectsModal(self))
+
+    @discord.ui.button(label="Remove Item", style=discord.ButtonStyle.danger, row=3)
+    async def remove(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.item:
+            return await interaction.response.send_message(
+                "Choose an item first.", ephemeral=True
+            )
+        if not self.confirm_remove:
+            self.confirm_remove = True
+            button.label = "Confirm remove"
+            return await interaction.response.edit_message(
+                embed=self.panel_embed(), view=self
+            )
+
+        if not delete_shop_item(self.item["id"]):
+            return await interaction.response.send_message(
+                "That item is already gone.", ephemeral=True
+            )
+        self.item = None
+        self.confirm_remove = False
+        button.label = "Remove Item"
+        await self._refresh(interaction)
+
+
+async def send_manage_item_panel(interaction: discord.Interaction):
+    items = get_shop_items()
+    if not items:
+        return await interaction.response.send_message(
+            "The shop is empty. Use `/set_item` to create an item.", ephemeral=True
+        )
+    view = ManageItemView(interaction.user.id, items)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
