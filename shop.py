@@ -6,12 +6,12 @@ from datetime import datetime, timezone
 import discord
 
 from market import DB_NAME
+from shop_image import ITEMS_PER_PAGE, build_shop_image
 from economy import (
     CURRENCY_EMOJI, format_coins, get_balance, log_change, grant_item_bonus, get_bonuses
 )
 
 # Katalog item disimpan di database dan diisi lewat /set_item.
-ITEMS_PER_PAGE = 5
 MAX_ITEM_NAME = 80
 MAX_ITEM_PERKS = 500
 MAX_ITEM_PRICE = 1_000_000
@@ -265,6 +265,7 @@ def _format_effects(item: dict) -> str:
 
 
 def build_shop_embed(page: int = 0, items: list = None, guild=None) -> discord.Embed:
+    """Text version of the shop. Kept for callers that cannot send a file."""
     items = get_shop_items() if items is None else items
     total_pages = max(1, (len(items) + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
     page = min(max(0, page), total_pages - 1)
@@ -292,16 +293,22 @@ def build_shop_embed(page: int = 0, items: list = None, guild=None) -> discord.E
     return embed
 
 
+def shop_image_file(page: int, items: list, guild) -> discord.File:
+    """Draw one shop page and wrap it in a file that Discord can send."""
+    buffer = build_shop_image(page, items, guild)
+    return discord.File(buffer, filename=f"shop-{page + 1}.png")
+
+
 class ShopView(discord.ui.View):
     """Katalog dengan tombol Previous/Next, hanya untuk pemanggilnya."""
 
-    def __init__(self, author_id: int, guild=None):
+    def __init__(self, author_id: int, items: list, guild=None):
         super().__init__(timeout=180)
         self.author_id = author_id
         self.guild = guild
         self.page = 0
         # Simpan daftar item sekali, supaya urutan halaman tidak berubah saat dibuka.
-        self.items = get_shop_items()
+        self.items = items
         self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary)
         self.page_label = discord.ui.Button(label="Page", style=discord.ButtonStyle.secondary, disabled=True)
         self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.primary)
@@ -323,7 +330,7 @@ class ShopView(discord.ui.View):
     async def _show(self, interaction: discord.Interaction):
         self._sync()
         await interaction.response.edit_message(
-            embed=build_shop_embed(self.page, self.items, self.guild), view=self
+            attachments=[shop_image_file(self.page, self.items, self.guild)], view=self
         )
 
     async def go_previous(self, interaction: discord.Interaction):
@@ -351,9 +358,9 @@ async def send_shop(interaction: discord.Interaction):
     items = get_shop_items()
     if not items:
         return await interaction.response.send_message("The shop is empty right now.", ephemeral=True)
-    view = ShopView(interaction.user.id, interaction.guild)
+    view = ShopView(interaction.user.id, items, interaction.guild)
     await interaction.response.send_message(
-        embed=build_shop_embed(0, items, interaction.guild), view=view
+        file=shop_image_file(0, items, interaction.guild), view=view
     )
 
 
