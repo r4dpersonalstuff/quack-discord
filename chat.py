@@ -1044,11 +1044,10 @@ def _is_bot_name(word: str) -> bool:
     if not (3 <= len(w) <= 6) or w in _NAME_FALSE_FRIENDS:
         return False
     d = _edit_distance(w, BOT_NAME.lower())
-    if len(w) < 4:
-        # Short words wake the bot only when they start with r and end with s.
+    if len(w) < 6:
+        # Words of 3 to 5 letters wake the bot only when they start with r,
+        # end with s and are one edit away from the name.
         return d == 1 and w.startswith("r") and w.endswith("s")
-    if d == 1:
-        return True
     return d == 2 and w.startswith("r") and w.endswith("s")
 
 
