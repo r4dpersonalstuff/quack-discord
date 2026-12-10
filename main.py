@@ -18,7 +18,8 @@ from chat import (
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
-    MARKET_SKILLS, LISTING_TYPES, ContactPosterView
+    MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
+    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
@@ -713,11 +714,19 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
 
 
 # FUN & UTILITY
+# Die faces, so a six sided roll shows the real die next to the dice emoji.
+DICE_FACES = ("\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685")
+
+
 @bot.tree.command(name="roll", description="Roll a random number or dice")
 async def roll_command(interaction: discord.Interaction, max_value: int = 100):
     if max_value < 1:
         return await interaction.response.send_message("Max value must be >= 1.", ephemeral=True)
-    await interaction.response.send_message(f"{interaction.user.display_name} rolled {random.randint(1, max_value)} (1-{max_value})")
+    result = random.randint(1, max_value)
+    face = f" {DICE_FACES[result - 1]}" if max_value == 6 else ""
+    await interaction.response.send_message(
+        f"\U0001F3B2 **{interaction.user.display_name}** rolled **{result}** (1-{max_value}){face}"
+    )
 
 
 @bot.tree.command(name="coinflip", description="Flip a virtual coin")
@@ -1263,16 +1272,11 @@ async def rolepicker_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def setup_market_command(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="RaDS MARKETPLACE",
-        description=(
-            "Welcome to the RaDS Marketplace. Here you can:\n\n"
-            "Buy or Hire - Find talented designers / developers for your project\n"
-            "Sell Services - Offer your skills to potential clients\n\n"
-            "Click the button below to get started. The process takes place in your DMs for privacy."
-        ),
+        title=MARKET_PANEL_TITLE,
+        description=MARKET_PANEL_DESCRIPTION,
         color=discord.Color.blue()
     )
-    embed.set_footer(text="RaDS Marketplace - Safe & Secure Transactions")
+    embed.set_footer(text="Posting is free")
     await interaction.channel.send(embed=embed, view=OpenMarketRequestView())
     await interaction.response.send_message("Marketplace panel created.")
 
