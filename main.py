@@ -713,11 +713,19 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
 
 
 # FUN & UTILITY
+# Die faces, so a six sided roll shows the real die next to the dice emoji.
+DICE_FACES = ("\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685")
+
+
 @bot.tree.command(name="roll", description="Roll a random number or dice")
 async def roll_command(interaction: discord.Interaction, max_value: int = 100):
     if max_value < 1:
         return await interaction.response.send_message("Max value must be >= 1.", ephemeral=True)
-    await interaction.response.send_message(f"{interaction.user.display_name} rolled {random.randint(1, max_value)} (1-{max_value})")
+    result = random.randint(1, max_value)
+    face = f" {DICE_FACES[result - 1]}" if max_value == 6 else ""
+    await interaction.response.send_message(
+        f"\U0001F3B2 **{interaction.user.display_name}** rolled **{result}** (1-{max_value}){face}"
+    )
 
 
 @bot.tree.command(name="coinflip", description="Flip a virtual coin")

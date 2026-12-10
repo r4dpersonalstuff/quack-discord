@@ -427,7 +427,14 @@ def h_dice(bot, message, lang, text=""):
     sides = int(next(g for g in m.groups() if g)) if m else 6
     sides = max(2, sides)
     n = random.randint(1, sides)
-    return L(lang, f"You rolled **{n}** (1-{sides}).", f"Kamu dapat **{n}** (1-{sides})."), None
+    # Die faces, so a six sided roll shows the real die next to the dice emoji.
+    faces = ("\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685")
+    face = f" {faces[n - 1]}" if sides == 6 else ""
+    return L(
+        lang,
+        f"\U0001F3B2 You rolled **{n}** (1-{sides}).{face}",
+        f"\U0001F3B2 Kamu dapat **{n}** (1-{sides}).{face}",
+    ), None
 
 
 def h_choose(bot, message, lang, text=""):

@@ -225,7 +225,8 @@ def _page_contents():
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
-            "**`/roll [max_value]`** — random number from 1 to max (default 100)\n"
+            "**`/roll [max_value]`** — random number from 1 to max (default 100), shown with a dice "
+            "emoji; a six sided roll also shows the die face\n"
             "**`/coinflip`** — heads or tails\n"
             "**`/rate <thing>`** — rate anything from 0% to 100%\n\n"
             "Every command works in servers only. Optional arguments in `[brackets]` can be left out.",
