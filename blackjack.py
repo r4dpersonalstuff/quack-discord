@@ -71,13 +71,14 @@ class BlackjackView(discord.ui.View):
         self.dealer = dealer
         self.outcome = None
         self.result_line = ""
+        self.message = None
 
     def payout(self) -> int:
         if self.outcome == "blackjack":
             return self.bet + int(self.bet * BLACKJACK_MULTIPLIER)
         if self.outcome == "win":
             return self.bet * 2
-        if self.outcome == "push":
+        if self.outcome in ("push", "timeout"):
             return self.bet
         return 0
 
@@ -114,7 +115,7 @@ class BlackjackView(discord.ui.View):
         self.outcome = outcome
         payout = self.payout()
         if payout > 0:
-            reason = "blackjack_refund" if outcome == "push" else "blackjack_payout"
+            reason = "blackjack_refund" if outcome in ("push", "timeout") else "blackjack_payout"
             add_balance(self.guild_id, self.author_id, payout, reason, self.author_id)
         balance = get_balance(self.author_id, self.guild_id)
         if outcome == "blackjack":
@@ -123,6 +124,8 @@ class BlackjackView(discord.ui.View):
             text = f"\U0001F389 **You win!** Payout: **{format_coins(payout)}**."
         elif outcome == "push":
             text = "\U0001F91D **Push.** Your bet comes back."
+        elif outcome == "timeout":
+            text = f"**Time is up.** The hand closed and your bet of **{format_coins(payout)}** is back."
         else:
             text = f"\U0001F480 **Dealer wins.** You lost **{format_coins(self.bet)}**."
         self.result_line = f"{text}\nNew balance: **{format_coins(balance)}**"
@@ -156,10 +159,16 @@ class BlackjackView(discord.ui.View):
 
     async def on_timeout(self):
         self._disable()
-        if self.outcome is None:
-            # The bet stays with the house when nobody plays the hand.
-            self.outcome = "timeout"
-            self.result_line = "The hand timed out and the bet is lost."
+        if self.outcome is not None:
+            return
+        # Nobody played the hand, so the bet goes back to the player.
+        self.settle("timeout")
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(embed=self.build_embed(), view=self)
+        except discord.HTTPException as e:
+            print(f"Failed to update the timed out blackjack message: {e}")
 
     @discord.ui.button(label="Hit", style=discord.ButtonStyle.primary)
     async def hit(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -209,3 +218,7 @@ async def send_blackjack(interaction: discord.Interaction, bet: int):
         view.settle("lose")
 
     await interaction.response.send_message(embed=view.build_embed(), view=view)
+    try:
+        view.message = await interaction.original_response()
+    except discord.HTTPException as e:
+        print(f"Failed to keep the blackjack message for the timeout: {e}")
