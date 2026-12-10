@@ -53,6 +53,7 @@ def migrate_trivia_db(cursor):
         role_id INTEGER,
         created_by INTEGER NOT NULL,
         title TEXT NOT NULL,
+        description TEXT,
         category TEXT NOT NULL,
         question_count INTEGER NOT NULL,
         seconds_per_question INTEGER NOT NULL,
@@ -64,6 +65,9 @@ def migrate_trivia_db(cursor):
         question_deadline INTEGER,
         created_at INTEGER NOT NULL
     )''')
+    columns = [row[1] for row in cursor.execute("PRAGMA table_info(trivia_events)").fetchall()]
+    if "description" not in columns:
+        cursor.execute("ALTER TABLE trivia_events ADD COLUMN description TEXT")
     cursor.execute('''CREATE TABLE IF NOT EXISTS trivia_questions (
         event_id INTEGER NOT NULL,
         idx INTEGER NOT NULL,
@@ -177,18 +181,18 @@ def _format_when(timestamp: int) -> str:
 
 
 # ========== EVENT LIFECYCLE ==========
-def create_event(guild_id, channel_id, role_id, created_by, title, category,
-                 question_count, seconds_per_question, points_per_question,
+def create_event(guild_id, channel_id, role_id, created_by, title, description,
+                 category, question_count, seconds_per_question, points_per_question,
                  starts_at):
     reminder_sent = 1 if starts_at - _now() < REMINDER_SECONDS else 0
     with _connect() as conn:
         cursor = conn.execute(
             '''INSERT INTO trivia_events (
-                guild_id, channel_id, role_id, created_by, title, category,
+                guild_id, channel_id, role_id, created_by, title, description, category,
                 question_count, seconds_per_question, points_per_question,
                 starts_at, status, reminder_sent, current_index, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?)''',
-            (guild_id, channel_id, role_id, created_by, title, category,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?)''',
+            (guild_id, channel_id, role_id, created_by, title, description, category,
              question_count, seconds_per_question, points_per_question,
              starts_at, STATUS_SCHEDULED, reminder_sent, _now()),
         )
@@ -275,19 +279,20 @@ async def _send_channel(bot, channel_id: int, **kwargs):
         return None
 
 
-def _event_summary_embed(event) -> discord.Embed:
-    embed = discord.Embed(
-        title=f"📅 {event['title']}",
-        description=(
-            f"Category: **{CATEGORIES.get(event['category'], event['category'])}**\n"
-            f"Questions: **{event['question_count']}**\n"
-            f"Time per question: **{event['seconds_per_question']} seconds**\n"
-            f"Points per correct answer: **{event['points_per_question']}**\n"
-            f"Starts: {_format_when(event['starts_at'])}"
-        ),
-        color=discord.Color.gold(),
-    )
-    return embed
+def _event_summary_text(event) -> str:
+    lines = [
+        f"📅 **{event['title']}** is scheduled (event #{event['id']})",
+        f"Channel: <#{event['channel_id']}>",
+        f"Category: {CATEGORIES.get(event['category'], event['category'])}",
+        f"Questions: {event['question_count']}",
+        f"Time per question: {event['seconds_per_question']} seconds",
+        f"Points per correct answer: {event['points_per_question']}",
+        f"Starts: {_format_when(event['starts_at'])}",
+    ]
+    description = event["description"] if "description" in event.keys() else None
+    if description:
+        lines.append(f"Description: {description}")
+    return "\n".join(lines)
 
 
 async def _start_event(bot, event):
@@ -446,18 +451,19 @@ async def _finish_event(bot, event):
         )
 
 
-def _reminder_embed(event) -> discord.Embed:
-    embed = discord.Embed(
-        title=f"⏰ {event['title']} — starts in 15 minutes",
-        description=(
-            f"Trivia starts {_format_when(event['starts_at'])} in <#{event['channel_id']}>.\n"
-            f"Category: **{CATEGORIES.get(event['category'], event['category'])}** • "
-            f"{event['question_count']} questions • {event['seconds_per_question']} seconds each\n\n"
-            "Get ready and don't be late!"
-        ),
-        color=discord.Color.orange(),
-    )
-    return embed
+def _reminder_text(event) -> str:
+    lines = [
+        f"⏰ **{event['title']}** starts in 15 minutes",
+        f"Starts {_format_when(event['starts_at'])} in <#{event['channel_id']}>.",
+        f"Category: {CATEGORIES.get(event['category'], event['category'])} • "
+        f"{event['question_count']} questions • {event['seconds_per_question']} seconds each",
+    ]
+    description = event["description"] if "description" in event.keys() else None
+    if description:
+        lines.append(f"Description: {description}")
+    lines.append("")
+    lines.append("Get ready and don't be late!")
+    return "\n".join(lines)
 
 
 async def tick(bot):
@@ -481,8 +487,11 @@ async def tick(bot):
             configured = get_guild_setting(event["guild_id"], TRIVIA_REMINDER_CHANNEL_KEY, 0)
             if configured:
                 reminder_channel_id = configured
+            message = _reminder_text(event)
+            if mention:
+                message = f"{mention}\n{message}"
             await _send_channel(
-                bot, reminder_channel_id, content=mention, embed=_reminder_embed(event)
+                bot, reminder_channel_id, content=message
             )
             _update_event(event["id"], reminder_sent=1)
 
@@ -566,12 +575,13 @@ def record_answer(message: discord.Message) -> bool:
 
 # ========== PANEL & COMMAND ==========
 class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
-    def __init__(self, category: str, channel_id: int, role_id, author_id: int):
+    def __init__(self, category: str, channel_id: int, role_id, author_id: int, description: str = ""):
         super().__init__(timeout=600)
         self.category = category
         self.channel_id = channel_id
         self.role_id = role_id
         self.author_id = author_id
+        self.description = description
 
         self.title_input = discord.ui.TextInput(
             label="Trivia title", max_length=MAX_TITLE_LENGTH,
@@ -632,13 +642,11 @@ class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
 
         event_id = create_event(
             interaction.guild.id, self.channel_id, self.role_id, interaction.user.id,
-            title, self.category, count, seconds, points, starts_at,
+            title, self.description, self.category, count, seconds, points, starts_at,
         )
         event = get_event(event_id)
 
-        embed = _event_summary_embed(event)
-        embed.set_footer(text=f"Event #{event_id} • created by {interaction.user.display_name}")
-        await _send_channel(interaction.client, self.channel_id, embed=embed)
+        await _send_channel(interaction.client, self.channel_id, content=_event_summary_text(event))
 
         await interaction.response.send_message(
             f"Trivia **{title}** is scheduled (event #{event_id}) in <#{self.channel_id}>.\n"
@@ -686,6 +694,30 @@ class TriviaCancelView(discord.ui.View):
         return False
 
 
+class TriviaDescriptionModal(discord.ui.Modal, title="Event description"):
+    def __init__(self, view: "TriviaSetupView"):
+        super().__init__(timeout=300)
+        self.view = view
+        self.description_input = discord.ui.TextInput(
+            label="Description (optional)",
+            style=discord.TextStyle.paragraph,
+            placeholder="What is this trivia about?",
+            default=view.description or "",
+            required=False,
+            max_length=1000,
+        )
+        self.add_item(self.description_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        self.view.description = self.description_input.value.strip()
+        if interaction.message is not None:
+            try:
+                await interaction.message.edit(embed=self.view._panel_embed(), view=self.view)
+            except Exception:
+                pass
+        await interaction.response.send_message("Description saved.", ephemeral=True)
+
+
 class TriviaSetupView(discord.ui.View):
     def __init__(self, author_id: int, default_channel_id: int):
         super().__init__(timeout=300)
@@ -693,6 +725,7 @@ class TriviaSetupView(discord.ui.View):
         self.category = "general"
         self.channel_id = default_channel_id
         self.role_id = None
+        self.description = ""
 
         self.category_select = discord.ui.Select(
             placeholder="Trivia category",
@@ -725,9 +758,9 @@ class TriviaSetupView(discord.ui.View):
                 f"**Channel:** <#{self.channel_id}>\n"
                 f"**Reminder ping:** "
                 + (f"<@&{self.role_id}>" if self.role_id else "*none*")
-                + "\n\nPick a category, channel and role below, then press "
+                + f"\n**Description:** {self.description or '*none*'}\n\nPick a category, channel and role below, then press "
                 "**Configure & Schedule** to set the title, number of questions, start time, "
-                "seconds per question and points."
+                "seconds per question and points. Use **Set Description** for an optional description."
             ),
             color=discord.Color.blurple(),
         )
@@ -756,10 +789,14 @@ class TriviaSetupView(discord.ui.View):
         self.role_id = int(self.role_select.values[0].id) if self.role_select.values else None
         await interaction.response.edit_message(embed=self._panel_embed(), view=self)
 
+    @discord.ui.button(label="Set Description", style=discord.ButtonStyle.secondary)
+    async def set_description(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TriviaDescriptionModal(self))
+
     @discord.ui.button(label="Configure & Schedule", style=discord.ButtonStyle.primary)
     async def configure(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(
-            TriviaSetupModal(self.category, self.channel_id, self.role_id, self.author_id)
+            TriviaSetupModal(self.category, self.channel_id, self.role_id, self.author_id, self.description)
         )
 
     @discord.ui.button(label="Cancel Event", style=discord.ButtonStyle.danger)
