@@ -12,6 +12,8 @@ from economy import (
 
 # Katalog item disimpan di database dan diisi lewat /set_item.
 ITEMS_PER_PAGE = 5
+# A select menu holds at most 25 options, so the manage panel pages through them.
+PICKER_PAGE_SIZE = 25
 MAX_ITEM_NAME = 80
 MAX_ITEM_PERKS = 500
 MAX_ITEM_PRICE = 1_000_000
@@ -691,14 +693,20 @@ def _stored_fields(item: dict) -> dict:
     }
 
 
-def _item_options(items: list) -> list:
+def _item_options(items: list, page: int = 0, selected: str = None) -> list:
+    """Options for one page of the item picker. A select needs at least one option."""
+    start = page * PICKER_PAGE_SIZE
+    chunk = items[start:start + PICKER_PAGE_SIZE]
+    if not chunk:
+        return [discord.SelectOption(label="No items", value="none")]
     return [
         discord.SelectOption(
             label=item["name"][:100],
             value=item["id"],
             description=format_coins(item["price"])[:100],
+            default=item["id"] == selected,
         )
-        for item in items[:25]
+        for item in chunk
     ]
 
 
@@ -798,15 +806,33 @@ class ManageItemView(discord.ui.View):
         super().__init__(timeout=600)
         self.author_id = author_id
         self.items = items
+        self.page = 0
         self.item = items[0] if items else None
         self.confirm_remove = False
 
         self.item_select = discord.ui.Select(
-            placeholder="Choose an item to change", options=_item_options(items), row=0
+            placeholder="Choose an item to change",
+            options=_item_options(items, 0, self.item["id"] if self.item else None),
+            row=0,
         )
         self.item_select.callback = self.pick_item
         self.add_item(self.item_select)
         self.add_item(RoleSelect(self, row=1))
+
+        self.previous_button = discord.ui.Button(
+            label="Previous", style=discord.ButtonStyle.secondary, row=3
+        )
+        self.page_label = discord.ui.Button(
+            label="Page", style=discord.ButtonStyle.secondary, row=3, disabled=True
+        )
+        self.next_button = discord.ui.Button(
+            label="Next", style=discord.ButtonStyle.primary, row=3
+        )
+        self.previous_button.callback = self.go_previous
+        self.next_button.callback = self.go_next
+        for item in (self.previous_button, self.page_label, self.next_button):
+            self.add_item(item)
+        self._sync_pages()
 
     def effects_list(self) -> str:
         if not self.item:
@@ -852,13 +878,43 @@ class ManageItemView(discord.ui.View):
         )
         return False
 
+    @property
+    def total_pages(self) -> int:
+        return max(1, (len(self.items) + PICKER_PAGE_SIZE - 1) // PICKER_PAGE_SIZE)
+
+    def _sync_pages(self):
+        """Refresh the select options and the page buttons for the current page."""
+        self.page = min(max(0, self.page), self.total_pages - 1)
+        start = self.page * PICKER_PAGE_SIZE
+        end = min(start + PICKER_PAGE_SIZE, len(self.items))
+        self.page_label.label = (
+            f"Items {start + 1}-{end} of {len(self.items)}" if self.items else "No items"
+        )
+        self.previous_button.disabled = self.page == 0
+        self.next_button.disabled = self.page >= self.total_pages - 1
+        self.item_select.options = _item_options(
+            self.items, self.page, self.item["id"] if self.item else None
+        )
+        self.item_select.disabled = not self.items
+
+    async def _show(self, interaction: discord.Interaction):
+        self._sync_pages()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def go_previous(self, interaction: discord.Interaction):
+        self.page -= 1
+        await self._show(interaction)
+
+    async def go_next(self, interaction: discord.Interaction):
+        self.page += 1
+        await self._show(interaction)
+
     async def _refresh(self, interaction: discord.Interaction):
         items = get_shop_items()
         self.items = items
         if self.item:
             self.item = next((row for row in items if row["id"] == self.item["id"]), None)
-        self.item_select.options = _item_options(items)
-        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+        await self._show(interaction)
 
     async def pick_item(self, interaction: discord.Interaction):
         chosen = self.item_select.values[0] if self.item_select.values else None

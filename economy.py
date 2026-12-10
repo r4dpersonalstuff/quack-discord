@@ -217,6 +217,38 @@ def get_balance(user_id: int, guild_id: int) -> int:
     return row[0] if row else 0
 
 
+def debit_balance(guild_id: int, user_id: int, amount: int, reason: str,
+                  actor_id: int = None) -> bool:
+    """Remove coins if the balance covers them. Return False when it does not."""
+    if amount < 1:
+        return False
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.cursor()
+        _ensure_account(cursor, user_id, guild_id)
+        # Satu UPDATE bersyarat: saldo tidak bisa minus walau ada dua transaksi bersamaan
+        cursor.execute(
+            "UPDATE economy SET balance = balance - ? "
+            "WHERE user_id = ? AND guild_id = ? AND balance >= ?",
+            (amount, user_id, guild_id, amount)
+        )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return False
+        balance_after = cursor.execute(
+            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+        ).fetchone()[0]
+        log_change(cursor, guild_id, user_id, -amount, reason, actor_id, balance_after)
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def transfer_coins(sender_id: int, guild_id: int, target_id: int, amount: int) -> bool:
     """Move coins between two members. Returns False when the sender cannot afford it."""
     if amount < 1:

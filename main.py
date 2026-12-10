@@ -36,6 +36,11 @@ from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
+from level_rewards import (
+    migrate_level_rewards_db, set_level_reward, remove_level_reward,
+    grant_level_rewards, send_level_rewards_panel, MAX_REWARD_LEVEL
+)
+from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -134,6 +139,7 @@ def init_db():
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
+        migrate_level_rewards_db(cursor)
         conn.commit()
 
 
@@ -307,11 +313,17 @@ async def on_message(message: discord.Message):
         try:
             new_level, leveled_up = award_message_xp(message.author.id, message.guild.id)
             if leveled_up:
+                # Role reward untuk level ini dan semua level di bawahnya.
+                given = []
                 try:
-                    await message.channel.send(
-                        f"**{message.author.display_name}**, you level up to **Level {new_level}**!",
-                        delete_after=10
-                    )
+                    given = await grant_level_rewards(message.author, new_level)
+                except Exception as e:
+                    print(f"Level reward failed for {message.author.id}: {e}")
+                text = f"**{message.author.display_name}**, you level up to **Level {new_level}**!"
+                if given:
+                    text += "\nNew role: " + ", ".join(role.mention for role in given)
+                try:
+                    await message.channel.send(text, delete_after=10)
                 except discord.HTTPException as e:
                     print(f"Failed to send the level-up message in {message.channel.id}: {e}")
         except Exception as e:
@@ -811,6 +823,18 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
         f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
     )
 
+    try:
+        given = await grant_level_rewards(user, new_level)
+    except Exception as e:
+        print(f"Level reward failed for {user.id}: {e}")
+        return
+    if given:
+        await interaction.followup.send(
+            f"{user.mention} also received "
+            + ", ".join(role.mention for role in given)
+            + f" for **Level {new_level}**."
+        )
+
 
 async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
     """Kirim salinan audit ke mod-log channel server, kalau sudah diatur."""
@@ -947,6 +971,63 @@ async def set_item_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def manage_item_command(interaction: discord.Interaction):
     await send_manage_item_panel(interaction)
+
+
+@bot.tree.command(name="level_reward", description="Set the role a level gives, or remove that reward")
+@staff_only(administrator=True)
+@discord.app_commands.describe(
+    level="Level that gives the role",
+    role="Role to give; leave this empty to remove the reward for that level"
+)
+async def level_reward_command(interaction: discord.Interaction, level: int, role: discord.Role = None):
+    if level < 1 or level > MAX_REWARD_LEVEL:
+        return await interaction.response.send_message(
+            f"The level must be between 1 and {MAX_REWARD_LEVEL}."
+        )
+
+    if role is None:
+        if remove_level_reward(interaction.guild.id, level):
+            return await interaction.response.send_message(
+                f"Removed the reward for **Level {level}**. Roles already given stay with the member."
+            )
+        return await interaction.response.send_message(f"Level {level} has no reward to remove.")
+
+    if role.is_default():
+        return await interaction.response.send_message("You cannot use @everyone as a reward role.")
+    if role.managed:
+        return await interaction.response.send_message(
+            "That role belongs to an integration, so the bot cannot give it."
+        )
+    if role >= interaction.guild.me.top_role:
+        return await interaction.response.send_message(
+            "My role must be above that role in the server role list."
+        )
+
+    set_level_reward(interaction.guild.id, level, role.id)
+    embed = discord.Embed(
+        title="Level reward saved",
+        description=f"Members who reach **Level {level}** now get {role.mention}.",
+        color=discord.Color.green()
+    )
+    embed.set_footer(
+        text="The role is given on the next level up. Use /level_rewards to see the list."
+    )
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="level_rewards", description="See the roles this server gives for levels")
+@staff_only(administrator=True)
+async def level_rewards_command(interaction: discord.Interaction):
+    await send_level_rewards_panel(interaction)
+
+
+@bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")
+@app_commands.guild_only()
+@discord.app_commands.describe(
+    bet=f"Bobux to bet ({BLACKJACK_MIN_BET:,} - {BLACKJACK_MAX_BET:,})"
+)
+async def blackjack_command(interaction: discord.Interaction, bet: int):
+    await send_blackjack(interaction, bet)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")

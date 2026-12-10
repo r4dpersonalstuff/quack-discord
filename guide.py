@@ -91,7 +91,12 @@ def _page_contents():
             "- **RANK** (position by level, then XP) and **LEVEL** side by side\n"
             "- progress bar to the next level with the exact XP and percentage\n\n"
             "**`/xp <user> <amount>`** (Manage Messages) grants XP by hand; it rolls levels for you, so a large "
-            "amount can skip several levels at once.",
+            "amount can skip several levels at once.\n\n"
+            "**Level rewards**\n"
+            "`/level_reward <level> [role]` (Administrator) links a role to a level; leave the role out to "
+            "remove that reward. A member who reaches the level gets the role, and also every reward for a "
+            "lower level they do not have yet. The bot's own role must be above the reward role.\n"
+            "`/level_rewards` (Administrator) shows every reward for this server, 10 per page.",
         ),
         (
             f"💰 {CURRENCY} economy",
@@ -107,6 +112,9 @@ def _page_contents():
             "- `/balance [user]` — your balance, badge and who someone else is.\n"
             "- `/pay <user> <amount>` — 1 to 1,000,000. You cannot pay yourself or a bot, and an amount above your "
             "balance is rejected without changing anything.\n"
+            "- `/blackjack <bet>` — one hand against the dealer, bet 10 to 100,000. **Hit** takes a card, "
+            "**Stand** ends your turn. The dealer draws to 17. A win pays double, a natural blackjack pays "
+            "3:2, a push returns the bet, and a bust or a loss keeps the bet.\n"
             "- `/shop` — the catalogue, paged with **Previous**/**Next** (5 items per page); only you can flip the pages.\n"
             "- `/buy <item>` — deducts the price and adds the item to your inventory, in one transaction.\n"
             "- `/inventory` — everything you own, with the effects each item grants.\n"
@@ -193,6 +201,7 @@ def _page_contents():
             "**`/daily`** — daily reward\n"
             "**`/work`** — work a shift\n"
             f"**`/pay <user> <amount>`** — transfer {CURRENCY}\n"
+            f"**`/blackjack <bet>`** — play a hand of blackjack with {CURRENCY}\n"
             "**`/leaderboard`** — richest members, paged (may be limited to one channel)\n"
             "**`/shop`** — browse the item catalogue\n"
             "**`/buy <item>`** — buy an item with Bobux\n"
@@ -223,7 +232,9 @@ def _page_contents():
             "`/marketplaceunban <user>` — restore marketplace access\n\n"
             "**Administrator**\n"
             "`/set_item` — panel to create a shop item (name, price, perks, effects and an optional role)\n"
-            "`/manage_item` — panel to change or remove a shop item\n"
+            "`/manage_item` — panel to change or remove a shop item; it pages through 25 items at a time\n"
+            "`/level_reward <level> [role]` — give a role at a level, or remove that reward\n"
+            "`/level_rewards` — list every level reward in this server\n"
             "`/set_server_info` — set the server description\n"
             "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"
