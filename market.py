@@ -120,9 +120,9 @@ class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
             embed.add_field(name="Post ID", value=f"`#{post_id}`", inline=True)
             embed.add_field(name="Author", value=f"<@{interaction.user.id}>", inline=True)
             embed.add_field(name="Type", value=self.listing_type, inline=True)
-            embed.add_field(name="Skills / Role", value=skills_str, inline=False)
-            embed.add_field(name="Rates / Budget", value=self.rates_input.value, inline=True)
-            embed.add_field(name="Portfolio / Contact", value=self.portfolio_input.value or "N/A", inline=True)
+            embed.add_field(name="Role", value=skills_str, inline=False)
+            embed.add_field(name="Budget", value=self.rates_input.value, inline=True)
+            embed.add_field(name="🔗 Portfolio", value=self.portfolio_input.value or "N/A", inline=True)
 
             target_id = get_setting("LFD_CHANNEL_ID") if self.listing_type == "Sell Services" else get_setting("FHD_CHANNEL_ID")
             target_mention = f"<#{target_id}>" if target_id else "Not Configured"
