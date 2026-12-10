@@ -37,8 +37,8 @@ from trivia import (
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
 from level_rewards import (
-    migrate_level_rewards_db, set_level_reward, remove_level_reward,
-    grant_level_rewards, send_level_rewards_panel, MAX_REWARD_LEVEL
+    migrate_level_rewards_db, set_level_reward, remove_level_reward, get_level_rewards,
+    grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
 
@@ -1019,6 +1019,34 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
 @staff_only(administrator=True)
 async def level_rewards_command(interaction: discord.Interaction):
     await send_level_rewards_panel(interaction)
+
+
+@bot.tree.command(name="apply_level_rewards", description="Give level roles to members who already reached the level")
+@staff_only(administrator=True)
+async def apply_level_rewards_command(interaction: discord.Interaction):
+    rewards = get_level_rewards(interaction.guild.id)
+    if not rewards:
+        return await interaction.response.send_message(
+            "There are no level rewards yet. Add one with `/level_reward`."
+        )
+
+    await interaction.response.defer(thinking=True)
+    try:
+        members, roles = await apply_rewards_to_members(interaction.guild)
+    except Exception as e:
+        print(f"Level reward sync failed in {interaction.guild.id}: {e}")
+        return await interaction.followup.send(
+            "The level rewards could not be applied. Try again in a moment."
+        )
+
+    if roles == 0:
+        return await interaction.followup.send(
+            f"Nothing to do: every member who reached a level already has the roles "
+            f"from the {len(rewards)} reward(s)."
+        )
+    await interaction.followup.send(
+        f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level."
+    )
 
 
 @bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")

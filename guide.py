@@ -14,6 +14,7 @@ UPDATES = [
             "**`/level_reward <level> [role]`** (Administrator) gives a role when a member reaches a level. Leave the role out to remove that reward.",
             "Members get the role on the next level up, plus every reward for a lower level they do not have yet. The bot's role must be above the reward role.",
             "**`/level_rewards`** (Administrator) lists every reward in the server, 10 per page.",
+            "**`/apply_level_rewards`** (Administrator) gives the roles to members who already passed a level, so an old reward reaches them without another level up.",
             "**`/blackjack <bet>`** plays one hand against the dealer for 10 to 100,000 Bobux: **Hit** takes a card, **Stand** ends your turn. A win pays double and a natural blackjack pays 3:2.",
             "If a blackjack hand times out, the bet comes back and the message says so.",
             "**`/manage_item`** now pages through 25 items at a time, so admins can reach every item in a large shop.",
@@ -108,7 +109,9 @@ def _page_contents():
             "`/level_reward <level> [role]` (Administrator) links a role to a level; leave the role out to "
             "remove that reward. A member who reaches the level gets the role, and also every reward for a "
             "lower level they do not have yet. The bot's own role must be above the reward role.\n"
-            "`/level_rewards` (Administrator) shows every reward for this server, 10 per page.",
+            "`/level_rewards` (Administrator) shows every reward for this server, 10 per page.\n"
+            "`/apply_level_rewards` (Administrator) gives the roles to members who already reached the "
+            "level, so nobody misses an older reward. Safe to run more than once.",
         ),
         (
             f"💰 {CURRENCY} economy",
@@ -248,6 +251,7 @@ def _page_contents():
             "`/manage_item` — panel to change or remove a shop item; it pages through 25 items at a time\n"
             "`/level_reward <level> [role]` — give a role at a level, or remove that reward\n"
             "`/level_rewards` — list every level reward in this server\n"
+            "`/apply_level_rewards` — give the roles to members who already reached the level\n"
             "`/set_server_info` — set the server description\n"
             "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"

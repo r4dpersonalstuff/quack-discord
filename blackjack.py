@@ -84,14 +84,6 @@ class BlackjackView(discord.ui.View):
 
     def build_embed(self) -> discord.Embed:
         finished = self.outcome is not None
-        lines = [
-            f"**Your hand** {hand_text(self.player)} -> **{hand_value(self.player)}**",
-            f"**Dealer** {hand_text(self.dealer, hide_second=not finished)}"
-            + (f" -> **{hand_value(self.dealer)}**" if finished else ""),
-        ]
-        if finished:
-            lines.append("")
-            lines.append(self.result_line)
         if not finished:
             color = discord.Color.blurple()
         elif self.outcome == "lose":
@@ -99,11 +91,29 @@ class BlackjackView(discord.ui.View):
         else:
             color = discord.Color.green()
         embed = discord.Embed(
-            title=f"Blackjack - {format_coins(self.bet)}",
-            description="\n".join(lines),
+            title=f"Blackjack  -  Bet {format_coins(self.bet)}",
             color=color,
         )
-        embed.set_footer(text="Hit for another card, Stand to keep your hand.")
+        embed.add_field(
+            name=f"Your hand  -  {hand_value(self.player)}",
+            value=hand_text(self.player),
+            inline=False,
+        )
+        if finished:
+            embed.add_field(
+                name=f"Dealer  -  {hand_value(self.dealer)}",
+                value=hand_text(self.dealer),
+                inline=False,
+            )
+            embed.add_field(name="Result", value=self.result_line, inline=False)
+            embed.set_footer(text="Hand closed. Run /blackjack to play again.")
+        else:
+            embed.add_field(
+                name="Dealer  -  ?",
+                value=hand_text(self.dealer, hide_second=True),
+                inline=False,
+            )
+            embed.set_footer(text="Hit for another card. Stand to keep your hand.")
         return embed
 
     def _disable(self):

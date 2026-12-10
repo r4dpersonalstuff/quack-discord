@@ -63,6 +63,15 @@ def rewards_reached(guild_id: int, level: int):
         ]
 
 
+def get_guild_levels(guild_id: int) -> dict:
+    """Member ID -> level for everyone with XP in this server."""
+    with sqlite3.connect(DB_NAME) as conn:
+        rows = conn.cursor().execute(
+            "SELECT user_id, level FROM levels WHERE guild_id = ?", (guild_id,)
+        ).fetchall()
+    return {user_id: level for user_id, level in rows}
+
+
 # ========== APPLY ==========
 async def grant_level_rewards(member: discord.Member, level: int):
     """Give every role for this level or lower. Return the roles it added."""
@@ -84,6 +93,30 @@ async def grant_level_rewards(member: discord.Member, level: int):
             continue
         added.append(role)
     return added
+
+
+async def apply_rewards_to_members(guild: discord.Guild):
+    """Give the rewards to members who already reached a level.
+
+    Return (members_changed, roles_given).
+    """
+    levels = get_guild_levels(guild.id)
+    members_changed = 0
+    roles_given = 0
+    for member_id, level in levels.items():
+        if level < 1:
+            continue
+        member = guild.get_member(member_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(member_id)
+            except discord.HTTPException:
+                continue
+        added = await grant_level_rewards(member, level)
+        if added:
+            members_changed += 1
+            roles_given += len(added)
+    return members_changed, roles_given
 
 
 # ========== PANEL ==========
@@ -137,7 +170,7 @@ class LevelRewardsView(discord.ui.View):
             color=discord.Color.blurple(),
         )
         embed.set_footer(
-            text=f"{len(self.rewards)} reward(s). Reward roles apply on the next level up."
+            text=f"{len(self.rewards)} reward(s). Use /apply_level_rewards to backfill old members."
         )
         return embed
 
