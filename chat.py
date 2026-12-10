@@ -1016,15 +1016,62 @@ def _suggest(text: str) -> str | None:
     return None
 
 
-# ========== ENTRY POINT ==========
-def _name_call_regex() -> re.Pattern:
-    return re.compile(
-        rf"^\s*(?:(?:hey|hi|hello|halo|hai|yo|oi|woi|ok|okay)[\s,]+)?{re.escape(BOT_NAME)}\b[\s,:!.\-]*",
-        re.IGNORECASE,
-    )
+# ========== BOT NAME DETECTION ==========
+_NAME_GREETINGS = {"hey", "hi", "hello", "halo", "hai", "yo", "oi", "woi", "ok", "okay"}
+# Real words that are close to the bot name. They must not wake the bot.
+_NAME_FALSE_FRIENDS = {
+    "rats", "rate", "rates", "raid", "raids", "read", "reads", "reds", "road", "roads",
+    "rest", "rags", "raps", "rams", "rand", "rack", "racks", "raft", "rafts", "rain",
+    "rains", "race", "races", "rank", "ranks", "rare", "rash", "rush", "runs", "reeds",
+}
 
 
-NAME_CALL = _name_call_regex()
+def _edit_distance(a: str, b: str, max_dist: int = 2) -> int:
+    """Damerau-Levenshtein distance, capped at max_dist + 1."""
+    if abs(len(a) - len(b)) > max_dist:
+        return max_dist + 1
+    prev2 = None
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if prev2 is not None and i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        prev2, prev = prev, cur
+    return prev[len(b)]
+
+
+def _is_bot_name(word: str) -> bool:
+    """True for the bot name and for typos of it (swapped, missing, extra or wrong letters)."""
+    w = word.strip(".,:;!?-_'\"\u2019").lower()
+    if w == BOT_NAME.lower():
+        return True
+    if not (3 <= len(w) <= 6) or w in _NAME_FALSE_FRIENDS:
+        return False
+    d = _edit_distance(w, BOT_NAME.lower())
+    if len(w) < 4:
+        # Short words wake the bot only when they start with r and end with s.
+        return d == 1 and w.startswith("r") and w.endswith("s")
+    if d == 1:
+        return True
+    return d == 2 and w.startswith("r") and w.endswith("s")
+
+
+def _strip_name_call(text: str) -> tuple[bool, str]:
+    """Remove a leading name call (with an optional greeting) from the text."""
+    m = re.match(r"^\s*([A-Za-z][A-Za-z'\u2019]*)\b[\s,:!.\-]*", text)
+    if not m:
+        return False, text
+    rest = text[m.end():].strip()
+    if _is_bot_name(m.group(1)):
+        return True, rest
+    if m.group(1).lower() in _NAME_GREETINGS:
+        m2 = re.match(r"^\s*([A-Za-z][A-Za-z'\u2019]*)\b[\s,:!.\-]*", rest)
+        if m2 and _is_bot_name(m2.group(1)):
+            return True, rest[m2.end():].strip()
+    return False, text
 
 
 async def handle_chat(bot, message: discord.Message) -> bool:
@@ -1037,11 +1084,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     explicit_mention = f"<@{uid}>" in raw or f"<@!{uid}>" in raw
     text = re.sub(rf"<@!?{uid}>", " ", raw).strip()
 
-    called_by_name = False
-    m = NAME_CALL.match(text)
-    if m:
-        called_by_name = True
-        text = text[m.end():].strip()
+    called_by_name, text = _strip_name_call(text)
 
     ref = message.reference.resolved if message.reference else None
     reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
@@ -1067,6 +1110,18 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     normalized = _normalize_typos(text)
     found = match_intent(normalized)
 
+    # The 8-ball answers plain yes/no questions before the AI gets them.
+    if found is None and looks_like_yes_no(text):
+        ans = random.choice(EIGHT_BALL_ID if lang == "id" else EIGHT_BALL_EN)
+        await _send(message, ans, None)
+        return True
+
+    # Normal intents win over the AI, except the ones listed in AI_PREFERRED.
+    if found and found[0] not in AI_PREFERRED:
+        content, embed = found[1](bot, message, lang, normalized)
+        await _send(message, content, embed)
+        return True
+
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
@@ -1081,14 +1136,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     if found:
         content, embed = found[1](bot, message, lang, normalized)
         await _send(message, content, embed)
-        return True
-
-    if not explicit_mention:
-        return False
-
-    if looks_like_yes_no(text):
-        ans = random.choice(EIGHT_BALL_ID if lang == "id" else EIGHT_BALL_EN)
-        await _send(message, f"8-ball says: {ans}", None)
         return True
 
     # Smarter fallback: suggest a related feature, then show the generic hint

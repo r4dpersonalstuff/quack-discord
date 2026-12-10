@@ -18,7 +18,8 @@ from chat import (
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
-    MARKET_SKILLS, LISTING_TYPES, ContactPosterView
+    MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
+    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
@@ -1271,16 +1272,11 @@ async def rolepicker_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def setup_market_command(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="RaDS MARKETPLACE",
-        description=(
-            "Welcome to the RaDS Marketplace. Here you can:\n\n"
-            "Buy or Hire - Find talented designers / developers for your project\n"
-            "Sell Services - Offer your skills to potential clients\n\n"
-            "Click the button below to get started. The process takes place in your DMs for privacy."
-        ),
+        title=MARKET_PANEL_TITLE,
+        description=MARKET_PANEL_DESCRIPTION,
         color=discord.Color.blue()
     )
-    embed.set_footer(text="RaDS Marketplace - Safe & Secure Transactions")
+    embed.set_footer(text="Posting is free")
     await interaction.channel.send(embed=embed, view=OpenMarketRequestView())
     await interaction.response.send_message("Marketplace panel created.")
 
