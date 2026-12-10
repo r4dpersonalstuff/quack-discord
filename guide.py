@@ -8,6 +8,18 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-10",
+        "title": "Level rewards, blackjack & a fix for big shops",
+        "items": [
+            "**`/level_reward <level> [role]`** (Administrator) gives a role when a member reaches a level. Leave the role out to remove that reward.",
+            "Members get the role on the next level up, plus every reward for a lower level they do not have yet. The bot's role must be above the reward role.",
+            "**`/level_rewards`** (Administrator) lists every reward in the server, 10 per page.",
+            "**`/blackjack <bet>`** plays one hand against the dealer for 10 to 100,000 Bobux: **Hit** takes a card, **Stand** ends your turn. A win pays double and a natural blackjack pays 3:2.",
+            "If a blackjack hand times out, the bet comes back and the message says so.",
+            "**`/manage_item`** now pages through 25 items at a time, so admins can reach every item in a large shop.",
+        ],
+    },
+    {
         "version": "2026-12-08",
         "title": "Automatic trivia events",
         "items": [
