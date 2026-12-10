@@ -18,7 +18,8 @@ from chat import (
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
-    MARKET_SKILLS, LISTING_TYPES, ContactPosterView
+    MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
+    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
@@ -28,11 +29,19 @@ from economy import (
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI
 )
 from guide import send_guide
-from shop import migrate_shop_db, send_shop, send_buy, send_inventory, SHOP_ITEMS
+from shop import (
+    migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
+    send_manage_item_panel, get_shop_items
+)
 from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
+from level_rewards import (
+    migrate_level_rewards_db, set_level_reward, remove_level_reward, get_level_rewards,
+    grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
+)
+from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -131,6 +140,7 @@ def init_db():
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
+        migrate_level_rewards_db(cursor)
         conn.commit()
 
 
@@ -304,11 +314,17 @@ async def on_message(message: discord.Message):
         try:
             new_level, leveled_up = award_message_xp(message.author.id, message.guild.id)
             if leveled_up:
+                # Role reward untuk level ini dan semua level di bawahnya.
+                given = []
                 try:
-                    await message.channel.send(
-                        f"**{message.author.display_name}**, you level up to **Level {new_level}**!",
-                        delete_after=10
-                    )
+                    given = await grant_level_rewards(message.author, new_level)
+                except Exception as e:
+                    print(f"Level reward failed for {message.author.id}: {e}")
+                text = f"**{message.author.display_name}**, you level up to **Level {new_level}**!"
+                if given:
+                    text += "\nNew role: " + ", ".join(role.mention for role in given)
+                try:
+                    await message.channel.send(text, delete_after=10)
                 except discord.HTTPException as e:
                     print(f"Failed to send the level-up message in {message.channel.id}: {e}")
         except Exception as e:
@@ -446,11 +462,246 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 
 
 # ANNOUNCEMENTS
-@bot.tree.command(name="say", description="Send a custom message to a specific channel")
+SAY_TYPE_PLAIN = "plain"
+SAY_TYPE_EMBED = "embed"
+MAX_SAY_LENGTH = 2000
+DEFAULT_EMBED_COLOR = 0x5865F2
+EMBED_COLOR_NAMES = {
+    "blurple": 0x5865F2,
+    "blue": 0x3498DB,
+    "green": 0x57F287,
+    "red": 0xED4245,
+    "yellow": 0xFEE75C,
+    "orange": 0xE67E22,
+    "purple": 0x9B59B6,
+    "pink": 0xEB459E,
+    "white": 0xFFFFFF,
+    "black": 0x010101,
+}
+
+
+def parse_embed_color(text: str):
+    """Turn a hex code or color name into an int. Return None if it is not valid."""
+    value = text.strip().lower()
+    if value.startswith("#"):
+        value = value[1:]
+    if not value:
+        return None
+    if value in EMBED_COLOR_NAMES:
+        return EMBED_COLOR_NAMES[value]
+    if len(value) == 3:
+        value = "".join(char * 2 for char in value)
+    if len(value) != 6:
+        return None
+    try:
+        return int(value, 16)
+    except ValueError:
+        return None
+
+
+class SayContentModal(discord.ui.Modal, title="Write your message"):
+    def __init__(self, panel: "SayPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        # Input dibuat di __init__ saja. Kalau ditaruh sebagai atribut kelas,
+        # discord.py menambahkannya otomatis dan add_item kedua kali error.
+        self.message_input = discord.ui.TextInput(
+            label="Message",
+            style=discord.TextStyle.paragraph,
+            placeholder="Type the message to send as the bot...",
+            default=panel.message or None,
+            max_length=MAX_SAY_LENGTH,
+        )
+        self.add_item(self.message_input)
+
+        # Title dan color hanya muncul untuk type embed, dan keduanya opsional.
+        self.title_input = None
+        self.color_input = None
+        if panel.message_type == SAY_TYPE_EMBED:
+            self.title_input = discord.ui.TextInput(
+                label="Embed title (optional)",
+                placeholder="Leave empty for a title-less embed",
+                default=panel.embed_title or None,
+                required=False,
+                max_length=256,
+            )
+            self.color_input = discord.ui.TextInput(
+                label="Embed color (optional)",
+                placeholder="#5865F2, 57F287 or a name such as blue",
+                default=panel.embed_color or None,
+                required=False,
+                max_length=32,
+            )
+            self.add_item(self.title_input)
+            self.add_item(self.color_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        content = self.message_input.value.strip()
+        if not content:
+            return await interaction.response.send_message(
+                "The message cannot be empty.", ephemeral=True
+            )
+
+        if self.panel.message_type == SAY_TYPE_EMBED:
+            self.panel.embed_title = self.title_input.value.strip()
+            color_text = self.color_input.value.strip()
+            if color_text and parse_embed_color(color_text) is None:
+                return await interaction.response.send_message(
+                    "That color is not valid. Use a hex code like `#5865F2` or a name such as `blue`.",
+                    ephemeral=True,
+                )
+            self.panel.embed_color = color_text
+
+        self.panel.message = content
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class SayPanelView(discord.ui.View):
+    def __init__(self, author_id: int, default_channel_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.channel_id = default_channel_id
+        self.message = ""
+        self.message_type = SAY_TYPE_PLAIN
+        self.embed_title = ""
+        self.embed_color = ""
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Channel to send the message to",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            default_values=[discord.Object(id=default_channel_id)],
+            row=0,
+        )
+        self.channel_select.callback = self.pick_channel
+
+        self.type_select = discord.ui.Select(
+            placeholder="Message type",
+            options=[
+                discord.SelectOption(label="Plain message", value=SAY_TYPE_PLAIN,
+                                     description="Send it as a normal text message", default=True),
+                discord.SelectOption(label="Embed", value=SAY_TYPE_EMBED,
+                                     description="Send it as a blue embed card"),
+            ],
+            row=1,
+        )
+        self.type_select.callback = self.pick_type
+
+        self.add_item(self.channel_select)
+        self.add_item(self.type_select)
+
+    def resolve_color(self) -> int:
+        if self.embed_color:
+            parsed = parse_embed_color(self.embed_color)
+            if parsed is not None:
+                return parsed
+        return DEFAULT_EMBED_COLOR
+
+    def panel_embed(self) -> discord.Embed:
+        preview = self.message if len(self.message) <= 900 else self.message[:900] + "..."
+        lines = [
+            f"**Channel:** <#{self.channel_id}>",
+            f"**Type:** {'Plain message' if self.message_type == SAY_TYPE_PLAIN else 'Embed'}",
+        ]
+        if self.message_type == SAY_TYPE_EMBED:
+            lines.append(f"**Title:** {self.embed_title or '*none*'}")
+            lines.append(f"**Color:** `#{self.resolve_color():06X}`")
+        lines.append(f"**Message:** {preview if preview else '*not written yet*'}")
+        lines.append("")
+        lines.append(
+            "Pick the channel and type below, then press **Write Message** "
+            "and **Send Message**."
+        )
+        embed = discord.Embed(
+            title="📨 Send a message",
+            description="\n".join(lines),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    async def pick_channel(self, interaction: discord.Interaction):
+        self.channel_id = int(self.channel_select.values[0].id)
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_type(self, interaction: discord.Interaction):
+        self.message_type = self.type_select.values[0]
+        for option in self.type_select.options:
+            option.default = option.value == self.message_type
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Write Message", style=discord.ButtonStyle.secondary, row=2)
+    async def write(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(SayContentModal(self))
+
+    @discord.ui.button(label="Send Message", style=discord.ButtonStyle.primary, row=2)
+    async def send(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.message:
+            return await interaction.response.send_message(
+                "Write the message first with **Write Message**.", ephemeral=True
+            )
+
+        channel = interaction.guild.get_channel(self.channel_id)
+        if channel is None:
+            try:
+                channel = await interaction.guild.fetch_channel(self.channel_id)
+            except Exception:
+                channel = None
+        if channel is None:
+            return await interaction.response.send_message(
+                "That channel no longer exists.", ephemeral=True
+            )
+
+        await interaction.response.defer()
+        try:
+            if self.message_type == SAY_TYPE_PLAIN:
+                await channel.send(self.message)
+            else:
+                embed = discord.Embed(
+                    title=self.embed_title or None,
+                    description=self.message,
+                    color=self.resolve_color(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                embed.set_footer(text=f"Posted by {interaction.user.display_name}")
+                await channel.send(embed=embed)
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True
+            )
+        except discord.HTTPException as e:
+            return await interaction.followup.send(
+                f"Failed to send the message: `{e}`", ephemeral=True
+            )
+
+        done = discord.Embed(
+            title="Message sent",
+            description=(
+                f"Sent the {'plain message' if self.message_type == SAY_TYPE_PLAIN else 'embed'} "
+                f"to {channel.mention} by {interaction.user.mention}."
+            ),
+            color=discord.Color.green(),
+        )
+        await interaction.edit_original_response(embed=done, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=2)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        done = discord.Embed(title="Message cancelled", color=discord.Color.red())
+        await interaction.response.edit_message(embed=done, view=None)
+
+
+@bot.tree.command(name="say", description="Open a panel to send a custom message to a channel")
 @staff_only(manage_messages=True)
-async def say_custom(interaction: discord.Interaction, message: str, channel: discord.TextChannel):
-    await channel.send(message)
-    await interaction.response.send_message(f"Message sent to {channel.mention}.")
+async def say_custom(interaction: discord.Interaction):
+    view = SayPanelView(interaction.user.id, interaction.channel.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
@@ -463,11 +714,19 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
 
 
 # FUN & UTILITY
+# Die faces, so a six sided roll shows the real die next to the dice emoji.
+DICE_FACES = ("\u2680", "\u2681", "\u2682", "\u2683", "\u2684", "\u2685")
+
+
 @bot.tree.command(name="roll", description="Roll a random number or dice")
 async def roll_command(interaction: discord.Interaction, max_value: int = 100):
     if max_value < 1:
         return await interaction.response.send_message("Max value must be >= 1.", ephemeral=True)
-    await interaction.response.send_message(f"{interaction.user.display_name} rolled {random.randint(1, max_value)} (1-{max_value})")
+    result = random.randint(1, max_value)
+    face = f" {DICE_FACES[result - 1]}" if max_value == 6 else ""
+    await interaction.response.send_message(
+        f"\U0001F3B2 **{interaction.user.display_name}** rolled **{result}** (1-{max_value}){face}"
+    )
 
 
 @bot.tree.command(name="coinflip", description="Flip a virtual coin")
@@ -573,6 +832,18 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
         f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
     )
 
+    try:
+        given = await grant_level_rewards(user, new_level)
+    except Exception as e:
+        print(f"Level reward failed for {user.id}: {e}")
+        return
+    if given:
+        await interaction.followup.send(
+            f"{user.mention} also received "
+            + ", ".join(role.mention for role in given)
+            + f" for **Level {new_level}**."
+        )
+
 
 async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
     """Kirim salinan audit ke mod-log channel server, kalau sudah diatur."""
@@ -676,18 +947,124 @@ async def shop_command(interaction: discord.Interaction):
 
 @bot.tree.command(name="buy", description="Buy an item from the shop")
 @app_commands.guild_only()
-@discord.app_commands.describe(item="Item to buy")
-@discord.app_commands.choices(
-    item=[discord.app_commands.Choice(name=i["name"], value=i["id"]) for i in SHOP_ITEMS]
-)
+@discord.app_commands.describe(item="Name of the item to buy")
 async def buy_command(interaction: discord.Interaction, item: str):
     await send_buy(interaction, item)
+
+
+@buy_command.autocomplete("item")
+async def buy_item_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list:
+    wanted = current.strip().lower()
+    return [
+        discord.app_commands.Choice(name=item["name"], value=item["id"])
+        for item in get_shop_items()
+        if wanted in item["name"].lower()
+    ][:25]
 
 
 @bot.tree.command(name="inventory", description="Show the items you own")
 @app_commands.guild_only()
 async def inventory_command(interaction: discord.Interaction):
     await send_inventory(interaction)
+
+
+@bot.tree.command(name="set_item", description="Open a panel to create a new shop item")
+@staff_only(administrator=True)
+async def set_item_command(interaction: discord.Interaction):
+    await send_set_item_panel(interaction)
+
+
+@bot.tree.command(name="manage_item", description="Open a panel to change or remove a shop item")
+@staff_only(administrator=True)
+async def manage_item_command(interaction: discord.Interaction):
+    await send_manage_item_panel(interaction)
+
+
+@bot.tree.command(name="level_reward", description="Set the role a level gives, or remove that reward")
+@staff_only(administrator=True)
+@discord.app_commands.describe(
+    level="Level that gives the role",
+    role="Role to give; leave this empty to remove the reward for that level"
+)
+async def level_reward_command(interaction: discord.Interaction, level: int, role: discord.Role = None):
+    if level < 1 or level > MAX_REWARD_LEVEL:
+        return await interaction.response.send_message(
+            f"The level must be between 1 and {MAX_REWARD_LEVEL}."
+        )
+
+    if role is None:
+        if remove_level_reward(interaction.guild.id, level):
+            return await interaction.response.send_message(
+                f"Removed the reward for **Level {level}**. Roles already given stay with the member."
+            )
+        return await interaction.response.send_message(f"Level {level} has no reward to remove.")
+
+    if role.is_default():
+        return await interaction.response.send_message("You cannot use @everyone as a reward role.")
+    if role.managed:
+        return await interaction.response.send_message(
+            "That role belongs to an integration, so the bot cannot give it."
+        )
+    if role >= interaction.guild.me.top_role:
+        return await interaction.response.send_message(
+            "My role must be above that role in the server role list."
+        )
+
+    set_level_reward(interaction.guild.id, level, role.id)
+    embed = discord.Embed(
+        title="Level reward saved",
+        description=f"Members who reach **Level {level}** now get {role.mention}.",
+        color=discord.Color.green()
+    )
+    embed.set_footer(
+        text="The role is given on the next level up. Use /level_rewards to see the list."
+    )
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="level_rewards", description="See the roles this server gives for levels")
+@staff_only(administrator=True)
+async def level_rewards_command(interaction: discord.Interaction):
+    await send_level_rewards_panel(interaction)
+
+
+@bot.tree.command(name="apply_level_rewards", description="Give level roles to members who already reached the level")
+@staff_only(administrator=True)
+async def apply_level_rewards_command(interaction: discord.Interaction):
+    rewards = get_level_rewards(interaction.guild.id)
+    if not rewards:
+        return await interaction.response.send_message(
+            "There are no level rewards yet. Add one with `/level_reward`."
+        )
+
+    await interaction.response.defer(thinking=True)
+    try:
+        members, roles = await apply_rewards_to_members(interaction.guild)
+    except Exception as e:
+        print(f"Level reward sync failed in {interaction.guild.id}: {e}")
+        return await interaction.followup.send(
+            "The level rewards could not be applied. Try again in a moment."
+        )
+
+    if roles == 0:
+        return await interaction.followup.send(
+            f"Nothing to do: every member who reached a level already has the roles "
+            f"from the {len(rewards)} reward(s)."
+        )
+    await interaction.followup.send(
+        f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level."
+    )
+
+
+@bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")
+@app_commands.guild_only()
+@discord.app_commands.describe(
+    bet=f"Bobux to bet ({BLACKJACK_MIN_BET:,} - {BLACKJACK_MAX_BET:,})"
+)
+async def blackjack_command(interaction: discord.Interaction, bet: int):
+    await send_blackjack(interaction, bet)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")
@@ -895,16 +1272,11 @@ async def rolepicker_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def setup_market_command(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="RaDS MARKETPLACE",
-        description=(
-            "Welcome to the RaDS Marketplace. Here you can:\n\n"
-            "Buy or Hire - Find talented designers / developers for your project\n"
-            "Sell Services - Offer your skills to potential clients\n\n"
-            "Click the button below to get started. The process takes place in your DMs for privacy."
-        ),
+        title=MARKET_PANEL_TITLE,
+        description=MARKET_PANEL_DESCRIPTION,
         color=discord.Color.blue()
     )
-    embed.set_footer(text="RaDS Marketplace - Safe & Secure Transactions")
+    embed.set_footer(text="Posting is free")
     await interaction.channel.send(embed=embed, view=OpenMarketRequestView())
     await interaction.response.send_message("Marketplace panel created.")
 

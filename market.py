@@ -50,6 +50,19 @@ def set_setting(key: str, value: int):
 
 
 # ========== UI ==========
+MARKET_PANEL_TITLE = "RaDS MARKETPLACE"
+MARKET_PANEL_DESCRIPTION = (
+    "🛠️ **Sell Services** — offer your skills\n"
+    "🔎 **Buy or Hire** — find a designer or developer\n\n"
+    "Press **Open Request** below. The form opens in your DMs."
+)
+
+LISTING_TYPE_LABELS = {
+    "Sell Services": "🛠️ Sell Services",
+    "Buy or Hire": "🔎 Buy or Hire",
+}
+
+
 class CancelButton(discord.ui.Button):
     def __init__(self):
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
@@ -64,10 +77,10 @@ class CancelButton(discord.ui.Button):
 
 
 class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
-    title_input = discord.ui.TextInput(label="Title / Headline", placeholder="e.g., 3D Modeler for Hire / Need Developer", required=True, max_length=100)
+    title_input = discord.ui.TextInput(label="Title", placeholder="3D modeler for hire", required=True, max_length=100)
     desc_input = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, placeholder="Describe your services, project scope, requirements...", required=True, max_length=1000)
-    rates_input = discord.ui.TextInput(label="Rates / Budget", placeholder="e.g., $500/project, $30/hr, or Negotiable", required=True, max_length=100)
-    portfolio_input = discord.ui.TextInput(label="Portfolio / Contact Info", placeholder="ArtStation, GitHub, Drive link, preferred contact", required=False, max_length=200)
+    rates_input = discord.ui.TextInput(label="Budget or rate", placeholder="$500 per project, $30 per hour, or negotiable", required=True, max_length=100)
+    portfolio_input = discord.ui.TextInput(label="Portfolio or contact link", placeholder="ArtStation, GitHub, Drive link", required=False, max_length=200)
 
     def __init__(self, listing_type: str, selected_skills: list[str]):
         super().__init__()
@@ -107,9 +120,9 @@ class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
             embed.add_field(name="Post ID", value=f"`#{post_id}`", inline=True)
             embed.add_field(name="Author", value=f"<@{interaction.user.id}>", inline=True)
             embed.add_field(name="Type", value=self.listing_type, inline=True)
-            embed.add_field(name="Skills / Role", value=skills_str, inline=False)
-            embed.add_field(name="Rates / Budget", value=self.rates_input.value, inline=True)
-            embed.add_field(name="Portfolio / Contact", value=self.portfolio_input.value or "N/A", inline=True)
+            embed.add_field(name="Role", value=skills_str, inline=False)
+            embed.add_field(name="Budget", value=self.rates_input.value, inline=True)
+            embed.add_field(name="🔗 Portfolio", value=self.portfolio_input.value or "N/A", inline=True)
 
             target_id = get_setting("LFD_CHANNEL_ID") if self.listing_type == "Sell Services" else get_setting("FHD_CHANNEL_ID")
             target_mention = f"<#{target_id}>" if target_id else "Not Configured"
@@ -573,17 +586,17 @@ def get_target_channel_id(listing_type: str) -> int:
 
 def build_published_embed(post_id, listing_type, title, desc, skills, rates, portfolio, author_id):
     p_embed = discord.Embed(
-        title=f"[{listing_type.upper()}] {title}",
+        title=f"{LISTING_TYPE_LABELS.get(listing_type, listing_type)} — {title}",
         description=desc,
         color=discord.Color.green() if listing_type == "Sell Services" else discord.Color.blue(),
         timestamp=discord.utils.utcnow()
     )
     p_embed.add_field(name="Poster", value=f"<@{author_id}>", inline=True)
-    p_embed.add_field(name="Skills / Role", value=skills, inline=True)
-    p_embed.add_field(name="Rates / Budget", value=rates, inline=True)
+    p_embed.add_field(name="Role", value=skills, inline=True)
+    p_embed.add_field(name="Budget", value=rates, inline=True)
     if portfolio and portfolio != "N/A":
-        p_embed.add_field(name="Portfolio / Contact", value=portfolio, inline=False)
-    p_embed.set_footer(text=f"RaDS Marketplace - Post ID: #{post_id} - Safe & Secure Transactions")
+        p_embed.add_field(name="🔗 Portfolio", value=portfolio, inline=False)
+    p_embed.set_footer(text=f"Post ID: #{post_id}")
     return p_embed
 
 
@@ -720,10 +733,10 @@ class EditListingModal(discord.ui.Modal, title="Edit Your Listing"):
     def __init__(self, post_id: int, title: str, description: str, rates: str, portfolio: str):
         super().__init__()
         self.post_id = post_id
-        self.title_input = discord.ui.TextInput(label="Title / Headline", default=title, required=True, max_length=100)
+        self.title_input = discord.ui.TextInput(label="Title", default=title, required=True, max_length=100)
         self.desc_input = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, default=description, required=True, max_length=1000)
-        self.rates_input = discord.ui.TextInput(label="Rates / Budget", default=rates, required=True, max_length=100)
-        self.portfolio_input = discord.ui.TextInput(label="Portfolio / Contact Info", default="" if portfolio == "N/A" else portfolio, required=False, max_length=200)
+        self.rates_input = discord.ui.TextInput(label="Budget or rate", default=rates, required=True, max_length=100)
+        self.portfolio_input = discord.ui.TextInput(label="Portfolio or contact link", default="" if portfolio == "N/A" else portfolio, required=False, max_length=200)
         for item in (self.title_input, self.desc_input, self.rates_input, self.portfolio_input):
             self.add_item(item)
 

@@ -8,6 +8,19 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-10",
+        "title": "Level rewards, blackjack & a fix for big shops",
+        "items": [
+            "**`/level_reward <level> [role]`** (Administrator) gives a role when a member reaches a level. Leave the role out to remove that reward.",
+            "Members get the role on the next level up, plus every reward for a lower level they do not have yet. The bot's role must be above the reward role.",
+            "**`/level_rewards`** (Administrator) lists every reward in the server, 10 per page.",
+            "**`/apply_level_rewards`** (Administrator) gives the roles to members who already passed a level, so an old reward reaches them without another level up.",
+            "**`/blackjack <bet>`** plays one hand against the dealer for 10 to 100,000 Bobux: **Hit** takes a card, **Stand** ends your turn. A win pays double and a natural blackjack pays 3:2.",
+            "If a blackjack hand times out, the bet comes back and the message says so.",
+            "**`/manage_item`** now pages through 25 items at a time, so admins can reach every item in a large shop.",
+        ],
+    },
+    {
         "version": "2026-12-08",
         "title": "Automatic trivia events",
         "items": [
@@ -91,7 +104,14 @@ def _page_contents():
             "- **RANK** (position by level, then XP) and **LEVEL** side by side\n"
             "- progress bar to the next level with the exact XP and percentage\n\n"
             "**`/xp <user> <amount>`** (Manage Messages) grants XP by hand; it rolls levels for you, so a large "
-            "amount can skip several levels at once.",
+            "amount can skip several levels at once.\n\n"
+            "**Level rewards**\n"
+            "`/level_reward <level> [role]` (Administrator) links a role to a level; leave the role out to "
+            "remove that reward. A member who reaches the level gets the role, and also every reward for a "
+            "lower level they do not have yet. The bot's own role must be above the reward role.\n"
+            "`/level_rewards` (Administrator) shows every reward for this server, 10 per page.\n"
+            "`/apply_level_rewards` (Administrator) gives the roles to members who already reached the "
+            "level, so nobody misses an older reward. Safe to run more than once.",
         ),
         (
             f"💰 {CURRENCY} economy",
@@ -107,13 +127,24 @@ def _page_contents():
             "- `/balance [user]` — your balance, badge and who someone else is.\n"
             "- `/pay <user> <amount>` — 1 to 1,000,000. You cannot pay yourself or a bot, and an amount above your "
             "balance is rejected without changing anything.\n"
+            "- `/blackjack <bet>` — one hand against the dealer, bet 10 to 100,000. **Hit** takes a card, "
+            "**Stand** ends your turn. The dealer draws to 17. A win pays double, a natural blackjack pays "
+            "3:2, a push returns the bet, and a bust or a loss keeps the bet. If the hand times out, the "
+            "bet comes back to you.\n"
             "- `/shop` — the catalogue, paged with **Previous**/**Next** (5 items per page); only you can flip the pages.\n"
             "- `/buy <item>` — deducts the price and adds the item to your inventory, in one transaction.\n"
-            "- `/inventory` — everything you own, with the effects each item grants.\n\n"
+            "- `/inventory` — everything you own, with the effects each item grants.\n"
+            "- `/set_item` (Administrator) — a panel to create a shop item: name, price, optional perks, "
+            "optional effects (a badge and XP or work-income bonuses up to 100%), and an optional role to sell.\n"
+            "- `/manage_item` (Administrator) — a panel to change the details, effects or role of an existing item, "
+            "or to remove it. The item ID never changes, so old purchases keep their name.\n\n"
             "**Item effects**\n"
             "Items can grant a **badge** shown on your rank card and in `/balance`, plus a permanent bonus to "
             "XP per message or `/work` income. Effects stack by taking the highest value, so buying the same item "
             "again raises its quantity but not its bonus.\n\n"
+            "**Role items** — an admin can link a Discord role to an item. `/buy` then gives the buyer that role "
+            "straight away, and `/shop` shows the role under the item. The bot's own role must be above the sold "
+            "role in the server role list.\n\n"
             "**`/leaderboard`** — paged top 100 balances above zero, 10 per page, medals for the top 3, shown "
             "publicly. When staff set a leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
             "**`/economy_config`** (Administrator) — saved per server, all values validated:\n"
@@ -158,7 +189,7 @@ def _page_contents():
             "- `/delete_auto_msg <msg_id>` — remove one message by its ID\n"
             "All four need Manage Messages.\n\n"
             "**Announcements**\n"
-            "- `/say <channel> <message>` — send a message as the bot\n"
+            "- `/say` — open a panel: pick the channel, write the message, choose plain message or embed (with optional title and color), then send\n"
             "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
         ),
         (
@@ -186,6 +217,7 @@ def _page_contents():
             "**`/daily`** — daily reward\n"
             "**`/work`** — work a shift\n"
             f"**`/pay <user> <amount>`** — transfer {CURRENCY}\n"
+            f"**`/blackjack <bet>`** — play a hand of blackjack with {CURRENCY}\n"
             "**`/leaderboard`** — richest members, paged (may be limited to one channel)\n"
             "**`/shop`** — browse the item catalogue\n"
             "**`/buy <item>`** — buy an item with Bobux\n"
@@ -193,7 +225,8 @@ def _page_contents():
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
-            "**`/roll [max_value]`** — random number from 1 to max (default 100)\n"
+            "**`/roll [max_value]`** — random number from 1 to max (default 100), shown with a dice "
+            "emoji; a six sided roll also shows the die face\n"
             "**`/coinflip`** — heads or tails\n"
             "**`/rate <thing>`** — rate anything from 0% to 100%\n\n"
             "Every command works in servers only. Optional arguments in `[brackets]` can be left out.",
@@ -205,7 +238,7 @@ def _page_contents():
             "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
             "`/list_auto_msgs` — list pools, message IDs and intervals\n"
             "`/delete_auto_msg <msg_id>` — delete a pool message\n"
-            "`/say <channel> <message>` — send a message as the bot\n"
+            "`/say` — panel to send a message as the bot (plain message or embed with optional title and color)\n"
             "`/devlog <version> <title> <changes> <channel>` — post an update announcement\n"
             "`/xp <user> <amount>` — grant XP\n"
             "`/bobux <user> <amount>` — grant Bobux; no self-grants, capped per call (owner can exceed), logged to the mod-log channel\n"
@@ -215,6 +248,11 @@ def _page_contents():
             "`/marketplaceban <user> [reason]` — revoke marketplace access\n"
             "`/marketplaceunban <user>` — restore marketplace access\n\n"
             "**Administrator**\n"
+            "`/set_item` — panel to create a shop item (name, price, perks, effects and an optional role)\n"
+            "`/manage_item` — panel to change or remove a shop item; it pages through 25 items at a time\n"
+            "`/level_reward <level> [role]` — give a role at a level, or remove that reward\n"
+            "`/level_rewards` — list every level reward in this server\n"
+            "`/apply_level_rewards` — give the roles to members who already reached the level\n"
             "`/set_server_info` — set the server description\n"
             "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"
