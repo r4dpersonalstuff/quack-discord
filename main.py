@@ -820,10 +820,11 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
     await interaction.followup.send(file=file)
 
 
-@bot.tree.command(name="achievements", description="See your achievements and badge progress")
+@bot.tree.command(name="achievements", description="See achievements and badge progress")
 @app_commands.guild_only()
-async def achievements_command(interaction: discord.Interaction):
-    await send_achievements(interaction)
+@app_commands.describe(member="Member to look at (default: you)")
+async def achievements_command(interaction: discord.Interaction, member: discord.Member = None):
+    await send_achievements(interaction, member)
 
 
 @bot.tree.command(name="badge", description="Choose which badge shows on your rank card")

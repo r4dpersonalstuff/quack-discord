@@ -11,7 +11,7 @@ UPDATES = [
         "version": "2026-12-12",
         "title": "Achievements & profile badges",
         "items": [
-            "**`/achievements`** shows six goals for each member: the badges you unlocked and the progress of the rest. Only you see the reply.",
+            "**`/achievements`** shows six goals: the badges a member unlocked and the progress of the rest. Add a member to look at someone else, for example `/achievements @Rafi`. Only you see the reply.",
             "The six achievements: reach **Level 10**, hold **10,000 Bobux**, answer **50 trivia questions** correctly, win **10 blackjack hands**, buy **5 shop items**, and reach a **7-day daily streak**.",
             "Achievements unlock by themselves after the action that completes them: a message that levels you up, `/daily`, `/work`, `/pay`, `/bobux`, `/buy`, blackjack, trivia and `/xp`.",
             "**`/badge`** lets you pick the badge on your **`/rank`** card: shop badge, any unlocked achievement, no badge, or automatic (shop first, then newest achievement).",
@@ -239,7 +239,7 @@ def _page_contents():
             "**`/shop`** — browse the item catalogue\n"
             "**`/buy <item>`** — buy an item with Bobux\n"
             "**`/inventory`** — your items and their effects\n"
-            "**`/achievements`** — your achievements, badge progress and current rank card badge\n"
+            "**`/achievements [member]`** — achievements and badge progress of you or another member\n"
             "**`/badge`** — choose the badge on your rank card\n"
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"

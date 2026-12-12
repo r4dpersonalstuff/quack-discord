@@ -244,8 +244,10 @@ def format_unlock(achievement: dict, owner: str = None) -> str:
     )
 
 
-async def send_achievements(interaction: discord.Interaction):
-    rows = get_achievements(interaction.user.id, interaction.guild.id)
+async def send_achievements(interaction: discord.Interaction, target: discord.Member = None):
+    """Show the achievements of `target`, or of the caller when target is None."""
+    target = target or interaction.user
+    rows = get_achievements(target.id, interaction.guild.id)
     if not rows:
         return await interaction.response.send_message(
             "No achievements are set up yet.", ephemeral=True
@@ -265,18 +267,20 @@ async def send_achievements(interaction: discord.Interaction):
             )
 
     badge = resolve_badge(
-        interaction.user.id, interaction.guild.id,
-        get_shop_badge(interaction.user.id, interaction.guild.id),
+        target.id, interaction.guild.id,
+        get_shop_badge(target.id, interaction.guild.id),
     )
+    is_self = target.id == interaction.user.id
+    title = "Achievements" if is_self else f"Achievements — {target.display_name}"
     embed = discord.Embed(
-        title="Achievements",
+        title=title,
         description="\n".join(lines),
         color=discord.Color.gold(),
     )
-    embed.set_footer(
-        text=f"{unlocked_count}/{len(rows)} unlocked · Rank card badge: {badge or 'none'} "
-             "· Change it with /badge"
-    )
+    footer = f"{unlocked_count}/{len(rows)} unlocked · Rank card badge: {badge or 'none'}"
+    if is_self:
+        footer += " · Change it with /badge"
+    embed.set_footer(text=footer)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
