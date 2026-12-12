@@ -6,6 +6,7 @@ import discord
 from economy import (
     CURRENCY_NAME, add_balance, debit_balance, format_coins, get_balance
 )
+from achievements import check_achievements, format_unlock
 
 MIN_BET = 10
 MAX_BET = 100_000
@@ -139,6 +140,8 @@ class BlackjackView(discord.ui.View):
         else:
             text = f"\U0001F480 **Dealer wins.** You lost **{format_coins(self.bet)}**."
         self.result_line = f"{text}\nNew balance: **{format_coins(balance)}**"
+        for achievement in check_achievements(self.author_id, self.guild_id):
+            self.result_line += "\n" + format_unlock(achievement)
         self._disable()
         return payout
 

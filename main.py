@@ -42,6 +42,10 @@ from level_rewards import (
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
+from achievements import (
+    migrate_achievements_db, send_achievements, check_achievements,
+    send_badge_panel, resolve_badge, format_unlock
+)
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -141,6 +145,7 @@ def init_db():
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
         migrate_level_rewards_db(cursor)
+        migrate_achievements_db(cursor)
         conn.commit()
 
 
@@ -323,6 +328,8 @@ async def on_message(message: discord.Message):
                 text = f"**{message.author.display_name}**, you level up to **Level {new_level}**!"
                 if given:
                     text += "\nNew role: " + ", ".join(role.mention for role in given)
+                for achievement in check_achievements(message.author.id, message.guild.id):
+                    text += "\n" + format_unlock(achievement)
                 try:
                     await message.channel.send(text, delete_after=10)
                 except discord.HTTPException as e:
@@ -341,6 +348,13 @@ async def on_message(message: discord.Message):
                     await message.add_reaction("✅")
                 except discord.HTTPException:
                     pass
+                try:
+                    for achievement in check_achievements(message.author.id, message.guild.id):
+                        await message.channel.send(
+                            format_unlock(achievement, message.author.mention)
+                        )
+                except discord.HTTPException as e:
+                    print(f"Achievement notice failed for {message.author.id}: {e}")
                 return
         except Exception as e:
             print(f"Trivia answer recording failed for {message.author.id}: {e}")
@@ -778,9 +792,6 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         current_xp, current_level = row
         max_xp = get_xp_for_level(current_level)
 
-        # Badge kosmetik dari item shop (kalau ada)
-        badge = get_bonuses(target_user.id, interaction.guild.id)[2]
-
         # Hitung Rank berdasarkan level tertinggi, jika sama lihat XP terbanyak
         rank_row = cursor.execute('''
             SELECT user_id FROM levels 
@@ -792,6 +803,12 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         rank = user_ids.index(target_user.id) + 1 if target_user.id in user_ids else len(user_ids)
         total_users = len(user_ids)
 
+    # Badge mengikuti pilihan member di /badge (default: shop dulu, lalu achievement).
+    badge = resolve_badge(
+        target_user.id, interaction.guild.id,
+        get_bonuses(target_user.id, interaction.guild.id)[2],
+    )
+
     # Panggil fungsi pembuat gambar (status dipakai untuk warna border avatar)
     image_buffer = await generate_rank_card(
         target_user, current_level, current_xp, max_xp, rank, total_users, target_user.status,
@@ -801,6 +818,18 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
     # Kirim ke Discord sebagai pesan biasa (tanpa embed)
     file = discord.File(fp=image_buffer, filename="rank.png")
     await interaction.followup.send(file=file)
+
+
+@bot.tree.command(name="achievements", description="See your achievements and badge progress")
+@app_commands.guild_only()
+async def achievements_command(interaction: discord.Interaction):
+    await send_achievements(interaction)
+
+
+@bot.tree.command(name="badge", description="Choose which badge shows on your rank card")
+@app_commands.guild_only()
+async def badge_command(interaction: discord.Interaction):
+    await send_badge_panel(interaction)
 
 
 @bot.tree.command(name="xp", description="Give XP to a member (moderator only)")
@@ -843,6 +872,9 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
             + ", ".join(role.mention for role in given)
             + f" for **Level {new_level}**."
         )
+
+    for achievement in check_achievements(user.id, interaction.guild.id):
+        await interaction.followup.send(format_unlock(achievement, user.mention))
 
 
 async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
@@ -891,6 +923,9 @@ async def bobux_command(interaction: discord.Interaction, user: discord.Member, 
         f"Gave **{format_coins(amount)}** to {user.mention}.\n"
         f"Now **{format_coins(new_balance)}** (was {format_coins(before)})."
     )
+
+    for achievement in check_achievements(user.id, interaction.guild.id):
+        await interaction.followup.send(format_unlock(achievement, user.mention))
 
     audit = discord.Embed(
         title="Bobux Grant",

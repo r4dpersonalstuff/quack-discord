@@ -8,6 +8,16 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-12",
+        "title": "Achievements & profile badges",
+        "items": [
+            "**`/achievements`** shows six goals for each member: the badges you unlocked and the progress of the rest. Only you see the reply.",
+            "The six achievements: reach **Level 10**, hold **10,000 Bobux**, answer **50 trivia questions** correctly, win **10 blackjack hands**, buy **5 shop items**, and reach a **7-day daily streak**.",
+            "Achievements unlock by themselves after the action that completes them: a message that levels you up, `/daily`, `/work`, `/pay`, `/bobux`, `/buy`, blackjack, trivia and `/xp`.",
+            "**`/badge`** lets you pick the badge on your **`/rank`** card: shop badge, any unlocked achievement, no badge, or automatic (shop first, then newest achievement).",
+        ],
+    },
+    {
         "version": "2026-12-10",
         "title": "Level rewards, blackjack & a fix for big shops",
         "items": [
@@ -102,7 +112,14 @@ def _page_contents():
             "**`/rank [user]`** draws the rank card as an image:\n"
             "- avatar ring shows presence: green online, yellow idle, red do not disturb, gray offline/invisible\n"
             "- **RANK** (position by level, then XP) and **LEVEL** side by side\n"
-            "- progress bar to the next level with the exact XP and percentage\n\n"
+            "- progress bar to the next level with the exact XP and percentage\n"
+            "- the badge you picked with `/badge`: your shop badge, an unlocked achievement, no badge, "
+            "or automatic (shop badge first, then your newest achievement)\n\n"
+            "**`/achievements`** shows six goals: Level 10, 10,000 Bobux, 50 correct trivia answers, "
+            "10 blackjack wins, 5 shop purchases and a 7-day daily streak. Each one unlocks by itself after "
+            "the action that completes it, and the reply shows what is still locked with its progress.\n\n"
+            "**`/badge`** opens a private menu: shop badge, any unlocked achievement, no badge, or automatic. "
+            "Automatic shows the shop badge first and your newest achievement after that.\n\n"
             "**`/xp <user> <amount>`** (Manage Messages) grants XP by hand; it rolls levels for you, so a large "
             "amount can skip several levels at once.\n\n"
             "**Level rewards**\n"
@@ -222,6 +239,8 @@ def _page_contents():
             "**`/shop`** — browse the item catalogue\n"
             "**`/buy <item>`** — buy an item with Bobux\n"
             "**`/inventory`** — your items and their effects\n"
+            "**`/achievements`** — your achievements, badge progress and current rank card badge\n"
+            "**`/badge`** — choose the badge on your rank card\n"
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
