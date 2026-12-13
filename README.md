@@ -14,7 +14,7 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
    python main.py
    ```
 
-`DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome messages need the member join event.
+`DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome and goodbye messages need the member join and leave events.
 
 ## AI chat mode
 
@@ -33,6 +33,21 @@ Set one provider. If you set more than one, the bot uses the first one in this o
 | `OPENAI_API_KEY` | OpenAI key. Paid. |
 | `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
 | `AI_API_KEY` | Key for `AI_BASE_URL`. |
+
+### Images
+
+Mention the bot with an image attached, or reply to a message that has an image, and ask about it. You do not need to write text: the bot then describes the image. The bot reads PNG, JPEG, WebP and GIF, up to 4 images of 8 MB each per message.
+
+Images use a vision model, because the text model cannot see them:
+
+| Provider | Vision model |
+| --- | --- |
+| `groq` | `meta-llama/llama-4-scout-17b-16e-instruct` |
+| `gemini` | `gemini-3.8-flash` |
+| `openai` | `gpt-4o-mini` |
+| `AI_BASE_URL` | the model in `AI_MODEL` |
+
+`ollama` and `anthropic` are skipped when a message has an image, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for images. Without them it replies that it cannot look at images.
 
 ### Groq (free)
 
@@ -91,4 +106,4 @@ AI_API_KEY=your_key
 AI_MODEL=gemini-3.8-flash
 ```
 
-If a request fails, the bot prints the error and falls back to the normal replies.
+If a request fails, the bot prints the error and falls back to the normal replies. The endpoint gets the image as a `data:` URI in an `image_url` part, so it must accept the OpenAI image format (for example OpenRouter).

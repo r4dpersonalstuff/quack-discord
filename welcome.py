@@ -1,9 +1,9 @@
-"""Welcome messages for new members.
+"""Welcome and goodbye messages.
 
-A server admin sets one channel and one message with `/welcome`. When a member
-joins, the bot posts that message in the channel. The message can use variables:
-    {user}          the new member as a mention
-    {name}          the new member's display name
+A server admin sets one channel and one message for each event with `/welcome`
+(members who join) and `/goodbye` (members who leave). The messages can use:
+    {user}          the member as a mention
+    {name}          the member's display name
     {server}        the server name
     {member_count}  how many members the server has now
 Attributes also work, for example {user.mention} or {user.name}.
@@ -21,40 +21,71 @@ DEFAULT_MESSAGE = (
     "Welcome to **{server}**, {user}!\n"
     "You are member number **{member_count}**. Say hi and read the rules to get started."
 )
+DEFAULT_GOODBYE = (
+    "**{name}** left **{server}**.\n"
+    "We are now **{member_count}** members. Take care!"
+)
 
-WELCOME_CHANNEL = "welcome_channel"
-WELCOME_MESSAGE = "welcome_message"
-WELCOME_ENABLED = "welcome_enabled"
+# Both features work the same way, so they share the code below and only
+# differ in their table, default message and panel words.
+KINDS = {
+    "welcome": {
+        "table": "welcome_settings",
+        "default": DEFAULT_MESSAGE,
+        "title": "👋 Welcome messages",
+        "modal": "Welcome message",
+        "placeholder": "Welcome to {server}, {user}! You are member {member_count}.",
+        "channel": "Channel for the welcome message",
+        "who": "new member",
+        "empty": "The welcome message cannot be empty.",
+        "log": "Welcome",
+    },
+    "goodbye": {
+        "table": "goodbye_settings",
+        "default": DEFAULT_GOODBYE,
+        "title": "👋 Goodbye messages",
+        "modal": "Goodbye message",
+        "placeholder": "**{name}** left **{server}**. We are now {member_count} members.",
+        "channel": "Channel for the goodbye message",
+        "who": "member who left",
+        "empty": "The goodbye message cannot be empty.",
+        "log": "Goodbye",
+    },
+}
 
 
 # ========== DATABASE ==========
 def migrate_welcome_db(cursor):
-    cursor.execute('''CREATE TABLE IF NOT EXISTS welcome_settings (
-        guild_id INTEGER PRIMARY KEY,
-        channel_id INTEGER,
-        message TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER
-    )''')
+    for kind in KINDS.values():
+        cursor.execute(f'''CREATE TABLE IF NOT EXISTS {kind["table"]} (
+            guild_id INTEGER PRIMARY KEY,
+            channel_id INTEGER,
+            message TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER
+        )''')
 
 
-def get_welcome_settings(guild_id: int):
-    """Return {'channel_id', 'message', 'enabled'} for this server."""
+def get_settings(kind: str, guild_id: int):
+    """Return {'channel_id', 'message', 'enabled'} for one feature."""
+    spec = KINDS[kind]
     with sqlite3.connect(DB_NAME) as conn:
         row = conn.cursor().execute(
-            "SELECT channel_id, message, enabled FROM welcome_settings WHERE guild_id = ?",
+            f"SELECT channel_id, message, enabled FROM {spec['table']} WHERE guild_id = ?",
             (guild_id,)
         ).fetchone()
     if row is None:
-        return {"channel_id": None, "message": DEFAULT_MESSAGE, "enabled": False}
+        return {"channel_id": None, "message": spec["default"], "enabled": False}
     channel_id, message, enabled = row
-    return {"channel_id": channel_id, "message": message or DEFAULT_MESSAGE, "enabled": bool(enabled)}
+    return {"channel_id": channel_id, "message": message or spec["default"],
+            "enabled": bool(enabled)}
 
 
-def save_welcome_settings(guild_id: int, channel_id, message: str, enabled: bool):
+def save_settings(kind: str, guild_id: int, channel_id, message: str, enabled: bool):
+    table = KINDS[kind]["table"]
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
-            "INSERT INTO welcome_settings (guild_id, channel_id, message, enabled, updated_at) "
+            f"INSERT INTO {table} (guild_id, channel_id, message, enabled, updated_at) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id, "
             "message = excluded.message, enabled = excluded.enabled, updated_at = excluded.updated_at",
@@ -63,8 +94,16 @@ def save_welcome_settings(guild_id: int, channel_id, message: str, enabled: bool
         conn.commit()
 
 
+def get_welcome_settings(guild_id: int):
+    return get_settings("welcome", guild_id)
+
+
+def save_welcome_settings(guild_id: int, channel_id, message: str, enabled: bool):
+    save_settings("welcome", guild_id, channel_id, message, enabled)
+
+
 # ========== MESSAGE ==========
-def render_welcome(template: str, member: discord.Member) -> str:
+def render_message(template: str, member: discord.Member) -> str:
     """Fill the variables in the template. Unknown variables stay as they are."""
 
     class _Safe(dict):
@@ -85,13 +124,17 @@ def render_welcome(template: str, member: discord.Member) -> str:
     return text[:2000]
 
 
-async def send_welcome(member: discord.Member) -> bool:
-    """Post the welcome message for a new member. Return True if it was sent."""
+def render_welcome(template: str, member: discord.Member) -> str:
+    return render_message(template, member)
+
+
+async def _send(kind: str, member: discord.Member) -> bool:
+    """Post the message of one feature. Return True if it was sent."""
     guild = member.guild
     if guild is None:
         return False
 
-    settings = get_welcome_settings(guild.id)
+    settings = get_settings(kind, guild.id)
     if not settings["enabled"] or not settings["channel_id"]:
         return False
 
@@ -100,26 +143,36 @@ async def send_welcome(member: discord.Member) -> bool:
         try:
             channel = await guild.fetch_channel(settings["channel_id"])
         except Exception as e:
-            print(f"Welcome channel {settings['channel_id']} is not available: {e}")
+            print(f"{KINDS[kind]['log']} channel {settings['channel_id']} is not available: {e}")
             return False
 
     try:
-        await channel.send(render_welcome(settings["message"], member))
+        await channel.send(render_message(settings["message"], member))
     except discord.HTTPException as e:
-        print(f"Failed to send the welcome message in {guild.id}: {e}")
+        print(f"Failed to send the {kind} message in {guild.id}: {e}")
         return False
     return True
 
 
+async def send_welcome(member: discord.Member) -> bool:
+    """Post the welcome message for a new member."""
+    return await _send("welcome", member)
+
+
+async def send_goodbye(member: discord.Member) -> bool:
+    """Post the goodbye message for a member who left."""
+    return await _send("goodbye", member)
+
+
 # ========== PANEL ==========
-class WelcomeMessageModal(discord.ui.Modal, title="Welcome message"):
-    def __init__(self, panel: "WelcomePanelView"):
-        super().__init__(timeout=600)
+class MessageModal(discord.ui.Modal):
+    def __init__(self, panel: "MessagePanelView"):
+        super().__init__(title=panel.spec["modal"], timeout=600)
         self.panel = panel
         self.message_input = discord.ui.TextInput(
             label="Message",
             style=discord.TextStyle.paragraph,
-            placeholder="Welcome to {server}, {user}! You are member {member_count}.",
+            placeholder=panel.spec["placeholder"],
             default=panel.message,
             max_length=MAX_MESSAGE_LENGTH,
         )
@@ -129,18 +182,20 @@ class WelcomeMessageModal(discord.ui.Modal, title="Welcome message"):
         content = self.message_input.value.strip()
         if not content:
             return await interaction.response.send_message(
-                "The welcome message cannot be empty.", ephemeral=True
+                self.panel.spec["empty"], ephemeral=True
             )
         self.panel.message = content
         self.panel.save(interaction.guild.id)
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
-class WelcomePanelView(discord.ui.View):
-    """Setup panel for the welcome message. Only the caller can use it."""
+class MessagePanelView(discord.ui.View):
+    """Setup panel for one feature. Only the caller can use it."""
 
-    def __init__(self, author_id: int, guild: discord.Guild, settings: dict):
+    def __init__(self, kind: str, author_id: int, guild: discord.Guild, settings: dict):
         super().__init__(timeout=600)
+        self.kind = kind
+        self.spec = KINDS[kind]
         self.author_id = author_id
         self.guild = guild
         self.channel_id = settings["channel_id"]
@@ -148,7 +203,7 @@ class WelcomePanelView(discord.ui.View):
         self.enabled = settings["enabled"]
 
         self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel for the welcome message",
+            placeholder=self.spec["channel"],
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             row=0,
         )
@@ -158,7 +213,7 @@ class WelcomePanelView(discord.ui.View):
         self.add_item(self.channel_select)
 
     def save(self, guild_id: int):
-        save_welcome_settings(guild_id, self.channel_id, self.message, self.enabled)
+        save_settings(self.kind, guild_id, self.channel_id, self.message, self.enabled)
 
     def panel_embed(self) -> discord.Embed:
         preview = self.message if len(self.message) <= 700 else self.message[:700] + "..."
@@ -168,14 +223,14 @@ class WelcomePanelView(discord.ui.View):
             channel_line = "*not chosen yet*"
         state = "On" if self.enabled else "Off"
         embed = discord.Embed(
-            title="👋 Welcome messages",
+            title=self.spec["title"],
             description=(
                 f"**Channel:** {channel_line}\n"
                 f"**Status:** {state}\n\n"
                 f"**Message preview**\n{preview}\n\n"
                 "**Variables you can use**\n"
-                "`{user}` mentions the new member, `{name}` is their display name, "
-                "`{server}` is the server name and `{member_count}` is the new member count.\n"
+                f"`{{user}}` mentions the {self.spec['who']}, `{{name}}` is their display name, "
+                "`{server}` is the server name and `{member_count}` is the member count.\n"
                 "You can also use member attributes such as `{user.mention}`.\n\n"
                 "Pick a channel and write a message, then turn the feature on."
             ),
@@ -199,7 +254,7 @@ class WelcomePanelView(discord.ui.View):
 
     @discord.ui.button(label="Edit Message", style=discord.ButtonStyle.secondary, row=1)
     async def edit_message(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(WelcomeMessageModal(self))
+        await interaction.response.send_modal(MessageModal(self))
 
     @discord.ui.button(label="Turn On / Off", style=discord.ButtonStyle.primary, row=1)
     async def toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -223,7 +278,7 @@ class WelcomePanelView(discord.ui.View):
                 "That channel no longer exists.", ephemeral=True
             )
         try:
-            await channel.send(render_welcome(self.message, interaction.user))
+            await channel.send(render_message(self.message, interaction.user))
         except discord.Forbidden:
             return await interaction.response.send_message(
                 f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True
@@ -233,11 +288,24 @@ class WelcomePanelView(discord.ui.View):
                 f"Failed to send the test message: `{e}`", ephemeral=True
             )
         await interaction.response.send_message(
-            f"Test welcome message sent to {channel.mention}.", ephemeral=True
+            f"Test message sent to {channel.mention}.", ephemeral=True
         )
 
 
-async def send_welcome_panel(interaction: discord.Interaction):
-    settings = get_welcome_settings(interaction.guild.id)
-    view = WelcomePanelView(interaction.user.id, interaction.guild, settings)
+async def _send_panel(kind: str, interaction: discord.Interaction):
+    settings = get_settings(kind, interaction.guild.id)
+    view = MessagePanelView(kind, interaction.user.id, interaction.guild, settings)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
+
+
+async def send_welcome_panel(interaction: discord.Interaction):
+    await _send_panel("welcome", interaction)
+
+
+async def send_goodbye_panel(interaction: discord.Interaction):
+    await _send_panel("goodbye", interaction)
+
+
+# Old names, kept for any code that still calls them.
+WelcomeMessageModal = MessageModal
+WelcomePanelView = MessagePanelView

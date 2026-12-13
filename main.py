@@ -42,7 +42,9 @@ from level_rewards import (
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
-from welcome import migrate_welcome_db, send_welcome, send_welcome_panel
+from welcome import (
+    migrate_welcome_db, send_welcome, send_welcome_panel, send_goodbye, send_goodbye_panel
+)
 from achievements import (
     migrate_achievements_db, send_achievements, check_achievements,
     send_badge_panel, resolve_badge, format_unlock
@@ -375,6 +377,14 @@ async def on_member_join(member: discord.Member):
         await send_welcome(member)
     except Exception as e:
         print(f"Welcome message failed for {member.id} in {member.guild.id}: {e}")
+
+
+@bot.event
+async def on_member_remove(member: discord.Member):
+    try:
+        await send_goodbye(member)
+    except Exception as e:
+        print(f"Goodbye message failed for {member.id} in {member.guild.id}: {e}")
 
 
 # AUTOMATED MESSAGES
@@ -1125,6 +1135,12 @@ async def trivia_command(interaction: discord.Interaction):
 @staff_only(administrator=True)
 async def welcome_command(interaction: discord.Interaction):
     await send_welcome_panel(interaction)
+
+
+@bot.tree.command(name="goodbye", description="Set the goodbye message for members who leave (admin only)")
+@staff_only(administrator=True)
+async def goodbye_command(interaction: discord.Interaction):
+    await send_goodbye_panel(interaction)
 
 
 @bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")

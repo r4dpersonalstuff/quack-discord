@@ -7,6 +7,7 @@ Semantics:
 - Only mentions member-safe features. Staff commands are never listed.
 """
 import ast
+import base64
 import operator
 import os
 import re
@@ -149,7 +150,7 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
             "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
             "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
             "`/trivia` (moderators) runs an automatic quiz event.\n"
-            "`/welcome` (admins) sets the welcome message for new members.\n"
+            "`/welcome` / `/goodbye` (admins) set the message for members who join or leave.\n"
             "`/guide` lists every command, system and staff tool."
         ),
         inline=False,
@@ -734,6 +735,19 @@ _AI_PRESETS = {
 }
 
 
+# A text model cannot read an image, so a message with an image uses these
+# models instead. ollama and anthropic are left out of the image chain.
+_AI_VISION = {
+    "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "gemini": "gemini-3.8-flash",
+    "openai": "gpt-4o-mini",
+    "custom": "",
+}
+
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
 _AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
 
 
@@ -779,6 +793,8 @@ def _ai_configs():
 # _ai_request walks it when the main provider fails or hits its quota.
 _AI_CHAIN = _ai_configs()
 AI_ENABLED = bool(_AI_CHAIN)
+# True when at least one provider in the chain can read an image.
+AI_VISION_READY = any(c[0] in _AI_VISION for c in _AI_CHAIN)
 
 
 def ai_summary() -> str:
@@ -788,9 +804,46 @@ def ai_summary() -> str:
     return " -> ".join(f"{c[0]} {c[3]}" for c in _AI_CHAIN)
 
 
-async def _ai_request_one(cfg, system: str, msgs: list):
+def image_attachments(message) -> list:
+    """Image attachments of a message, in order."""
+    attachments = getattr(message, "attachments", None) or []
+    return [a for a in attachments
+            if (a.content_type or "").split(";")[0].strip().lower() in IMAGE_TYPES]
+
+
+async def _image_urls(attachments: list) -> list:
+    """Download the images and return them as data URIs the AI can read."""
+    urls = []
+    for att in attachments[:MAX_IMAGES]:
+        if att.size and att.size > MAX_IMAGE_BYTES:
+            print(f"Image skipped (too large): {att.filename}")
+            continue
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+                async with session.get(att.url) as resp:
+                    if resp.status != 200:
+                        print(f"Image download failed: HTTP {resp.status}")
+                        continue
+                    raw = await resp.read()
+        except Exception as e:
+            print(f"Image download error: {e}")
+            continue
+        if not raw or len(raw) > MAX_IMAGE_BYTES:
+            continue
+        mime = (att.content_type or "image/png").split(";")[0].strip()
+        urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode()}")
+    return urls
+
+
+async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = None):
     """Send one chat request to one provider. Return text, or None on failure."""
     provider, url, key, model = cfg
+    if images:
+        model = _AI_VISION.get(provider) or model
+        # Images travel with the newest user message only.
+        parts = [{"type": "text", "text": msgs[-1]["content"]}]
+        parts += [{"type": "image_url", "image_url": {"url": u}} for u in images]
+        msgs = msgs[:-1] + [{"role": "user", "content": parts}]
     headers = {"content-type": "application/json"}
     if key:
         if provider == "anthropic":
@@ -827,10 +880,12 @@ async def _ai_request_one(cfg, system: str, msgs: list):
     return ""
 
 
-async def _ai_request(system: str, msgs: list):
+async def _ai_request(system: str, msgs: list, images: list | None = None):
     """Try the providers in order. Return the first reply, or None."""
     for i, cfg in enumerate(_AI_CHAIN):
-        reply = await _ai_request_one(cfg, system, msgs)
+        if images and cfg[0] not in _AI_VISION:
+            continue
+        reply = await _ai_request_one(cfg, system, msgs, images)
         if reply:
             if i:
                 print(f"AI fallback: {cfg[0]} answered after {_AI_CHAIN[0][0]} failed")
@@ -860,7 +915,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
     )
 
 
-async def ask_ai(message: discord.Message, text: str, quoted: str | None = None):
+async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
+                 images: list | None = None):
     key = (message.channel.id, message.author.id)
     now = time.time()
     hist = [h for h in _history.get(key, []) if now - h[2] < 600][-6:]
@@ -874,7 +930,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None)
             f"[What {message.author.display_name} says now]\n{prompt}"
         )
     msgs.append({"role": "user", "content": prompt})
-    reply = (await _ai_request(_ai_system_prompt(message.guild), msgs) or "").strip()
+    reply = (await _ai_request(_ai_system_prompt(message.guild), msgs, images) or "").strip()
     if not reply:
         return None
     reply = reply[:1900]
@@ -1243,6 +1299,13 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     lang = detect_lang(text)  # always "en" now
 
+    # Images can come with the message itself or with the message the user
+    # replied to, so "what is this?" works on both.
+    images = await _image_urls(image_attachments(message) + image_attachments(ref))
+
+    if not text and images:
+        text = "Describe this image."
+
     if not text:
         if explicit_mention or called_by_name:
             await _send(message, L(lang, "Ask me anything. Try \"what can you do?\".",
@@ -1266,11 +1329,15 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         await _send(message, content, embed)
         return True
 
+    if images and not AI_VISION_READY:
+        await _send(message, "I can't look at images right now.", None)
+        return True
+
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
             async with message.channel.typing():
-                ai_reply = await ask_ai(message, text, quoted)
+                ai_reply = await ask_ai(message, text, quoted, images)
             if ai_reply:
                 await _send(message, ai_reply, None)
                 return True

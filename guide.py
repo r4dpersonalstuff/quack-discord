@@ -9,6 +9,15 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-13",
+        "title": "Goodbye messages for members who leave",
+        "items": [
+            "**`/goodbye`** (Administrator) opens a panel to pick a channel and write a goodbye message that is posted when a member leaves.",
+            "The goodbye message uses the same variables as the welcome message: `{user}`, `{name}`, `{server}` and `{member_count}`.",
+            "The panel has **Edit Message**, **Turn On / Off** and **Send Test** buttons, the same as `/welcome`.",
+        ],
+    },
+    {
+        "version": "2026-12-13",
         "title": "Welcome messages for new members",
         "items": [
             "**`/welcome`** (Administrator) opens a panel to pick a channel and write a welcome message for new members.",
@@ -289,6 +298,7 @@ def _page_contents():
             "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members",
+            "`/goodbye` — set the goodbye message for members who leave",
         ),
         (
             "🎯 Trivia events",
@@ -316,7 +326,7 @@ def _page_contents():
             "**Cancelling** — press **Cancel Event** on the panel and pick a scheduled or running event.",
         ),
         (
-            "👋 Welcome messages",
+            "👋 Welcome & goodbye messages",
             "**`/welcome`** (Administrator) opens a private setup panel only you can use.\n\n"
             "**Setting it up**\n"
             "1. Pick the channel with the dropdown.\n"
@@ -334,6 +344,17 @@ def _page_contents():
             "The bot posts the message in the chosen channel as a plain message. If it cannot post there, "
             "the join is still handled and the error goes to the bot logs.\n\n"
             "**Requirement** — the bot needs the **Server Members Intent** turned on in the Discord developer portal.",
+        ),
+        (
+            "👋 Goodbye messages",
+            "**`/goodbye`** (Administrator) works like `/welcome`, but the message is posted when a member **leaves** the server.\n\n"
+            "**Setting it up**\n"
+            "1. Pick the channel with the dropdown.\n"
+            "2. Press **Edit Message** and write the message (1,500 characters maximum).\n"
+            "3. Press **Turn On / Off** to switch the feature on.\n"
+            "4. Press **Send Test** to post a sample message in the chosen channel.\n\n"
+            "**Variables** — the same as `/welcome`: `{user}`, `{name}`, `{server}` and `{member_count}`.\n\n"
+            "**Note** — the message is posted once, when the member leaves. A member who leaves and rejoins gets it again on the next leave.",
         ),
     ]
 
