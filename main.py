@@ -19,7 +19,8 @@ from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
     MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
-    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION
+    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION,
+    DEFAULT_COOLDOWN_HOURS, DEFAULT_MAX_ACTIVE_POSTS, DEFAULT_EXPIRY_DAYS
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
@@ -1759,27 +1760,150 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
     )
 
 
-@bot.tree.command(name="market_limits", description="Configure marketplace posting limits (0 = disabled)")
-@staff_only(administrator=True)
-@discord.app_commands.describe(
-    cooldown_hours="Hours a user must wait between listings (0 = disabled)",
-    max_active_posts="Max pending + live listings per user (0 = disabled)",
-    expiry_days="Days before a live listing expires (0 = never expires)"
+# MARKETPLACE LIMITS PANEL
+MARKET_LIMIT_FIELDS = (
+    {
+        "key": "POST_COOLDOWN_HOURS", "label": "Cooldown between listings",
+        "unit": "hour(s)", "default": DEFAULT_COOLDOWN_HOURS, "max": 8760,
+        "field": "Cooldown in hours", "placeholder": "24. Use 0 to disable.",
+    },
+    {
+        "key": "MAX_ACTIVE_POSTS", "label": "Max pending + live listings per user",
+        "unit": "listing(s)", "default": DEFAULT_MAX_ACTIVE_POSTS, "max": 100,
+        "field": "Max active listings", "placeholder": "3. Use 0 to disable.",
+    },
+    {
+        "key": "POST_EXPIRY_DAYS", "label": "Live listing lifetime",
+        "unit": "day(s)", "default": DEFAULT_EXPIRY_DAYS, "max": 3650,
+        "field": "Expiry in days", "placeholder": "14. Use 0 to keep listings forever.",
+    },
 )
-async def market_limits_command(interaction: discord.Interaction, cooldown_hours: int = None, max_active_posts: int = None, expiry_days: int = None):
-    updates = {
-        "POST_COOLDOWN_HOURS": cooldown_hours,
-        "MAX_ACTIVE_POSTS": max_active_posts,
-        "POST_EXPIRY_DAYS": expiry_days
-    }
-    if any(v is not None and v < 0 for v in updates.values()):
-        return await interaction.response.send_message("Values must be 0 or higher.")
 
-    for key, value in updates.items():
-        if value is not None:
-            set_setting(key, value)
 
-    await interaction.response.send_message(f"Marketplace posting limits\n{format_market_limits()}")
+def get_market_limit_value(spec: dict) -> int:
+    return get_setting(spec["key"], spec["default"])
+
+
+def format_market_limit(spec: dict) -> str:
+    value = get_market_limit_value(spec)
+    if value == 0:
+        return "**Off** (0)"
+    return f"**{value} {spec['unit']}**"
+
+
+class MarketLimitsModal(discord.ui.Modal, title="Marketplace posting limits"):
+    def __init__(self, panel: "MarketLimitsPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.inputs = []
+        for spec in MARKET_LIMIT_FIELDS:
+            field = discord.ui.TextInput(
+                label=spec["field"],
+                placeholder=spec["placeholder"],
+                default=str(get_market_limit_value(spec)),
+                required=False,
+                max_length=5,
+            )
+            self.inputs.append(field)
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        new_values = []
+        for spec, field in zip(MARKET_LIMIT_FIELDS, self.inputs):
+            text = field.value.strip()
+            if not text:
+                new_values.append(None)
+                continue
+            if not text.isdigit() or int(text) > spec["max"]:
+                return await interaction.response.send_message(
+                    f"**{spec['field']}** must be a whole number from 0 to {spec['max']}.",
+                    ephemeral=True
+                )
+            new_values.append(int(text))
+
+        for spec, value in zip(MARKET_LIMIT_FIELDS, new_values):
+            if value is not None:
+                set_setting(spec["key"], value)
+
+        self.panel.confirm_reset = False
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class MarketLimitsPanelView(discord.ui.View):
+    """Setup panel for marketplace posting limits. Only the caller can use it."""
+
+    def __init__(self, author_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.confirm_reset = False
+
+    def panel_embed(self) -> discord.Embed:
+        lines = [
+            f"**{spec['label']}:** {format_market_limit(spec)}"
+            for spec in MARKET_LIMIT_FIELDS
+        ]
+        text = "\n".join(lines)
+        text += (
+            "\n\nA value of **0** turns that limit off. "
+            "Press **Change Limits** to edit all three values at once."
+        )
+        if self.confirm_reset:
+            text += "\n\n**Press Confirm reset again to restore the default values.**"
+        embed = discord.Embed(
+            title="🛒 Marketplace posting limits",
+            description=text,
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only this admin can use this panel.")
+        return embed
+
+    def refresh_buttons(self):
+        self.reset_button.label = "Confirm reset" if self.confirm_reset else "Reset to Defaults"
+        self.reset_button.style = (
+            discord.ButtonStyle.danger if self.confirm_reset else discord.ButtonStyle.secondary
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another admin.", ephemeral=True
+        )
+        return False
+
+    @discord.ui.button(label="Change Limits", style=discord.ButtonStyle.primary)
+    async def change_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.confirm_reset = False
+        self.refresh_buttons()
+        await interaction.response.send_modal(MarketLimitsModal(self))
+
+    @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary)
+    async def reset_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.confirm_reset:
+            self.confirm_reset = True
+            self.refresh_buttons()
+            return await interaction.response.edit_message(
+                embed=self.panel_embed(), view=self
+            )
+        for spec in MARKET_LIMIT_FIELDS:
+            set_setting(spec["key"], spec["default"])
+        self.confirm_reset = False
+        self.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger)
+    async def close_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        done = discord.Embed(title="🛒 Marketplace posting limits", color=discord.Color.red())
+        done.description = "Panel closed."
+        await interaction.response.edit_message(embed=done, view=None)
+
+
+@bot.tree.command(name="market_limits", description="Open the panel for marketplace posting limits")
+@staff_only(administrator=True)
+async def market_limits_command(interaction: discord.Interaction):
+    view = MarketLimitsPanelView(interaction.user.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 # BOT EVENTS

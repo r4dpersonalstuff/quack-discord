@@ -205,7 +205,9 @@ def _page_contents():
             "**Staff setup**\n"
             "- `/setup_market` — post the panel in the current channel\n"
             "- `/set_channel` — review channel, Sell Services channel, Buy or Hire channel, leaderboard channel\n"
-            "- `/market_limits` — posting cooldown (default 24 h), max active posts (default 3), expiry in days (default 14); 0 disables each\n"
+            "- `/market_limits` — private panel with the posting cooldown (default 24 h), max active posts (default 3) "
+            "and listing expiry (default 14 days); **Change Limits** edits all three, **Reset to Defaults** asks once "
+            "and then restores them; 0 turns a limit off\n"
             "- `/settings` — show the current configuration\n"
             "- `/postremove <post_id>`, `/marketplaceban <user>`, `/marketplaceunban <user>` — moderation\n"
             "Live listings expire automatically; owners renew them from `/mypost`.",
@@ -295,7 +297,7 @@ def _page_contents():
             "`/setup_market` — post the marketplace panel\n"
             "`/settings` — show the current configuration\n"
             "`/set_channel <target> <channel>` — marketplace, leaderboard, shop and mod-log channels\n"
-            "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits\n"
+            "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members",
             "`/goodbye` — set the goodbye message for members who leave",
