@@ -8,6 +8,15 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-13",
+        "title": "Welcome messages for new members",
+        "items": [
+            "**`/welcome`** (Administrator) opens a panel to pick a channel and write a welcome message for new members.",
+            "The message can use `{user}`, `{name}`, `{server}` and `{member_count}`; the panel has **Edit Message**, **Turn On / Off** and **Send Test** buttons.",
+            "The bot now asks for the **Server Members Intent**, so turn it on in the Discord developer portal before members can get a welcome message.",
+        ],
+    },
+    {
         "version": "2026-12-10",
         "title": "Level rewards, blackjack & a fix for big shops",
         "items": [
@@ -259,7 +268,8 @@ def _page_contents():
             "`/settings` — show the current configuration\n"
             "`/set_channel <target> <channel>` — marketplace, leaderboard, shop and mod-log channels\n"
             "`/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — posting limits\n"
-            "`/trivia` — open the trivia event panel (moderator)",
+            "`/trivia` — open the trivia event panel (moderator)\n"
+            "`/welcome` — set the welcome message for new members",
         ),
         (
             "🎯 Trivia events",
@@ -285,6 +295,26 @@ def _page_contents():
             "Option order is shuffled per question and every event stores its own question set, "
             "so nothing repeats within a quiz and restarts do not lose progress.\n\n"
             "**Cancelling** — press **Cancel Event** on the panel and pick a scheduled or running event.",
+        ),
+        (
+            "👋 Welcome messages",
+            "**`/welcome`** (Administrator) opens a private setup panel only you can use.\n\n"
+            "**Setting it up**\n"
+            "1. Pick the channel with the dropdown.\n"
+            "2. Press **Edit Message** and write the message (1,500 characters maximum).\n"
+            "3. Press **Turn On / Off** to switch the feature on. The channel and message are saved straight away.\n"
+            "4. Press **Send Test** to post a sample message in the chosen channel.\n\n"
+            "**Variables**\n"
+            "- `{user}` mentions the new member.\n"
+            "- `{name}` is their display name.\n"
+            "- `{server}` is the server name.\n"
+            "- `{member_count}` is the member count after the join.\n"
+            "Member attributes work too, such as `{user.mention}` or `{user.name}`. "
+            "A variable the bot does not know stays in the message as it is, so a typo never breaks the welcome.\n\n"
+            "**When a member joins**\n"
+            "The bot posts the message in the chosen channel as a plain message. If it cannot post there, "
+            "the join is still handled and the error goes to the bot logs.\n\n"
+            "**Requirement** — the bot needs the **Server Members Intent** turned on in the Discord developer portal.",
         ),
     ]
 

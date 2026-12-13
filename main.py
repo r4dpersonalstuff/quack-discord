@@ -42,9 +42,12 @@ from level_rewards import (
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
+from welcome import migrate_welcome_db, send_welcome, send_welcome_panel
 
 intents = discord.Intents.default()
 intents.message_content = True
+# Dibutuhkan agar welcome message bisa dikirim saat ada member baru masuk.
+intents.members = True
 # Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -141,6 +144,7 @@ def init_db():
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
         migrate_level_rewards_db(cursor)
+        migrate_welcome_db(cursor)
         conn.commit()
 
 
@@ -349,6 +353,14 @@ async def on_message(message: discord.Message):
         return
 
     await bot.process_commands(message)
+
+
+@bot.event
+async def on_member_join(member: discord.Member):
+    try:
+        await send_welcome(member)
+    except Exception as e:
+        print(f"Welcome message failed for {member.id} in {member.guild.id}: {e}")
 
 
 # AUTOMATED MESSAGES
@@ -1071,6 +1083,12 @@ async def blackjack_command(interaction: discord.Interaction, bet: int):
 @staff_only(manage_messages=True)
 async def trivia_command(interaction: discord.Interaction):
     await send_trivia_panel(interaction)
+
+
+@bot.tree.command(name="welcome", description="Set the welcome message for new members (admin only)")
+@staff_only(administrator=True)
+async def welcome_command(interaction: discord.Interaction):
+    await send_welcome_panel(interaction)
 
 
 @bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")

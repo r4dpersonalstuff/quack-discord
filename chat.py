@@ -149,6 +149,7 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
             "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
             "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
             "`/trivia` (moderators) runs an automatic quiz event.\n"
+            "`/welcome` (admins) sets the welcome message for new members.\n"
             "`/guide` lists every command, system and staff tool."
         ),
         inline=False,
