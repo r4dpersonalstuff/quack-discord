@@ -706,10 +706,107 @@ def h_sorry(bot, message, lang, text=""):
 
 
 # ========== OPTIONAL AI MODE ==========
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-AI_MODEL = os.getenv("AI_MODEL", "claude-haiku-5-5")
-AI_ENABLED = bool(ANTHROPIC_API_KEY)
+# Pick a provider with AI_PROVIDER, or leave it empty to auto-detect the first
+# one that has its key set. groq and ollama are free.
+#   groq     free tier, no card: put the key in GROQ_API_KEY
+#   ollama   runs on your own machine, no key: set OLLAMA_HOST
+#   openai / anthropic   paid, kept for old setups
+# AI_BASE_URL + AI_API_KEY + AI_MODEL also work for any OpenAI-compatible
+# endpoint (for example Gemini or OpenRouter).
+AI_PROVIDER = (os.getenv("AI_PROVIDER") or "").strip().lower()
+AI_MODEL = (os.getenv("AI_MODEL") or "").strip()
+AI_BASE_URL = (os.getenv("AI_BASE_URL") or "").strip()
+AI_API_KEY = (os.getenv("AI_API_KEY") or "").strip()
+OLLAMA_HOST = (os.getenv("OLLAMA_HOST") or "").strip()
 AI_COOLDOWN_SECONDS = 4
+_ai_last: dict[int, float] = {}
+
+_AI_PRESETS = {
+    "groq": {"url": "https://api.groq.com/openai/v1/chat/completions",
+             "key_env": "GROQ_API_KEY", "model": "openai/gpt-oss-120b"},
+    "ollama": {"url": "http://localhost:11434/v1/chat/completions",
+               "key_env": None, "model": "llama3.2"},
+    "openai": {"url": "https://api.openai.com/v1/chat/completions",
+               "key_env": "OPENAI_API_KEY", "model": "gpt-4o-mini"},
+    "anthropic": {"url": "https://api.anthropic.com/v1/messages",
+                  "key_env": "ANTHROPIC_API_KEY", "model": "claude-haiku-5-5"},
+}
+
+
+def _ai_config():
+    """Return (provider, url, key, model), or None when no provider is ready."""
+    if AI_BASE_URL:
+        url = AI_BASE_URL.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url += "/chat/completions"
+        return "custom", url, AI_API_KEY, AI_MODEL or "gpt-4o-mini"
+
+    name = AI_PROVIDER if AI_PROVIDER in _AI_PRESETS else ""
+    if not name:
+        for candidate in ("groq", "ollama", "anthropic", "openai"):
+            key_env = _AI_PRESETS[candidate]["key_env"]
+            if candidate == "ollama":
+                if OLLAMA_HOST:
+                    name = candidate
+                    break
+            elif key_env and os.getenv(key_env):
+                name = candidate
+                break
+    if not name:
+        return None
+
+    preset = _AI_PRESETS[name]
+    key = os.getenv(preset["key_env"]) if preset["key_env"] else ""
+    if preset["key_env"] and not key:
+        return None
+    url = preset["url"]
+    if name == "ollama":
+        host = (OLLAMA_HOST or "http://localhost:11434").rstrip("/")
+        url = f"{host}/v1/chat/completions"
+    return name, url, key, AI_MODEL or preset["model"]
+
+
+_AI = _ai_config()
+AI_ENABLED = _AI is not None
+
+
+async def _ai_request(system: str, msgs: list):
+    """Send one chat request to the configured provider. Return text or None."""
+    provider, url, key, model = _AI
+    headers = {"content-type": "application/json"}
+    if key:
+        if provider == "anthropic":
+            headers["x-api-key"] = key
+            headers["anthropic-version"] = "2023-06-01"
+        else:
+            headers["authorization"] = f"Bearer {key}"
+    if provider == "anthropic":
+        body = {"model": model, "max_tokens": 400, "system": system, "messages": msgs}
+    else:
+        body = {"model": model, "max_tokens": 400,
+                "messages": [{"role": "system", "content": system}] + msgs}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+            async with session.post(url, headers=headers, json=body) as resp:
+                if resp.status != 200:
+                    print(f"AI request failed ({provider}): HTTP {resp.status} {await resp.text()}")
+                    return None
+                data = await resp.json()
+    except Exception as e:
+        print(f"AI request error ({provider}): {e}")
+        return None
+
+    if provider == "anthropic":
+        return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    content = (choices[0].get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
 _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 
@@ -740,23 +837,7 @@ async def ask_ai(message: discord.Message, text: str):
         hist.pop(0)
     msgs = [{"role": r, "content": c} for r, c, _ in hist]
     msgs.append({"role": "user", "content": f"{message.author.display_name}: {text}"})
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-            async with session.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01",
-                         "content-type": "application/json"},
-                json={"model": AI_MODEL, "max_tokens": 400, "system": _ai_system_prompt(message.guild),
-                      "messages": msgs},
-            ) as resp:
-                if resp.status != 200:
-                    print(f"AI request failed: HTTP {resp.status} {await resp.text()}")
-                    return None
-                data = await resp.json()
-    except Exception as e:
-        print(f"AI request error: {e}")
-        return None
-    reply = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+    reply = (await _ai_request(_ai_system_prompt(message.guild), msgs) or "").strip()
     if not reply:
         return None
     reply = reply[:1900]

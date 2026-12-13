@@ -1,0 +1,78 @@
+# RaDS Discord bot
+
+A Discord community bot written in Python with `discord.py`. Data is stored in SQLite.
+
+## Run
+
+1. Install the dependencies:
+   ```
+   pip install -r requirements.txt
+   ```
+2. Set the environment variables. The bot reads all of them from the environment; there is no `.env` file.
+3. Start the bot:
+   ```
+   python main.py
+   ```
+
+`DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome messages need the member join event.
+
+## AI chat mode
+
+The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.
+
+Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `ollama`, `anthropic`, `openai`.
+
+| Variable | Meaning |
+| --- | --- |
+| `AI_PROVIDER` | Optional. Force one provider: `groq`, `ollama`, `openai`, `anthropic`. |
+| `AI_MODEL` | Optional. Model name. Defaults to the model of the provider. |
+| `GROQ_API_KEY` | Groq key. Free. |
+| `OLLAMA_HOST` | Ollama server address, for example `http://localhost:11434`. Free, no key. |
+| `ANTHROPIC_API_KEY` | Anthropic key. Paid. |
+| `OPENAI_API_KEY` | OpenAI key. Paid. |
+| `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
+| `AI_API_KEY` | Key for `AI_BASE_URL`. |
+
+### Groq (free)
+
+1. Sign up at https://console.groq.com. No credit card is needed.
+2. Open **API Keys**, create a key and copy it.
+3. Set:
+   ```
+   GROQ_API_KEY=gsk_...
+   ```
+4. Restart the bot.
+
+### Ollama (free, runs on your machine)
+
+1. Install Ollama from https://ollama.com/download.
+2. Download a model: `ollama pull llama3.2`
+3. Start the server: `ollama serve`
+4. Set:
+   ```
+   OLLAMA_HOST=http://localhost:11434
+   ```
+5. Restart the bot.
+
+Ollama must run on the same machine as the bot. `localhost` on a hosting service points to the hosting machine.
+
+### Change the model
+
+Set `AI_MODEL` to a model name from the provider. For Groq, the free models are `openai/gpt-oss-120b`, `openai/gpt-oss-20b` and `qwen/qwen3.8-27b`. The full list is at https://console.groq.com/docs/models.
+
+```
+GROQ_API_KEY=gsk_...
+AI_MODEL=openai/gpt-oss-20b
+```
+
+With Ollama, the value must be a model you pulled, for example `AI_MODEL=llama3.2`.
+
+### Another provider
+
+```
+AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+AI_API_KEY=your_key
+AI_MODEL=gemini-2.5-flash
+```
+
+If a request fails, the bot prints the error and falls back to the normal replies.
