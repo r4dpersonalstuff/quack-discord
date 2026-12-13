@@ -27,7 +27,10 @@ from economy import (
     LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, BOBUX_CAP_KEY,
     BOBUX_CAP_DEFAULT, get_guild_setting, set_guild_setting,
     update_work_config, format_work_config, format_bobux_cap, enforce_command_channel,
-    get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI
+    get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI,
+    get_work_config, WORK_COOLDOWN_KEY, WORK_MIN_KEY, WORK_MAX_KEY,
+    WORK_COOLDOWN_MINUTES, WORK_MIN, WORK_MAX,
+    MAX_WORK_COOLDOWN_MINUTES, MAX_WORK_INCOME, MAX_TRANSFER
 )
 from guide import send_guide
 from panel import OwnerPanelView
@@ -1446,28 +1449,192 @@ async def goodbye_command(interaction: discord.Interaction):
     await send_goodbye_panel(interaction)
 
 
-@bot.tree.command(name="economy_config", description="Configure work cooldown and income for this server")
-@staff_only(administrator=True)
-@discord.app_commands.describe(
-    work_cooldown_minutes="Minutes between work shifts (0 = cooldown disabled, max 10080)",
-    work_min="Minimum Bobux earned per shift (max 100,000)",
-    work_max="Maximum Bobux earned per shift (max 100,000)",
-    bobux_cap="Largest single /bobux grant moderators can give (owner can exceed)"
+# ECONOMY CONFIG PANEL
+ECONOMY_CONFIG_FIELDS = (
+    {
+        "key": WORK_COOLDOWN_KEY, "label": "Work cooldown",
+        "field": "Work cooldown in minutes", "unit": "minute(s)",
+        "default": WORK_COOLDOWN_MINUTES, "max": MAX_WORK_COOLDOWN_MINUTES, "off": True,
+    },
+    {
+        "key": WORK_MIN_KEY, "label": "Minimum work income",
+        "field": "Minimum income per shift",
+        "default": WORK_MIN, "max": MAX_WORK_INCOME, "coins": True,
+    },
+    {
+        "key": WORK_MAX_KEY, "label": "Maximum work income",
+        "field": "Maximum income per shift",
+        "default": WORK_MAX, "max": MAX_WORK_INCOME, "coins": True,
+    },
+    {
+        "key": BOBUX_CAP_KEY, "label": "`/bobux` grant cap",
+        "field": "Bobux grant cap",
+        "default": BOBUX_CAP_DEFAULT, "max": MAX_TRANSFER, "minimum": 1, "coins": True,
+    },
 )
-async def economy_config_command(interaction: discord.Interaction, work_cooldown_minutes: int = None, work_min: int = None, work_max: int = None, bobux_cap: int = None):
-    if bobux_cap is not None and bobux_cap < 1:
-        return await interaction.response.send_message("The /bobux cap must be at least 1.")
 
-    error = update_work_config(
-        interaction.guild.id, work_cooldown_minutes, work_min, work_max, bobux_cap
-    )
-    if error:
-        return await interaction.response.send_message(error)
 
-    await interaction.response.send_message(
-        f"Economy config\n{format_work_config(interaction.guild.id)}\n"
-        f"Bobux grant cap: {format_bobux_cap(interaction.guild.id)}"
-    )
+def get_economy_values(guild_id: int) -> dict:
+    cooldown, work_min, work_max = get_work_config(guild_id)
+    return {
+        WORK_COOLDOWN_KEY: cooldown,
+        WORK_MIN_KEY: work_min,
+        WORK_MAX_KEY: work_max,
+        BOBUX_CAP_KEY: get_guild_setting(guild_id, BOBUX_CAP_KEY, BOBUX_CAP_DEFAULT),
+    }
+
+
+def format_economy_value(spec: dict, value: int) -> str:
+    if value == 0 and spec.get("off"):
+        return "**Off** (0)"
+    if spec.get("coins"):
+        return f"**{format_coins(value)}**"
+    return f"**{value} {spec['unit']}**"
+
+
+def describe_economy_change(spec: dict, before: int, after: int) -> str:
+    if spec.get("coins"):
+        return f"`{format_coins(before)}` → `{format_coins(after)}`"
+    return f"`{before}` → `{after} {spec['unit']}`"
+
+
+class EconomyConfigModal(discord.ui.Modal, title="Economy settings"):
+    def __init__(self, panel: "EconomyConfigPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.inputs = []
+        values = get_economy_values(panel.guild_id)
+        for spec in ECONOMY_CONFIG_FIELDS:
+            field = discord.ui.TextInput(
+                label=spec["field"],
+                default=str(values[spec["key"]]),
+                required=False,
+                max_length=7,
+            )
+            self.inputs.append(field)
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        new_values = {}
+        for spec, field in zip(ECONOMY_CONFIG_FIELDS, self.inputs):
+            text = field.value.strip()
+            if not text:
+                continue
+            if not text.isdigit() or int(text) > spec["max"]:
+                return await interaction.response.send_message(
+                    f"**{spec['field']}** must be a whole number from 0 to {spec['max']:,}.",
+                    ephemeral=True
+                )
+            value = int(text)
+            if spec.get("minimum") and value < spec["minimum"]:
+                return await interaction.response.send_message(
+                    f"**{spec['field']}** must be at least {spec['minimum']:,}.",
+                    ephemeral=True
+                )
+            new_values[spec["key"]] = value
+
+        before = get_economy_values(self.panel.guild_id)
+        error = update_work_config(
+            self.panel.guild_id,
+            new_values.get(WORK_COOLDOWN_KEY),
+            new_values.get(WORK_MIN_KEY),
+            new_values.get(WORK_MAX_KEY),
+            new_values.get(BOBUX_CAP_KEY),
+        )
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+
+        after = get_economy_values(self.panel.guild_id)
+        changes = [
+            (spec["label"], describe_economy_change(spec, before[spec["key"]], after[spec["key"]]))
+            for spec in ECONOMY_CONFIG_FIELDS if before[spec["key"]] != after[spec["key"]]
+        ]
+        if changes:
+            await log_setting_change(interaction, "Economy settings changed", changes)
+
+        self.panel.confirm_reset = False
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class EconomyConfigPanelView(OwnerPanelView):
+    """Setup panel for the work cooldown, work income and the /bobux cap."""
+
+    panel_title = "💰 Economy settings"
+
+    def __init__(self, author_id: int, guild_id: int):
+        super().__init__(author_id, close_row=1)
+        self.guild_id = guild_id
+        self.confirm_reset = False
+        self.refresh_buttons()
+
+    def panel_embed(self) -> discord.Embed:
+        values = get_economy_values(self.guild_id)
+        lines = [
+            f"**{spec['label']}:** {format_economy_value(spec, values[spec['key']])}"
+            for spec in ECONOMY_CONFIG_FIELDS
+        ]
+        text = "\n".join(lines)
+        text += (
+            "\n\nEvery member gets the work income on `/work`. A cooldown of **0** turns it off. "
+            "Only the server owner can give more than the `/bobux` cap in one call."
+        )
+        if self.confirm_reset:
+            text += "\n\n**Press Confirm reset again to restore the default values.**"
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=text,
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(
+            text="Only this admin can use this panel. Every change is sent to the mod-log channel."
+        )
+        return embed
+
+    def refresh_buttons(self):
+        self.reset_button.label = "Confirm reset" if self.confirm_reset else "Reset to Defaults"
+        self.reset_button.style = (
+            discord.ButtonStyle.danger if self.confirm_reset else discord.ButtonStyle.secondary
+        )
+
+    @discord.ui.button(label="Change Values", style=discord.ButtonStyle.primary)
+    async def change_values(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.confirm_reset = False
+        self.refresh_buttons()
+        await interaction.response.send_modal(EconomyConfigModal(self))
+
+    @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary)
+    async def reset_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.confirm_reset:
+            self.confirm_reset = True
+            self.refresh_buttons()
+            return await interaction.response.edit_message(
+                embed=self.panel_embed(), view=self
+            )
+
+        before = get_economy_values(self.guild_id)
+        error = update_work_config(
+            self.guild_id, WORK_COOLDOWN_MINUTES, WORK_MIN, WORK_MAX, BOBUX_CAP_DEFAULT
+        )
+        self.confirm_reset = False
+        self.refresh_buttons()
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+
+        after = get_economy_values(self.guild_id)
+        changes = [
+            (spec["label"], describe_economy_change(spec, before[spec["key"]], after[spec["key"]]))
+            for spec in ECONOMY_CONFIG_FIELDS if before[spec["key"]] != after[spec["key"]]
+        ] or [("Result", "All values were already at their defaults.")]
+        await log_setting_change(interaction, "Economy settings reset", changes)
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+
+@bot.tree.command(name="economy_config", description="Open the panel for work cooldown, income and the /bobux cap")
+@staff_only(administrator=True)
+async def economy_config_command(interaction: discord.Interaction):
+    view = EconomyConfigPanelView(interaction.user.id, interaction.guild.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 def apply_xp_gain(current_xp, current_level, amount):
@@ -1767,7 +1934,7 @@ def format_setting_value(value: int) -> str:
     return f"<#{value}>" if value else "Not Set"
 
 
-def build_settings_summary(guild_id: int) -> str:
+def channel_settings_summary(guild_id: int) -> str:
     values = {spec["key"]: get_setting_target_value(guild_id, spec) for spec in SETTING_TARGETS}
 
     def status(key, empty="Not Set"):
@@ -1788,7 +1955,13 @@ def build_settings_summary(guild_id: int) -> str:
         "Mod Log Channel (/bobux audit, setting changes)\n"
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
-        f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
+        f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}"
+    )
+
+
+def build_settings_summary(guild_id: int) -> str:
+    return (
+        f"{channel_settings_summary(guild_id)}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"
@@ -1797,10 +1970,11 @@ def build_settings_summary(guild_id: int) -> str:
     )
 
 
-class SettingsPanelView(OwnerPanelView):
-    """Panel to change the channel settings of this server. Only the caller can use it."""
+class ChannelSettingsPanelView(OwnerPanelView):
+    """Pick a channel setting and the channel it should use."""
 
-    panel_title = "⚙️ Server settings"
+    panel_title = "📌 Channel settings"
+    hint = "Pick the setting, then pick a channel below to save it."
 
     def __init__(self, author_id: int, guild_id: int):
         super().__init__(author_id, close_row=2)
@@ -1830,16 +2004,19 @@ class SettingsPanelView(OwnerPanelView):
     def current_spec(self) -> dict:
         return next(spec for spec in SETTING_TARGETS if spec["key"] == self.target)
 
+    def summary(self) -> str:
+        return channel_settings_summary(self.guild_id)
+
     def panel_embed(self) -> discord.Embed:
         spec = self.current_spec()
         current = format_setting_value(get_setting_target_value(self.guild_id, spec))
         embed = discord.Embed(
             title=self.panel_title,
             description=(
-                f"{build_settings_summary(self.guild_id)}\n\n"
+                f"{self.summary()}\n\n"
                 f"**Selected setting:** {spec['label']}\n"
                 f"**Current value:** {current}\n\n"
-                "Pick the setting, then pick a channel below to save it."
+                f"{self.hint}"
             ),
             color=discord.Color.dark_theme(),
         )
@@ -1869,11 +2046,6 @@ class SettingsPanelView(OwnerPanelView):
         )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
-    @discord.ui.button(label="Posting Limits", style=discord.ButtonStyle.primary, row=2)
-    async def posting_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = MarketLimitsPanelView(self.author_id)
-        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
-
     @discord.ui.button(label="Clear Setting", style=discord.ButtonStyle.secondary, row=2)
     async def clear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         spec = self.current_spec()
@@ -1889,6 +2061,20 @@ class SettingsPanelView(OwnerPanelView):
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
 
+class SettingsPanelView(ChannelSettingsPanelView):
+    """Full server panel: channel settings, posting limits and the economy."""
+
+    panel_title = "⚙️ Server settings"
+
+    def summary(self) -> str:
+        return build_settings_summary(self.guild_id)
+
+    @discord.ui.button(label="Posting Limits", style=discord.ButtonStyle.primary, row=2)
+    async def posting_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = MarketLimitsPanelView(self.author_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+
 @bot.tree.command(name="settings", description="Open the panel for server channel settings")
 @staff_only(administrator=True)
 async def settings_command(interaction: discord.Interaction):
@@ -1896,66 +2082,11 @@ async def settings_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
-@bot.tree.command(name="set_channel", description="Set a target channel for the Marketplace, leaderboard or shop")
+@bot.tree.command(name="set_channel", description="Open the panel for channel settings")
 @staff_only(administrator=True)
-@discord.app_commands.describe(
-    target="Select which channel setting to update",
-    channel="Select the target text channel (leave empty to clear a per-server lock)"
-)
-@discord.app_commands.choices(
-    target=[
-        discord.app_commands.Choice(name="Post Review Channel", value="POST_REVIEW_CHANNEL_ID"),
-        discord.app_commands.Choice(name="LFD Channel (Sell Services)", value="LFD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="FHD Channel (Buy / Hire)", value="FHD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Leaderboard Channel", value="LEADERBOARD_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Shop Channel", value="SHOP_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Mod Log Channel", value="MOD_LOG_CHANNEL_ID"),
-        discord.app_commands.Choice(name="Trivia Reminder Channel", value=TRIVIA_REMINDER_CHANNEL_KEY)
-    ]
-)
-async def set_channel_command(interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
-    # Leaderboard, shop, dan mod log disimpan per-guild supaya channel server lain tidak ikut terkunci
-    guild_scoped = target in (LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY,
-                              TRIVIA_REMINDER_CHANNEL_KEY)
-    if channel is None and not guild_scoped:
-        return await interaction.response.send_message(
-            "A channel is required for this setting."
-        )
-
-    if guild_scoped:
-        # 0 berarti tidak ada lock, command boleh dipakai di channel mana pun
-        set_guild_setting(interaction.guild.id, target, channel.id if channel else 0)
-    else:
-        set_setting(target, channel.id)
-
-    target_names = {
-        "POST_REVIEW_CHANNEL_ID": "Post Review Channel",
-        "LFD_CHANNEL_ID": "LFD Channel (Sell Services)",
-        "FHD_CHANNEL_ID": "FHD Channel (Buy / Hire)",
-        "LEADERBOARD_CHANNEL_ID": "Leaderboard Channel",
-        "SHOP_CHANNEL_ID": "Shop Channel",
-        "MOD_LOG_CHANNEL_ID": "Mod Log Channel",
-        TRIVIA_REMINDER_CHANNEL_KEY: "Trivia Reminder Channel"
-    }
-    name = target_names.get(target, target)
-    if channel is None:
-        cleared = {
-            "MOD_LOG_CHANNEL_ID": f"{name} cleared. Moderator actions will no longer be logged.",
-            "SHOP_CHANNEL_ID": f"{name} lock cleared. Members can use /shop and /buy in any channel again.",
-            "LEADERBOARD_CHANNEL_ID": f"{name} lock cleared. Members can use /leaderboard in any channel again.",
-            TRIVIA_REMINDER_CHANNEL_KEY: f"{name} cleared. Trivia reminders will be posted in the event channel.",
-        }
-        await log_setting_change(interaction, "Server setting cleared", [(name, "Cleared")])
-        return await interaction.response.send_message(
-            cleared.get(target, f"{name} lock cleared.")
-        )
-    await log_setting_change(
-        interaction, "Server setting changed",
-        [(name, f"Set to {channel.mention} (`{channel.id}`)")]
-    )
-    await interaction.response.send_message(
-        f"{name} has been successfully set to {channel.mention} (`{channel.id}`)."
-    )
+async def set_channel_command(interaction: discord.Interaction):
+    view = ChannelSettingsPanelView(interaction.user.id, interaction.guild.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 # MARKETPLACE LIMITS PANEL

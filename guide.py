@@ -9,6 +9,16 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-13",
+        "title": "Economy settings and channel settings are now panels",
+        "items": [
+            "**`/economy_config`** is now a private panel like the others: **Change Values** edits the work cooldown, the income range and the `/bobux` cap in one form, and **Reset to Defaults** asks once before it restores them.",
+            "Every value is checked before it is saved: whole numbers only, the cooldown stops at 10,080 minutes, income at 100,000 and the cap at 1,000,000. The minimum income cannot pass the maximum.",
+            "**`/set_channel`** is now a private panel too: pick the setting, pick a channel, or press **Clear Setting**. `/settings` opens the same controls together with the posting limits and economy values.",
+            "Every economy and channel change is copied to the mod-log channel with the admin and the old and new value.",
+        ],
+    },
+    {
+        "version": "2026-12-13",
         "title": "One settings panel, a settings audit log and editable auto messages",
         "items": [
             "**`/settings`** is now a private panel: pick a setting, pick a channel and the bot saves it straight away. The panel also shows the current posting limits and economy values.",
@@ -192,11 +202,13 @@ def _page_contents():
             "role in the server role list.\n\n"
             "**`/leaderboard`** — paged top 100 balances above zero, 10 per page, medals for the top 3, shown "
             "publicly. When staff set a leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
-            "**`/economy_config`** (Administrator) — saved per server, all values validated:\n"
-            "- `work_cooldown_minutes` — 0 disables the work cooldown, maximum 10,080 (7 days)\n"
-            "- `work_min` and `work_max` — income range, up to 100,000 each; the minimum cannot be higher than the maximum\n"
-            "- `bobux_cap` — largest single `/bobux` grant moderators may give (default 1,000,000); only the server "
-            "owner can exceed it",
+            "**`/economy_config`** (Administrator) — a private panel, saved per server and all values validated:\n"
+            "- press **Change Values** to edit all four values in one form; an empty box keeps the current value\n"
+            "- **Work cooldown** in minutes — 0 disables it, maximum 10,080 (7 days)\n"
+            "- **Minimum** and **Maximum income** — up to 100,000 each; the minimum cannot be higher than the maximum\n"
+            "- **`/bobux` grant cap** — largest single grant moderators may give (default 1,000,000, at least 1); "
+            "only the server owner can exceed it\n"
+            "- **Reset to Defaults** asks once and then restores 30 minutes, 50-150 Bobux and a 1,000,000 cap",
         ),
         (
             "🛒 Marketplace",
@@ -214,12 +226,12 @@ def _page_contents():
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings.\n\n"
             "**Staff setup**\n"
             "- `/setup_market` — post the panel in the current channel\n"
-            "- `/set_channel` — review channel, Sell Services channel, Buy or Hire channel, leaderboard channel\n"
+            "- `/set_channel` — private panel to set or clear the channel of each setting\n"
             "- `/market_limits` — private panel with the posting cooldown (default 24 h), max active posts (default 3) "
             "and listing expiry (default 14 days); **Change Limits** edits all three, **Reset to Defaults** asks once "
             "and then restores them; 0 turns a limit off\n"
-            "- `/settings` — private panel to set the channel of each setting, clear a lock, see the posting limits "
-            "and economy values, and open the limits panel; every change is copied to the mod-log channel\n"
+            "- `/settings` — private panel: the channel of each setting, clear a lock, the posting limits "
+            "and economy values, and a button for the limits panel\n"
             "- `/postremove <post_id>`, `/marketplaceban <user>`, `/marketplaceunban <user>` — moderation\n"
             "Live listings expire automatically; owners renew them from `/mypost`.",
         ),
@@ -305,10 +317,10 @@ def _page_contents():
             "`/level_rewards` — list every level reward in this server\n"
             "`/apply_level_rewards` — give the roles to members who already reached the level\n"
             "`/set_server_info` — set the server description\n"
-            "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
+            "`/economy_config` — panel for the work cooldown, income range and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"
             "`/settings` — panel to change a channel setting, clear a lock or open the posting limits\n"
-            "`/set_channel <target> <channel>` — the same channel settings from one command\n"
+            "`/set_channel` — panel for the channel of each setting, with **Clear Setting**\n"
             "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members\n"
