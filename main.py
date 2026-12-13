@@ -388,46 +388,260 @@ async def on_member_remove(member: discord.Member):
 
 
 # AUTOMATED MESSAGES
-@bot.tree.command(name="add_auto_msg", description="Add a message to a channel's auto-message pool")
-@staff_only(manage_messages=True)
-@discord.app_commands.describe(
-    channel="Target channel",
-    message="Message content",
-    delay_minutes="Interval delay in minutes for this channel (optional if already set)"
-)
-async def add_auto_msg(
-    interaction: discord.Interaction,
-    channel: discord.TextChannel,
-    message: str,
-    delay_minutes: int = None
-):
+AUTO_MSG_MAX_LENGTH = 2000
+AUTO_MSG_MAX_INTERVAL = 10080
+
+
+def get_auto_msg_pool(channel_id: int):
+    """Return (delay in minutes or None, [(message id, text), ...])."""
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
-        sched = cursor.execute("SELECT delay_minutes FROM channel_schedules WHERE channel_id = ?", (channel.id,)).fetchone()
+        sched = cursor.execute(
+            "SELECT delay_minutes FROM channel_schedules WHERE channel_id = ?", (channel_id,)
+        ).fetchone()
+        messages = cursor.execute(
+            "SELECT id, message FROM auto_messages WHERE channel_id = ? ORDER BY id",
+            (channel_id,)
+        ).fetchall()
+    return (sched[0] if sched else None), messages
 
-        if not sched and (delay_minutes is None or delay_minutes < 1):
-            return await interaction.response.send_message(
-                "This channel does not yet have an interval schedule. Please provide the 'delay_minutes' parameter (minimum 1 minute)."
-            )
 
-        if delay_minutes and delay_minutes >= 1:
+def add_auto_msg(channel_id: int, message: str, delay_minutes=None):
+    """Add one message to a pool. Keep the old interval when none is given."""
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        if delay_minutes:
             next_run = (datetime.now() + timedelta(minutes=delay_minutes)).isoformat()
             cursor.execute(
                 "INSERT INTO channel_schedules (channel_id, delay_minutes, next_run) VALUES (?, ?, ?) "
                 "ON CONFLICT(channel_id) DO UPDATE SET delay_minutes = excluded.delay_minutes",
-                (channel.id, delay_minutes, next_run)
+                (channel_id, delay_minutes, next_run)
             )
-
-        cursor.execute("INSERT INTO auto_messages (channel_id, message) VALUES (?, ?)", (channel.id, message))
+        cursor.execute(
+            "INSERT INTO auto_messages (channel_id, message) VALUES (?, ?)", (channel_id, message)
+        )
         conn.commit()
 
-        current_delay = delay_minutes if (delay_minutes and delay_minutes >= 1) else (sched[0] if sched else 0)
 
-    await interaction.response.send_message(
-        f"Message added to the auto-message pool {channel.mention}.\n"
-        f"Interval Channel: every {current_delay} minutes (1 random message will be sent).\n"
-        f"Message: {message}"
-    )
+def set_auto_msg_interval(channel_id: int, delay_minutes: int):
+    next_run = (datetime.now() + timedelta(minutes=delay_minutes)).isoformat()
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "INSERT INTO channel_schedules (channel_id, delay_minutes, next_run) VALUES (?, ?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET delay_minutes = excluded.delay_minutes, "
+            "next_run = excluded.next_run",
+            (channel_id, delay_minutes, next_run)
+        )
+        conn.commit()
+
+
+def remove_auto_msg(msg_id: int):
+    """Delete one message. Return its channel, or None if the ID is unknown."""
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        row = cursor.execute(
+            "SELECT channel_id FROM auto_messages WHERE id = ?", (msg_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        channel_id = row[0]
+        cursor.execute("DELETE FROM auto_messages WHERE id = ?", (msg_id,))
+        remaining = cursor.execute(
+            "SELECT COUNT(*) FROM auto_messages WHERE channel_id = ?", (channel_id,)
+        ).fetchone()[0]
+        if remaining == 0:
+            cursor.execute("DELETE FROM channel_schedules WHERE channel_id = ?", (channel_id,))
+        conn.commit()
+    return channel_id
+
+
+class AutoMessageModal(discord.ui.Modal, title="Add an auto message"):
+    def __init__(self, panel: "AutoMessagePanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.message_input = discord.ui.TextInput(
+            label="Message",
+            style=discord.TextStyle.paragraph,
+            placeholder="One message for the pool. The bot posts one at random.",
+            max_length=AUTO_MSG_MAX_LENGTH,
+        )
+        self.add_item(self.message_input)
+        self.delay_input = discord.ui.TextInput(
+            label="Interval in minutes (optional if set)",
+            placeholder="For example 60. Minimum 1 minute.",
+            required=panel.delay is None,
+            max_length=5,
+        )
+        if panel.delay is not None:
+            self.delay_input.default = str(panel.delay)
+            self.delay_input.placeholder = "Leave empty to keep the current interval"
+        self.add_item(self.delay_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        content = self.message_input.value.strip()
+        if not content:
+            return await interaction.response.send_message(
+                "The message cannot be empty.", ephemeral=True
+            )
+
+        delay_text = self.delay_input.value.strip()
+        delay = None
+        if delay_text:
+            if not delay_text.isdigit() or not 1 <= int(delay_text) <= AUTO_MSG_MAX_INTERVAL:
+                return await interaction.response.send_message(
+                    f"The interval must be a whole number from 1 to {AUTO_MSG_MAX_INTERVAL} minutes.",
+                    ephemeral=True
+                )
+            delay = int(delay_text)
+        elif self.panel.delay is None:
+            return await interaction.response.send_message(
+                "This channel has no interval yet. Fill in the interval to start the pool.",
+                ephemeral=True
+            )
+
+        add_auto_msg(self.panel.channel_id, content, delay)
+        self.panel.reload()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class AutoMessageIntervalModal(discord.ui.Modal, title="Change the interval"):
+    def __init__(self, panel: "AutoMessagePanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.delay_input = discord.ui.TextInput(
+            label="Interval in minutes",
+            placeholder="For example 60. Minimum 1 minute.",
+            default=str(panel.delay) if panel.delay else None,
+            max_length=5,
+        )
+        self.add_item(self.delay_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        text = self.delay_input.value.strip()
+        if not text.isdigit() or not 1 <= int(text) <= AUTO_MSG_MAX_INTERVAL:
+            return await interaction.response.send_message(
+                f"The interval must be a whole number from 1 to {AUTO_MSG_MAX_INTERVAL} minutes.",
+                ephemeral=True
+            )
+        set_auto_msg_interval(self.panel.channel_id, int(text))
+        self.panel.reload()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class AutoMessagePanelView(discord.ui.View):
+    """Panel to manage one channel's auto-message pool. Only the caller can use it."""
+
+    def __init__(self, author_id: int, channel_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.channel_id = channel_id
+        self.delay = None
+        self.messages = []
+        self.delete_select = None
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Channel of the auto-message pool",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            default_values=[discord.Object(id=channel_id)],
+            row=0,
+        )
+        self.channel_select.callback = self.pick_channel
+        self.add_item(self.channel_select)
+        self.reload()
+
+    def reload(self):
+        self.delay, self.messages = get_auto_msg_pool(self.channel_id)
+        self.build_delete_select()
+
+    def build_delete_select(self):
+        if self.delete_select is not None:
+            self.remove_item(self.delete_select)
+            self.delete_select = None
+        if not self.messages:
+            return
+
+        options = []
+        for msg_id, text in self.messages[:25]:
+            label = text.replace("\n", " ")[:80]
+            options.append(discord.SelectOption(label=f"#{msg_id} {label}"[:100], value=str(msg_id)))
+        self.delete_select = discord.ui.Select(
+            placeholder="Delete a message from the pool", options=options, row=1
+        )
+        self.delete_select.callback = self.delete_message
+        self.add_item(self.delete_select)
+
+    def panel_embed(self) -> discord.Embed:
+        if self.delay:
+            interval = f"every **{self.delay} minutes**"
+        else:
+            interval = "*not set yet*"
+        if self.messages:
+            lines = [
+                f"`#{msg_id}` {text.replace(chr(10), ' ')[:120]}"
+                for msg_id, text in self.messages
+            ]
+            pool = "\n".join(lines)
+            if len(pool) > 1024:
+                pool = pool[:1020] + "..."
+        else:
+            pool = "*No messages yet.*"
+
+        embed = discord.Embed(
+            title="🔁 Auto messages",
+            description=(
+                f"**Channel:** <#{self.channel_id}>\n"
+                f"**Interval:** {interval}\n"
+                f"**Messages in the pool:** {len(self.messages)}\n\n"
+                "Every interval the bot posts one random message from the pool."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="Pool", value=pool, inline=False)
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    async def pick_channel(self, interaction: discord.Interaction):
+        self.channel_id = int(self.channel_select.values[0].id)
+        self.reload()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def delete_message(self, interaction: discord.Interaction):
+        msg_id = int(self.delete_select.values[0])
+        if remove_auto_msg(msg_id) is None:
+            return await interaction.response.send_message(
+                f"Auto-message `#{msg_id}` was not found.", ephemeral=True
+            )
+        self.reload()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Add Message", style=discord.ButtonStyle.primary, row=2)
+    async def add_message(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoMessageModal(self))
+
+    @discord.ui.button(label="Change Interval", style=discord.ButtonStyle.secondary, row=2)
+    async def change_interval(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoMessageIntervalModal(self))
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger, row=2)
+    async def close_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        done = discord.Embed(title="🔁 Auto messages", color=discord.Color.red())
+        done.description = "Panel closed."
+        await interaction.response.edit_message(embed=done, view=None)
+
+
+@bot.tree.command(name="add_auto_msg", description="Open the panel for a channel's auto-message pool")
+@staff_only(manage_messages=True)
+async def add_auto_msg_panel(interaction: discord.Interaction):
+    view = AutoMessagePanelView(interaction.user.id, interaction.channel.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="set_auto_interval", description="Change recurring interval delay for a channel")

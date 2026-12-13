@@ -217,12 +217,12 @@ def _page_contents():
             "lets members add or remove those roles themselves.\n\n"
             "**Server info** — `/set_server_info` (Administrator) sets the description shown by `/serverinfo` and used "
             "when someone asks the bot about the server. Leave it empty to fall back to the server's own description.\n\n"
-            "**Auto messages** — a random message from a channel's pool is posted on an interval:\n"
-            "- `/add_auto_msg <channel> <message> [delay_minutes]` — the first message of a new channel needs the interval (minimum 1 minute)\n"
-            "- `/set_auto_interval <channel> <delay_minutes>` — change the pace\n"
-            "- `/list_auto_msgs` — every pool with message IDs and intervals\n"
-            "- `/delete_auto_msg <msg_id>` — remove one message by its ID\n"
-            "All four need Manage Messages.\n\n"
+            "**Auto messages** — a random message from a channel's pool is posted on an interval. "
+            "`/add_auto_msg` opens one private panel: pick the channel, press **Add Message** to write a "
+            "message (the first message of a new channel needs an interval, minimum 1 minute), press "
+            "**Change Interval** to change the pace, and delete a message with the dropdown.\n"
+            "The older commands still work and need Manage Messages: `/set_auto_interval <channel> <delay_minutes>`, "
+            "`/list_auto_msgs` and `/delete_auto_msg <msg_id>`.\n\n"
             "**Announcements**\n"
             "- `/say` — open a panel: pick the channel, write the message, choose plain message or embed (with optional title and color), then send\n"
             "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
@@ -271,7 +271,7 @@ def _page_contents():
         (
             "🔧 Commands — staff & admins",
             "**Manage Messages**\n"
-            "`/add_auto_msg <channel> <message> [delay_minutes]` — add a message to a channel's pool\n"
+            "`/add_auto_msg` — panel to manage a channel's auto-message pool (add, set interval, delete)\n"
             "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
             "`/list_auto_msgs` — list pools, message IDs and intervals\n"
             "`/delete_auto_msg <msg_id>` — delete a pool message\n"
