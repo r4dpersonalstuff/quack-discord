@@ -882,14 +882,16 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
 
 async def _ai_request(system: str, msgs: list, images: list | None = None):
     """Try the providers in order. Return the first reply, or None."""
-    for i, cfg in enumerate(_AI_CHAIN):
+    failed = None
+    for cfg in _AI_CHAIN:
         if images and cfg[0] not in _AI_VISION:
             continue
         reply = await _ai_request_one(cfg, system, msgs, images)
         if reply:
-            if i:
-                print(f"AI fallback: {cfg[0]} answered after {_AI_CHAIN[0][0]} failed")
+            if failed:
+                print(f"AI fallback: {cfg[0]} answered after {failed} failed")
             return reply
+        failed = cfg[0]
     return None
 
 
@@ -1281,10 +1283,11 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     ref = message.reference.resolved if message.reference else None
     reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
 
-    # When the user replies to another member's message, give the AI that text
-    # so it can explain or answer questions about it.
+    # When the user replies to a message, give the AI that text so it can
+    # explain or answer questions about it. This includes a reply to the bot
+    # itself, because another member may not be in this user's history.
     quoted = None
-    if isinstance(ref, discord.Message) and ref.author.id != uid:
+    if isinstance(ref, discord.Message):
         quoted_body = (ref.content or "").strip()
         if quoted_body:
             quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
@@ -1300,10 +1303,12 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     lang = detect_lang(text)  # always "en" now
 
     # Images can come with the message itself or with the message the user
-    # replied to, so "what is this?" works on both.
-    images = await _image_urls(image_attachments(message) + image_attachments(ref))
+    # replied to, so "what is this?" works on both. Download them only when a
+    # provider in the chain can read an image.
+    attachments = image_attachments(message) + image_attachments(ref)
+    images = await _image_urls(attachments) if AI_VISION_READY else []
 
-    if not text and images:
+    if not text and attachments:
         text = "Describe this image."
 
     if not text:
@@ -1329,7 +1334,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         await _send(message, content, embed)
         return True
 
-    if images and not AI_VISION_READY:
+    if attachments and not AI_VISION_READY:
         await _send(message, "I can't look at images right now.", None)
         return True
 
