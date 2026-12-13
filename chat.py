@@ -724,6 +724,8 @@ _ai_last: dict[int, float] = {}
 _AI_PRESETS = {
     "groq": {"url": "https://api.groq.com/openai/v1/chat/completions",
              "key_env": "GROQ_API_KEY", "model": "openai/gpt-oss-120b"},
+    "gemini": {"url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+               "key_env": "GEMINI_API_KEY", "model": "gemini-3.8-flash"},
     "ollama": {"url": "http://localhost:11434/v1/chat/completions",
                "key_env": None, "model": "llama3.2"},
     "openai": {"url": "https://api.openai.com/v1/chat/completions",
@@ -743,7 +745,7 @@ def _ai_config():
 
     name = AI_PROVIDER if AI_PROVIDER in _AI_PRESETS else ""
     if not name:
-        for candidate in ("groq", "ollama", "anthropic", "openai"):
+        for candidate in ("groq", "gemini", "ollama", "anthropic", "openai"):
             key_env = _AI_PRESETS[candidate]["key_env"]
             if candidate == "ollama":
                 if OLLAMA_HOST:

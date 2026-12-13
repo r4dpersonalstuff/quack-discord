@@ -20,13 +20,14 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
 
 The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.
 
-Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `ollama`, `anthropic`, `openai`.
+Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`.
 
 | Variable | Meaning |
 | --- | --- |
-| `AI_PROVIDER` | Optional. Force one provider: `groq`, `ollama`, `openai`, `anthropic`. |
+| `AI_PROVIDER` | Optional. Force one provider: `groq`, `gemini`, `ollama`, `openai`, `anthropic`. |
 | `AI_MODEL` | Optional. Model name. Defaults to the model of the provider. |
 | `GROQ_API_KEY` | Groq key. Free. |
+| `GEMINI_API_KEY` | Google Gemini key. Free tier. |
 | `OLLAMA_HOST` | Ollama server address, for example `http://localhost:11434`. Free, no key. |
 | `ANTHROPIC_API_KEY` | Anthropic key. Paid. |
 | `OPENAI_API_KEY` | OpenAI key. Paid. |
@@ -42,6 +43,21 @@ Set one provider. If you set more than one, the bot uses the first one in this o
    GROQ_API_KEY=gsk_...
    ```
 4. Restart the bot.
+
+### Gemini (free tier)
+
+A Google AI Pro subscription covers the Gemini app only. API calls need a separate key.
+
+1. Open https://aistudio.google.com/apikey and create an API key.
+2. Set:
+   ```
+   GEMINI_API_KEY=your_key
+   ```
+3. Restart the bot. The startup log shows `AI: gemini gemini-3.8-flash`.
+
+Free tier models change over time. Check your limits at https://ai.google.dev/gemini-api/docs/rate-limits. To use a paid model, link Cloud Billing to the project.
+
+If `GROQ_API_KEY` is also set, Groq wins. Add `AI_PROVIDER=gemini` to force Gemini.
 
 ### Ollama (free, runs on your machine)
 
@@ -72,7 +88,7 @@ With Ollama, the value must be a model you pulled, for example `AI_MODEL=llama3.
 ```
 AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
 AI_API_KEY=your_key
-AI_MODEL=gemini-2.5-flash
+AI_MODEL=gemini-3.8-flash
 ```
 
 If a request fails, the bot prints the error and falls back to the normal replies.
