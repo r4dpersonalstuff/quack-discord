@@ -9,6 +9,16 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-13",
+        "title": "One settings panel, a settings audit log and editable auto messages",
+        "items": [
+            "**`/settings`** is now a private panel: pick a setting, pick a channel and the bot saves it straight away. The panel also shows the current posting limits and economy values.",
+            "**Clear Setting** removes a server-specific channel lock again, so members can use that command anywhere.",
+            "**Every channel and posting-limit change is copied to the mod-log channel** with the admin who made it and the old and new value.",
+            "**`/add_auto_msg`** now shows the **next post** time and can **edit** an existing message as well as add, delete and change the interval.",
+        ],
+    },
+    {
+        "version": "2026-12-13",
         "title": "Goodbye messages for members who leave",
         "items": [
             "**`/goodbye`** (Administrator) opens a panel to pick a channel and write a goodbye message that is posted when a member leaves.",
@@ -208,7 +218,8 @@ def _page_contents():
             "- `/market_limits` — private panel with the posting cooldown (default 24 h), max active posts (default 3) "
             "and listing expiry (default 14 days); **Change Limits** edits all three, **Reset to Defaults** asks once "
             "and then restores them; 0 turns a limit off\n"
-            "- `/settings` — show the current configuration\n"
+            "- `/settings` — private panel to set the channel of each setting, clear a lock, see the posting limits "
+            "and economy values, and open the limits panel; every change is copied to the mod-log channel\n"
             "- `/postremove <post_id>`, `/marketplaceban <user>`, `/marketplaceunban <user>` — moderation\n"
             "Live listings expire automatically; owners renew them from `/mypost`.",
         ),
@@ -222,7 +233,8 @@ def _page_contents():
             "**Auto messages** — a random message from a channel's pool is posted on an interval. "
             "`/add_auto_msg` opens one private panel: pick the channel, press **Add Message** to write a "
             "message (the first message of a new channel needs an interval, minimum 1 minute), press "
-            "**Change Interval** to change the pace, and delete a message with the dropdown.\n"
+            "**Change Interval** to change the pace, use the dropdowns to edit or delete a message, "
+            "and read the **next post** time in the panel.\n"
             "The older commands still work and need Manage Messages: `/set_auto_interval <channel> <delay_minutes>`, "
             "`/list_auto_msgs` and `/delete_auto_msg <msg_id>`.\n\n"
             "**Announcements**\n"
@@ -273,7 +285,7 @@ def _page_contents():
         (
             "🔧 Commands — staff & admins",
             "**Manage Messages**\n"
-            "`/add_auto_msg` — panel to manage a channel's auto-message pool (add, set interval, delete)\n"
+            "`/add_auto_msg` — panel to manage a channel's auto-message pool (add, edit, set interval, delete)\n"
             "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
             "`/list_auto_msgs` — list pools, message IDs and intervals\n"
             "`/delete_auto_msg <msg_id>` — delete a pool message\n"
@@ -295,11 +307,11 @@ def _page_contents():
             "`/set_server_info` — set the server description\n"
             "`/economy_config [work_cooldown_minutes] [work_min] [work_max] [bobux_cap]` — work cooldown, income and the `/bobux` cap\n"
             "`/setup_market` — post the marketplace panel\n"
-            "`/settings` — show the current configuration\n"
-            "`/set_channel <target> <channel>` — marketplace, leaderboard, shop and mod-log channels\n"
+            "`/settings` — panel to change a channel setting, clear a lock or open the posting limits\n"
+            "`/set_channel <target> <channel>` — the same channel settings from one command\n"
             "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
-            "`/welcome` — set the welcome message for new members",
+            "`/welcome` — set the welcome message for new members\n"
             "`/goodbye` — set the goodbye message for members who leave",
         ),
         (

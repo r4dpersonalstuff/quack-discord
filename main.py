@@ -30,6 +30,7 @@ from economy import (
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI
 )
 from guide import send_guide
+from panel import OwnerPanelView
 from shop import (
     migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
     send_manage_item_panel, get_shop_items
@@ -407,6 +408,20 @@ def get_auto_msg_pool(channel_id: int):
     return (sched[0] if sched else None), messages
 
 
+def get_auto_msg_next_run(channel_id: int):
+    """Return the next scheduled post time, or None."""
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT next_run FROM channel_schedules WHERE channel_id = ?", (channel_id,)
+        ).fetchone()
+    if not row or not row[0]:
+        return None
+    try:
+        return datetime.fromisoformat(row[0])
+    except ValueError:
+        return None
+
+
 def add_auto_msg(channel_id: int, message: str, delay_minutes=None):
     """Add one message to a pool. Keep the old interval when none is given."""
     with sqlite3.connect(DB_NAME) as conn:
@@ -454,6 +469,18 @@ def remove_auto_msg(msg_id: int):
             cursor.execute("DELETE FROM channel_schedules WHERE channel_id = ?", (channel_id,))
         conn.commit()
     return channel_id
+
+
+def update_auto_msg(msg_id: int, message: str):
+    """Replace the text of one message. Return False when the ID is unknown."""
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE auto_messages SET message = ? WHERE id = ?", (message, msg_id)
+        )
+        changed = cursor.rowcount
+        conn.commit()
+    return changed > 0
 
 
 class AutoMessageModal(discord.ui.Modal, title="Add an auto message"):
@@ -529,16 +556,46 @@ class AutoMessageIntervalModal(discord.ui.Modal, title="Change the interval"):
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
-class AutoMessagePanelView(discord.ui.View):
+class AutoMessageEditModal(discord.ui.Modal, title="Edit an auto message"):
+    def __init__(self, panel: "AutoMessagePanelView", msg_id: int, text: str):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.msg_id = msg_id
+        self.message_input = discord.ui.TextInput(
+            label="Message",
+            style=discord.TextStyle.paragraph,
+            default=text,
+            max_length=AUTO_MSG_MAX_LENGTH,
+        )
+        self.add_item(self.message_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        content = self.message_input.value.strip()
+        if not content:
+            return await interaction.response.send_message(
+                "The message cannot be empty.", ephemeral=True
+            )
+        if not update_auto_msg(self.msg_id, content):
+            return await interaction.response.send_message(
+                f"Auto-message `#{self.msg_id}` was not found.", ephemeral=True
+            )
+        self.panel.reload()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class AutoMessagePanelView(OwnerPanelView):
     """Panel to manage one channel's auto-message pool. Only the caller can use it."""
 
+    panel_title = "🔁 Auto messages"
+
     def __init__(self, author_id: int, channel_id: int):
-        super().__init__(timeout=600)
-        self.author_id = author_id
+        super().__init__(author_id, close_row=2)
         self.channel_id = channel_id
         self.delay = None
         self.messages = []
+        self.next_run = None
         self.delete_select = None
+        self.edit_select = None
 
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Channel of the auto-message pool",
@@ -552,24 +609,36 @@ class AutoMessagePanelView(discord.ui.View):
 
     def reload(self):
         self.delay, self.messages = get_auto_msg_pool(self.channel_id)
-        self.build_delete_select()
+        self.next_run = get_auto_msg_next_run(self.channel_id)
+        self.build_selects()
 
-    def build_delete_select(self):
-        if self.delete_select is not None:
-            self.remove_item(self.delete_select)
-            self.delete_select = None
-        if not self.messages:
-            return
-
+    def message_options(self):
         options = []
         for msg_id, text in self.messages[:25]:
             label = text.replace("\n", " ")[:80]
             options.append(discord.SelectOption(label=f"#{msg_id} {label}"[:100], value=str(msg_id)))
+        return options
+
+    def build_selects(self):
+        for attr in ("delete_select", "edit_select"):
+            select = getattr(self, attr)
+            if select is not None:
+                self.remove_item(select)
+                setattr(self, attr, None)
+        if not self.messages:
+            return
+
         self.delete_select = discord.ui.Select(
-            placeholder="Delete a message from the pool", options=options, row=1
+            placeholder="Delete a message from the pool", options=self.message_options(), row=1
         )
         self.delete_select.callback = self.delete_message
         self.add_item(self.delete_select)
+
+        self.edit_select = discord.ui.Select(
+            placeholder="Edit a message in the pool", options=self.message_options(), row=3
+        )
+        self.edit_select.callback = self.edit_message
+        self.add_item(self.edit_select)
 
     def panel_embed(self) -> discord.Embed:
         if self.delay:
@@ -587,27 +656,26 @@ class AutoMessagePanelView(discord.ui.View):
         else:
             pool = "*No messages yet.*"
 
+        if self.next_run:
+            next_post = f"<t:{int(self.next_run.timestamp())}:R>"
+        else:
+            next_post = "waiting for the first interval"
+
         embed = discord.Embed(
-            title="🔁 Auto messages",
+            title=self.panel_title,
             description=(
                 f"**Channel:** <#{self.channel_id}>\n"
                 f"**Interval:** {interval}\n"
+                f"**Next post:** {next_post}\n"
                 f"**Messages in the pool:** {len(self.messages)}\n\n"
-                "Every interval the bot posts one random message from the pool."
+                "Every interval the bot posts one random message from the pool. "
+                "Pick a message below to edit or delete it."
             ),
             color=discord.Color.blurple(),
         )
         embed.add_field(name="Pool", value=pool, inline=False)
         embed.set_footer(text="Only this moderator can use this panel.")
         return embed
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.author_id:
-            return True
-        await interaction.response.send_message(
-            "This panel belongs to another moderator.", ephemeral=True
-        )
-        return False
 
     async def pick_channel(self, interaction: discord.Interaction):
         self.channel_id = int(self.channel_select.values[0].id)
@@ -623,6 +691,15 @@ class AutoMessagePanelView(discord.ui.View):
         self.reload()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
+    async def edit_message(self, interaction: discord.Interaction):
+        msg_id = int(self.edit_select.values[0])
+        text = next((text for mid, text in self.messages if mid == msg_id), None)
+        if text is None:
+            return await interaction.response.send_message(
+                f"Auto-message `#{msg_id}` was not found.", ephemeral=True
+            )
+        await interaction.response.send_modal(AutoMessageEditModal(self, msg_id, text))
+
     @discord.ui.button(label="Add Message", style=discord.ButtonStyle.primary, row=2)
     async def add_message(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AutoMessageModal(self))
@@ -630,12 +707,6 @@ class AutoMessagePanelView(discord.ui.View):
     @discord.ui.button(label="Change Interval", style=discord.ButtonStyle.secondary, row=2)
     async def change_interval(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AutoMessageIntervalModal(self))
-
-    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger, row=2)
-    async def close_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        done = discord.Embed(title="🔁 Auto messages", color=discord.Color.red())
-        done.description = "Panel closed."
-        await interaction.response.edit_message(embed=done, view=None)
 
 
 @bot.tree.command(name="add_auto_msg", description="Open the panel for a channel's auto-message pool")
@@ -1131,6 +1202,23 @@ async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
         await channel.send(embed=embed)
     except Exception as e:
         print(f"Failed to send to the mod-log channel {channel_id}: {e}")
+
+
+async def log_setting_change(interaction: discord.Interaction, title: str, changes):
+    """Catat perubahan setelan ke mod-log, kalau channel-nya sudah diatur."""
+    audit = discord.Embed(
+        title=title,
+        color=discord.Color.orange(),
+        timestamp=discord.utils.utcnow()
+    )
+    audit.add_field(
+        name="Changed by",
+        value=f"{interaction.user.mention} (`{interaction.user.id}`)",
+        inline=False
+    )
+    for name, value in changes:
+        audit.add_field(name=name, value=value, inline=False)
+    await send_mod_log(interaction, audit)
 
 
 @bot.tree.command(name="bobux", description="Give Bobux to a member (moderator only)")
@@ -1658,49 +1746,154 @@ async def market_search_command(interaction: discord.Interaction, skill: str = N
 
 
 # CONFIG
-@bot.tree.command(name="settings", description="Show Marketplace configuration status")
-@staff_only(administrator=True)
-async def settings_command(interaction: discord.Interaction):
-    review_id = get_setting("POST_REVIEW_CHANNEL_ID")
-    lfd_id = get_setting("LFD_CHANNEL_ID")
-    fhd_id = get_setting("FHD_CHANNEL_ID")
-    leaderboard_id = get_guild_setting(interaction.guild.id, LEADERBOARD_CHANNEL_KEY)
-    shop_id = get_guild_setting(interaction.guild.id, SHOP_CHANNEL_KEY)
-    mod_log_id = get_guild_setting(interaction.guild.id, MOD_LOG_CHANNEL_KEY)
-    trivia_reminder_id = get_guild_setting(interaction.guild.id, TRIVIA_REMINDER_CHANNEL_KEY)
+SETTING_TARGETS = (
+    {"key": "POST_REVIEW_CHANNEL_ID", "label": "Post Review Channel", "guild_scoped": False},
+    {"key": "LFD_CHANNEL_ID", "label": "LFD Channel (Sell Services)", "guild_scoped": False},
+    {"key": "FHD_CHANNEL_ID", "label": "FHD Channel (Buy / Hire)", "guild_scoped": False},
+    {"key": LEADERBOARD_CHANNEL_KEY, "label": "Leaderboard Channel", "guild_scoped": True},
+    {"key": SHOP_CHANNEL_KEY, "label": "Shop Channel", "guild_scoped": True},
+    {"key": MOD_LOG_CHANNEL_KEY, "label": "Mod Log Channel", "guild_scoped": True},
+    {"key": TRIVIA_REMINDER_CHANNEL_KEY, "label": "Trivia Reminder Channel", "guild_scoped": True},
+)
 
-    def get_status(ch_id):
-        return f"<#{ch_id}>" if ch_id else "Not Set"
 
-    leaderboard_status = get_status(leaderboard_id) if leaderboard_id else "Not Set (allowed everywhere)"
+def get_setting_target_value(guild_id: int, spec: dict) -> int:
+    if spec["guild_scoped"]:
+        return get_guild_setting(guild_id, spec["key"])
+    return get_setting(spec["key"])
 
-    embed = discord.Embed(
-        title=f"Server config for {interaction.guild.name}",
-        color=discord.Color.dark_theme()
-    )
-    embed.description = (
+
+def format_setting_value(value: int) -> str:
+    return f"<#{value}>" if value else "Not Set"
+
+
+def build_settings_summary(guild_id: int) -> str:
+    values = {spec["key"]: get_setting_target_value(guild_id, spec) for spec in SETTING_TARGETS}
+
+    def status(key, empty="Not Set"):
+        value = values.get(key)
+        return f"<#{value}>" if value else empty
+
+    return (
         "Post Review Channel\n"
-        f"Channels: {get_status(review_id)}\n\n"
+        f"Channels: {status('POST_REVIEW_CHANNEL_ID')}\n\n"
         "LFD Channel (Sell Services)\n"
-        f"Channels: {get_status(lfd_id)}\n\n"
+        f"Channels: {status('LFD_CHANNEL_ID')}\n\n"
         "FHD Channel (Buy / Hire)\n"
-        f"Channels: {get_status(fhd_id)}\n\n"
+        f"Channels: {status('FHD_CHANNEL_ID')}\n\n"
         "Leaderboard Channel (/leaderboard)\n"
-        f"Channels: {leaderboard_status}\n\n"
+        f"Channels: {status(LEADERBOARD_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
         "Shop Channel (/shop, /buy)\n"
-        f"Channels: {get_status(shop_id) if shop_id else 'Not Set (allowed everywhere)'}\n\n"
-        "Mod Log Channel (/bobux audit)\n"
-        f"Channels: {get_status(mod_log_id) if mod_log_id else 'Not Set (no audit log)'}\n\n"
+        f"Channels: {status(SHOP_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
+        "Mod Log Channel (/bobux audit, setting changes)\n"
+        f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
-        f"Channels: {get_status(trivia_reminder_id) if trivia_reminder_id else 'Not Set (event channel)'}\n\n"
+        f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
         "Posting Limits (change with /market_limits)\n"
         f"{format_market_limits()}\n\n"
         "Economy (change with /economy_config)\n"
-        f"{format_work_config(interaction.guild.id)}\n"
-        f"Bobux grant cap: {format_bobux_cap(interaction.guild.id)}"
+        f"{format_work_config(guild_id)}\n"
+        f"Bobux grant cap: {format_bobux_cap(guild_id)}"
     )
-    embed.set_footer(text="Use /set_channel and /economy_config to change the configuration.")
-    await interaction.response.send_message(embed=embed)
+
+
+class SettingsPanelView(OwnerPanelView):
+    """Panel to change the channel settings of this server. Only the caller can use it."""
+
+    panel_title = "⚙️ Server settings"
+
+    def __init__(self, author_id: int, guild_id: int):
+        super().__init__(author_id, close_row=2)
+        self.guild_id = guild_id
+        self.target = SETTING_TARGETS[0]["key"]
+
+        self.target_select = discord.ui.Select(
+            placeholder="Setting to change",
+            options=[
+                discord.SelectOption(label=spec["label"], value=spec["key"])
+                for spec in SETTING_TARGETS
+            ],
+            row=0,
+        )
+        self.target_select.callback = self.pick_target
+        self.add_item(self.target_select)
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Pick a channel to save it",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            row=1,
+        )
+        self.channel_select.callback = self.assign_channel
+        self.add_item(self.channel_select)
+        self.refresh_clear_button()
+
+    def current_spec(self) -> dict:
+        return next(spec for spec in SETTING_TARGETS if spec["key"] == self.target)
+
+    def panel_embed(self) -> discord.Embed:
+        spec = self.current_spec()
+        current = format_setting_value(get_setting_target_value(self.guild_id, spec))
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=(
+                f"{build_settings_summary(self.guild_id)}\n\n"
+                f"**Selected setting:** {spec['label']}\n"
+                f"**Current value:** {current}\n\n"
+                "Pick the setting, then pick a channel below to save it."
+            ),
+            color=discord.Color.dark_theme(),
+        )
+        embed.set_footer(
+            text="Only this admin can use this panel. Every change is sent to the mod-log channel."
+        )
+        return embed
+
+    def refresh_clear_button(self):
+        self.clear_button.disabled = not self.current_spec()["guild_scoped"]
+
+    async def pick_target(self, interaction: discord.Interaction):
+        self.target = self.target_select.values[0]
+        self.refresh_clear_button()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def assign_channel(self, interaction: discord.Interaction):
+        spec = self.current_spec()
+        channel_id = int(self.channel_select.values[0].id)
+        if spec["guild_scoped"]:
+            set_guild_setting(self.guild_id, spec["key"], channel_id)
+        else:
+            set_setting(spec["key"], channel_id)
+        await log_setting_change(
+            interaction, "Server setting changed",
+            [(spec["label"], f"Set to <#{channel_id}>")]
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Posting Limits", style=discord.ButtonStyle.primary, row=2)
+    async def posting_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = MarketLimitsPanelView(self.author_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+    @discord.ui.button(label="Clear Setting", style=discord.ButtonStyle.secondary, row=2)
+    async def clear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        spec = self.current_spec()
+        if not spec["guild_scoped"]:
+            return await interaction.response.send_message(
+                "This setting needs a channel. Pick a guild-scoped setting to clear one.",
+                ephemeral=True
+            )
+        set_guild_setting(self.guild_id, spec["key"], 0)
+        await log_setting_change(
+            interaction, "Server setting cleared", [(spec["label"], "Cleared")]
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+
+@bot.tree.command(name="settings", description="Open the panel for server channel settings")
+@staff_only(administrator=True)
+async def settings_command(interaction: discord.Interaction):
+    view = SettingsPanelView(interaction.user.id, interaction.guild.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="set_channel", description="Set a target channel for the Marketplace, leaderboard or shop")
@@ -1752,9 +1945,14 @@ async def set_channel_command(interaction: discord.Interaction, target: str, cha
             "LEADERBOARD_CHANNEL_ID": f"{name} lock cleared. Members can use /leaderboard in any channel again.",
             TRIVIA_REMINDER_CHANNEL_KEY: f"{name} cleared. Trivia reminders will be posted in the event channel.",
         }
+        await log_setting_change(interaction, "Server setting cleared", [(name, "Cleared")])
         return await interaction.response.send_message(
             cleared.get(target, f"{name} lock cleared.")
         )
+    await log_setting_change(
+        interaction, "Server setting changed",
+        [(name, f"Set to {channel.mention} (`{channel.id}`)")]
+    )
     await interaction.response.send_message(
         f"{name} has been successfully set to {channel.mention} (`{channel.id}`)."
     )
@@ -1821,21 +2019,31 @@ class MarketLimitsModal(discord.ui.Modal, title="Marketplace posting limits"):
                 )
             new_values.append(int(text))
 
+        changes = []
         for spec, value in zip(MARKET_LIMIT_FIELDS, new_values):
-            if value is not None:
-                set_setting(spec["key"], value)
+            if value is None:
+                continue
+            before = get_market_limit_value(spec)
+            if before == value:
+                continue
+            set_setting(spec["key"], value)
+            changes.append((spec["label"], f"`{before}` → `{value}` {spec['unit']}"))
+
+        if changes:
+            await log_setting_change(interaction, "Marketplace limits changed", changes)
 
         self.panel.confirm_reset = False
         self.panel.refresh_buttons()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
-class MarketLimitsPanelView(discord.ui.View):
+class MarketLimitsPanelView(OwnerPanelView):
     """Setup panel for marketplace posting limits. Only the caller can use it."""
 
+    panel_title = "🛒 Marketplace posting limits"
+
     def __init__(self, author_id: int):
-        super().__init__(timeout=600)
-        self.author_id = author_id
+        super().__init__(author_id, close_row=1)
         self.confirm_reset = False
 
     def panel_embed(self) -> discord.Embed:
@@ -1864,14 +2072,6 @@ class MarketLimitsPanelView(discord.ui.View):
             discord.ButtonStyle.danger if self.confirm_reset else discord.ButtonStyle.secondary
         )
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.author_id:
-            return True
-        await interaction.response.send_message(
-            "This panel belongs to another admin.", ephemeral=True
-        )
-        return False
-
     @discord.ui.button(label="Change Limits", style=discord.ButtonStyle.primary)
     async def change_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.confirm_reset = False
@@ -1886,17 +2086,17 @@ class MarketLimitsPanelView(discord.ui.View):
             return await interaction.response.edit_message(
                 embed=self.panel_embed(), view=self
             )
+        before = {spec["key"]: get_market_limit_value(spec) for spec in MARKET_LIMIT_FIELDS}
         for spec in MARKET_LIMIT_FIELDS:
             set_setting(spec["key"], spec["default"])
+        changes = [
+            (spec["label"], f"`{before[spec['key']]}` → `{spec['default']}` {spec['unit']}")
+            for spec in MARKET_LIMIT_FIELDS if before[spec["key"]] != spec["default"]
+        ] or [("Result", "All limits were already at their default values.")]
+        await log_setting_change(interaction, "Marketplace limits reset", changes)
         self.confirm_reset = False
         self.refresh_buttons()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
-
-    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger)
-    async def close_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        done = discord.Embed(title="🛒 Marketplace posting limits", color=discord.Color.red())
-        done.description = "Panel closed."
-        await interaction.response.edit_message(embed=done, view=None)
 
 
 @bot.tree.command(name="market_limits", description="Open the panel for marketplace posting limits")
