@@ -836,14 +836,20 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
     )
 
 
-async def ask_ai(message: discord.Message, text: str):
+async def ask_ai(message: discord.Message, text: str, quoted: str | None = None):
     key = (message.channel.id, message.author.id)
     now = time.time()
     hist = [h for h in _history.get(key, []) if now - h[2] < 600][-6:]
     while hist and hist[0][0] != "user":
         hist.pop(0)
     msgs = [{"role": r, "content": c} for r, c, _ in hist]
-    msgs.append({"role": "user", "content": f"{message.author.display_name}: {text}"})
+    prompt = f"{message.author.display_name}: {text}"
+    if quoted:
+        prompt = (
+            f"[Message that {message.author.display_name} replied to]\n{quoted}\n\n"
+            f"[What {message.author.display_name} says now]\n{prompt}"
+        )
+    msgs.append({"role": "user", "content": prompt})
     reply = (await _ai_request(_ai_system_prompt(message.guild), msgs) or "").strip()
     if not reply:
         return None
@@ -1193,6 +1199,14 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     ref = message.reference.resolved if message.reference else None
     reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
 
+    # When the user replies to another member's message, give the AI that text
+    # so it can explain or answer questions about it.
+    quoted = None
+    if isinstance(ref, discord.Message) and ref.author.id != uid:
+        quoted_body = (ref.content or "").strip()
+        if quoted_body:
+            quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
+
     if not (explicit_mention or called_by_name or reply_to_bot):
         return False
 
@@ -1230,7 +1244,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
             async with message.channel.typing():
-                ai_reply = await ask_ai(message, text)
+                ai_reply = await ask_ai(message, text, quoted)
             if ai_reply:
                 await _send(message, ai_reply, None)
                 return True
