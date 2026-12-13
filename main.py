@@ -163,10 +163,11 @@ def init_db():
 init_db()
 
 
-def staff_only(**perms):
+def staff_only():
+    """Mark a moderator command. Manage Messages opens every one of them."""
     def decorator(func):
-        func = app_commands.default_permissions(**perms)(func)
-        func = app_commands.checks.has_permissions(**perms)(func)
+        func = app_commands.default_permissions(manage_messages=True)(func)
+        func = app_commands.checks.has_permissions(manage_messages=True)(func)
         func = app_commands.guild_only()(func)
         return func
     return decorator
@@ -713,14 +714,14 @@ class AutoMessagePanelView(OwnerPanelView):
 
 
 @bot.tree.command(name="add_auto_msg", description="Open the panel for a channel's auto-message pool")
-@staff_only(manage_messages=True)
+@staff_only()
 async def add_auto_msg_panel(interaction: discord.Interaction):
     view = AutoMessagePanelView(interaction.user.id, interaction.channel.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="set_auto_interval", description="Change recurring interval delay for a channel")
-@staff_only(manage_messages=True)
+@staff_only()
 @discord.app_commands.describe(channel="Target channel", delay_minutes="Interval delay in minutes")
 async def set_auto_interval(interaction: discord.Interaction, channel: discord.TextChannel, delay_minutes: int):
     if delay_minutes < 1:
@@ -742,7 +743,7 @@ async def set_auto_interval(interaction: discord.Interaction, channel: discord.T
 
 
 @bot.tree.command(name="list_auto_msgs", description="View active recurring automated message pools")
-@staff_only(manage_messages=True)
+@staff_only()
 async def list_auto_msgs(interaction: discord.Interaction):
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -766,7 +767,7 @@ async def list_auto_msgs(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="delete_auto_msg", description="Delete an automated message from pool by ID")
-@staff_only(manage_messages=True)
+@staff_only()
 async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -1023,14 +1024,14 @@ class SayPanelView(discord.ui.View):
 
 
 @bot.tree.command(name="say", description="Open a panel to send a custom message to a channel")
-@staff_only(manage_messages=True)
+@staff_only()
 async def say_custom(interaction: discord.Interaction):
     view = SayPanelView(interaction.user.id, interaction.channel.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
-@staff_only(manage_messages=True)
+@staff_only()
 async def devlog_command(interaction: discord.Interaction, version: str, title: str, changes: str, channel: discord.TextChannel):
     embed = discord.Embed(title=f"Devlog [{version}]: {title}", description=changes, color=discord.Color.blue(), timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
@@ -1081,7 +1082,7 @@ async def serverinfo_command(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="set_server_info", description="Set the server description the bot shows to members")
-@staff_only(administrator=True)
+@staff_only()
 async def set_server_info_command(interaction: discord.Interaction):
     await interaction.response.send_modal(ServerInfoModal(get_text_setting(SERVER_INFO_KEY)))
 
@@ -1145,7 +1146,7 @@ async def badge_command(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="xp", description="Give XP to a member (moderator only)")
-@staff_only(manage_messages=True)
+@staff_only()
 @discord.app_commands.describe(user="Member who receives the XP", amount="Amount of XP to give")
 async def xp_command(interaction: discord.Interaction, user: discord.Member, amount: int):
     if amount < 1:
@@ -1225,7 +1226,7 @@ async def log_setting_change(interaction: discord.Interaction, title: str, chang
 
 
 @bot.tree.command(name="bobux", description="Give Bobux to a member (moderator only)")
-@staff_only(manage_messages=True)
+@staff_only()
 @discord.app_commands.describe(user="Member who receives the Bobux", amount="Amount of Bobux to give")
 async def bobux_command(interaction: discord.Interaction, user: discord.Member, amount: int):
     if amount < 1:
@@ -1335,19 +1336,19 @@ async def inventory_command(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="set_item", description="Open a panel to create a new shop item")
-@staff_only(administrator=True)
+@staff_only()
 async def set_item_command(interaction: discord.Interaction):
     await send_set_item_panel(interaction)
 
 
 @bot.tree.command(name="manage_item", description="Open a panel to change or remove a shop item")
-@staff_only(administrator=True)
+@staff_only()
 async def manage_item_command(interaction: discord.Interaction):
     await send_manage_item_panel(interaction)
 
 
 @bot.tree.command(name="level_reward", description="Set the role a level gives, or remove that reward")
-@staff_only(administrator=True)
+@staff_only()
 @discord.app_commands.describe(
     level="Level that gives the role",
     role="Role to give; leave this empty to remove the reward for that level"
@@ -1389,13 +1390,13 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
 
 
 @bot.tree.command(name="level_rewards", description="See the roles this server gives for levels")
-@staff_only(administrator=True)
+@staff_only()
 async def level_rewards_command(interaction: discord.Interaction):
     await send_level_rewards_panel(interaction)
 
 
 @bot.tree.command(name="apply_level_rewards", description="Give level roles to members who already reached the level")
-@staff_only(administrator=True)
+@staff_only()
 async def apply_level_rewards_command(interaction: discord.Interaction):
     rewards = get_level_rewards(interaction.guild.id)
     if not rewards:
@@ -1432,19 +1433,19 @@ async def blackjack_command(interaction: discord.Interaction, bet: int):
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")
-@staff_only(manage_messages=True)
+@staff_only()
 async def trivia_command(interaction: discord.Interaction):
     await send_trivia_panel(interaction)
 
 
-@bot.tree.command(name="welcome", description="Set the welcome message for new members (admin only)")
-@staff_only(administrator=True)
+@bot.tree.command(name="welcome", description="Set the welcome message for new members (moderator only)")
+@staff_only()
 async def welcome_command(interaction: discord.Interaction):
     await send_welcome_panel(interaction)
 
 
-@bot.tree.command(name="goodbye", description="Set the goodbye message for members who leave (admin only)")
-@staff_only(administrator=True)
+@bot.tree.command(name="goodbye", description="Set the goodbye message for members who leave (moderator only)")
+@staff_only()
 async def goodbye_command(interaction: discord.Interaction):
     await send_goodbye_panel(interaction)
 
@@ -1587,7 +1588,7 @@ class EconomyConfigPanelView(OwnerPanelView):
             color=discord.Color.gold(),
         )
         embed.set_footer(
-            text="Only this admin can use this panel. Every change is sent to the mod-log channel."
+            text="Only this moderator can use this panel. Every change is sent to the mod-log channel."
         )
         return embed
 
@@ -1631,7 +1632,7 @@ class EconomyConfigPanelView(OwnerPanelView):
 
 
 @bot.tree.command(name="economy_config", description="Open the panel for work cooldown, income and the /bobux cap")
-@staff_only(administrator=True)
+@staff_only()
 async def economy_config_command(interaction: discord.Interaction):
     view = EconomyConfigPanelView(interaction.user.id, interaction.guild.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
@@ -1802,14 +1803,14 @@ class RolePickerModal(discord.ui.Modal, title="Setup Role Picker"):
 
 
 @bot.tree.command(name="rolepicker", description="Create a role picker embed with interactive form & dropdown")
-@staff_only(manage_roles=True)
+@staff_only()
 async def rolepicker_command(interaction: discord.Interaction):
     await interaction.response.send_modal(RolePickerModal())
 
 
 # MARKETPLACE SETUP & MODERATION
 @bot.tree.command(name="setup_market", description="Setup the Marketplace panel embed in the current channel")
-@staff_only(administrator=True)
+@staff_only()
 async def setup_market_command(interaction: discord.Interaction):
     embed = discord.Embed(
         title=MARKET_PANEL_TITLE,
@@ -1822,7 +1823,7 @@ async def setup_market_command(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="marketplaceban", description="Ban a user from accessing Marketplace channels")
-@staff_only(manage_roles=True)
+@staff_only()
 @discord.app_commands.describe(user="Target user to ban", reason="Reason for marketplace ban")
 async def marketplaceban_command(interaction: discord.Interaction, user: discord.Member, reason: str = "Violation of marketplace rules"):
     lfd_id = get_setting("LFD_CHANNEL_ID")
@@ -1855,14 +1856,14 @@ async def marketplaceban_command(interaction: discord.Interaction, user: discord
 
 
 @bot.tree.command(name="postremove", description="Remove a marketplace post by ID with a reason prompt")
-@staff_only(manage_messages=True)
+@staff_only()
 @discord.app_commands.describe(post_id="ID of the post to remove")
 async def postremove_command(interaction: discord.Interaction, post_id: int):
     await interaction.response.send_modal(RemovePostModal(post_id))
 
 
 @bot.tree.command(name="marketplaceunban", description="Restore a user's access to the Marketplace channels")
-@staff_only(manage_roles=True)
+@staff_only()
 @discord.app_commands.describe(user="Target user to unban")
 async def marketplaceunban_command(interaction: discord.Interaction, user: discord.Member):
     lfd_id = get_setting("LFD_CHANNEL_ID")
@@ -2021,7 +2022,7 @@ class ChannelSettingsPanelView(OwnerPanelView):
             color=discord.Color.dark_theme(),
         )
         embed.set_footer(
-            text="Only this admin can use this panel. Every change is sent to the mod-log channel."
+            text="Only this moderator can use this panel. Every change is sent to the mod-log channel."
         )
         return embed
 
@@ -2076,14 +2077,14 @@ class SettingsPanelView(ChannelSettingsPanelView):
 
 
 @bot.tree.command(name="settings", description="Open the panel for server channel settings")
-@staff_only(administrator=True)
+@staff_only()
 async def settings_command(interaction: discord.Interaction):
     view = SettingsPanelView(interaction.user.id, interaction.guild.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="set_channel", description="Open the panel for channel settings")
-@staff_only(administrator=True)
+@staff_only()
 async def set_channel_command(interaction: discord.Interaction):
     view = ChannelSettingsPanelView(interaction.user.id, interaction.guild.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
@@ -2194,7 +2195,7 @@ class MarketLimitsPanelView(OwnerPanelView):
             description=text,
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text="Only this admin can use this panel.")
+        embed.set_footer(text="Only this moderator can use this panel.")
         return embed
 
     def refresh_buttons(self):
@@ -2231,7 +2232,7 @@ class MarketLimitsPanelView(OwnerPanelView):
 
 
 @bot.tree.command(name="market_limits", description="Open the panel for marketplace posting limits")
-@staff_only(administrator=True)
+@staff_only()
 async def market_limits_command(interaction: discord.Interaction):
     view = MarketLimitsPanelView(interaction.user.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)

@@ -9,12 +9,20 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-13",
+        "title": "One permission for every moderator command",
+        "items": [
+            "**Manage Messages now opens every moderator command.** Commands that used to need Administrator or Manage Roles, such as `/welcome`, `/settings`, `/level_reward` and `/rolepicker`, use the same check as the rest.",
+            "Members with that permission see every moderator command in the command list. The setup panels are still private: only the person who opened a panel can use it.",
+        ],
+    },
+    {
+        "version": "2026-12-13",
         "title": "Economy settings and channel settings are now panels",
         "items": [
             "**`/economy_config`** is now a private panel like the others: **Change Values** edits the work cooldown, the income range and the `/bobux` cap in one form, and **Reset to Defaults** asks once before it restores them.",
             "Every value is checked before it is saved: whole numbers only, the cooldown stops at 10,080 minutes, income at 100,000 and the cap at 1,000,000. The minimum income cannot pass the maximum.",
             "**`/set_channel`** is now a private panel too: pick the setting, pick a channel, or press **Clear Setting**. `/settings` opens the same controls together with the posting limits and economy values.",
-            "Every economy and channel change is copied to the mod-log channel with the admin and the old and new value.",
+            "Every economy and channel change is copied to the mod-log channel with the moderator and the old and new value.",
         ],
     },
     {
@@ -23,7 +31,7 @@ UPDATES = [
         "items": [
             "**`/settings`** is now a private panel: pick a setting, pick a channel and the bot saves it straight away. The panel also shows the current posting limits and economy values.",
             "**Clear Setting** removes a server-specific channel lock again, so members can use that command anywhere.",
-            "**Every channel and posting-limit change is copied to the mod-log channel** with the admin who made it and the old and new value.",
+            "**Every channel and posting-limit change is copied to the mod-log channel** with the moderator who made it and the old and new value.",
             "**`/add_auto_msg`** now shows the **next post** time and can **edit** an existing message as well as add, delete and change the interval.",
         ],
     },
@@ -31,7 +39,7 @@ UPDATES = [
         "version": "2026-12-13",
         "title": "Goodbye messages for members who leave",
         "items": [
-            "**`/goodbye`** (Administrator) opens a panel to pick a channel and write a goodbye message that is posted when a member leaves.",
+            "**`/goodbye`** (Manage Messages) opens a panel to pick a channel and write a goodbye message that is posted when a member leaves.",
             "The goodbye message uses the same variables as the welcome message: `{user}`, `{name}`, `{server}` and `{member_count}`.",
             "The panel has **Edit Message**, **Turn On / Off** and **Send Test** buttons, the same as `/welcome`.",
         ],
@@ -40,7 +48,7 @@ UPDATES = [
         "version": "2026-12-13",
         "title": "Welcome messages for new members",
         "items": [
-            "**`/welcome`** (Administrator) opens a panel to pick a channel and write a welcome message for new members.",
+            "**`/welcome`** (Manage Messages) opens a panel to pick a channel and write a welcome message for new members.",
             "The message can use `{user}`, `{name}`, `{server}` and `{member_count}`; the panel has **Edit Message**, **Turn On / Off** and **Send Test** buttons.",
             "The bot now asks for the **Server Members Intent**, so turn it on in the Discord developer portal before members can get a welcome message.",
         ],
@@ -59,13 +67,13 @@ UPDATES = [
         "version": "2026-12-10",
         "title": "Level rewards, blackjack & a fix for big shops",
         "items": [
-            "**`/level_reward <level> [role]`** (Administrator) gives a role when a member reaches a level. Leave the role out to remove that reward.",
+            "**`/level_reward <level> [role]`** (Manage Messages) gives a role when a member reaches a level. Leave the role out to remove that reward.",
             "Members get the role on the next level up, plus every reward for a lower level they do not have yet. The bot's role must be above the reward role.",
-            "**`/level_rewards`** (Administrator) lists every reward in the server, 10 per page.",
-            "**`/apply_level_rewards`** (Administrator) gives the roles to members who already passed a level, so an old reward reaches them without another level up.",
+            "**`/level_rewards`** (Manage Messages) lists every reward in the server, 10 per page.",
+            "**`/apply_level_rewards`** (Manage Messages) gives the roles to members who already passed a level, so an old reward reaches them without another level up.",
             "**`/blackjack <bet>`** plays one hand against the dealer for 10 to 100,000 Bobux: **Hit** takes a card, **Stand** ends your turn. A win pays double and a natural blackjack pays 3:2.",
             "If a blackjack hand times out, the bet comes back and the message says so.",
-            "**`/manage_item`** now pages through 25 items at a time, so admins can reach every item in a large shop.",
+            "**`/manage_item`** now pages through 25 items at a time, so moderators can reach every item in a large shop.",
         ],
     },
     {
@@ -98,7 +106,7 @@ UPDATES = [
         "items": [
             "**Bobux economy** is live: `/balance`, `/daily`, `/work`, `/pay` — balances are tracked per member, per server.",
             "**`/leaderboard`** lists the top 10 richest members as a normal (non-ephemeral) message, with medals for the top 3.",
-            "**`/economy_config`** (admin) sets the work cooldown and income range for the server.",
+            "**`/economy_config`** (Manage Messages) sets the work cooldown and income range for the server.",
             "**Per-server settings**: the leaderboard channel no longer leaks between servers, and economy settings are stored per server.",
             "**`/guide`** is here: this paged guide covers every system, command and interactive panel.",
         ],
@@ -161,11 +169,11 @@ def _page_contents():
             "**`/xp <user> <amount>`** (Manage Messages) grants XP by hand; it rolls levels for you, so a large "
             "amount can skip several levels at once.\n\n"
             "**Level rewards**\n"
-            "`/level_reward <level> [role]` (Administrator) links a role to a level; leave the role out to "
+            "`/level_reward <level> [role]` (Manage Messages) links a role to a level; leave the role out to "
             "remove that reward. A member who reaches the level gets the role, and also every reward for a "
             "lower level they do not have yet. The bot's own role must be above the reward role.\n"
-            "`/level_rewards` (Administrator) shows every reward for this server, 10 per page.\n"
-            "`/apply_level_rewards` (Administrator) gives the roles to members who already reached the "
+            "`/level_rewards` (Manage Messages) shows every reward for this server, 10 per page.\n"
+            "`/apply_level_rewards` (Manage Messages) gives the roles to members who already reached the "
             "level, so nobody misses an older reward. Safe to run more than once.",
         ),
         (
@@ -177,7 +185,7 @@ def _page_contents():
             f"- `/daily` — **250 {CURRENCY}** base, +50 per streak day, up to a 30-day streak. Claim again within "
             "48 hours to keep the streak, otherwise it restarts at day 1. Milestones pay extra: "
             f"**+250 {CURRENCY}** at day 7 and **+1,000 {CURRENCY}** at day 30. Cooldown 24 hours.\n"
-            f"- `/work` — a random shift of **50-150 {CURRENCY}** with a 30-minute cooldown (defaults, admin-adjustable).\n\n"
+            f"- `/work` — a random shift of **50-150 {CURRENCY}** with a 30-minute cooldown (defaults, moderator-adjustable).\n\n"
             "**Using it**\n"
             "- `/balance [user]` — your balance, badge and who someone else is.\n"
             "- `/pay <user> <amount>` — 1 to 1,000,000. You cannot pay yourself or a bot, and an amount above your "
@@ -189,20 +197,20 @@ def _page_contents():
             "- `/shop` — the catalogue, paged with **Previous**/**Next** (5 items per page); only you can flip the pages.\n"
             "- `/buy <item>` — deducts the price and adds the item to your inventory, in one transaction.\n"
             "- `/inventory` — everything you own, with the effects each item grants.\n"
-            "- `/set_item` (Administrator) — a panel to create a shop item: name, price, optional perks, "
+            "- `/set_item` (Manage Messages) — a panel to create a shop item: name, price, optional perks, "
             "optional effects (a badge and XP or work-income bonuses up to 100%), and an optional role to sell.\n"
-            "- `/manage_item` (Administrator) — a panel to change the details, effects or role of an existing item, "
+            "- `/manage_item` (Manage Messages) — a panel to change the details, effects or role of an existing item, "
             "or to remove it. The item ID never changes, so old purchases keep their name.\n\n"
             "**Item effects**\n"
             "Items can grant a **badge** shown on your rank card and in `/balance`, plus a permanent bonus to "
             "XP per message or `/work` income. Effects stack by taking the highest value, so buying the same item "
             "again raises its quantity but not its bonus.\n\n"
-            "**Role items** — an admin can link a Discord role to an item. `/buy` then gives the buyer that role "
+            "**Role items** — a moderator can link a Discord role to an item. `/buy` then gives the buyer that role "
             "straight away, and `/shop` shows the role under the item. The bot's own role must be above the sold "
             "role in the server role list.\n\n"
             "**`/leaderboard`** — paged top 100 balances above zero, 10 per page, medals for the top 3, shown "
             "publicly. When staff set a leaderboard channel the command only works there; otherwise it works everywhere.\n\n"
-            "**`/economy_config`** (Administrator) — a private panel, saved per server and all values validated:\n"
+            "**`/economy_config`** (Manage Messages) — a private panel, saved per server and all values validated:\n"
             "- press **Change Values** to edit all four values in one form; an empty box keeps the current value\n"
             "- **Work cooldown** in minutes — 0 disables it, maximum 10,080 (7 days)\n"
             "- **Minimum** and **Maximum income** — up to 100,000 each; the minimum cannot be higher than the maximum\n"
@@ -237,10 +245,10 @@ def _page_contents():
         ),
         (
             "🧩 Roles, automation & announcements",
-            "**Role picker** — `/rolepicker` (Manage Roles) opens a two-step wizard: title, description and an optional "
+            "**Role picker** — `/rolepicker` (Manage Messages) opens a two-step wizard: title, description and an optional "
             "image, then up to 25 roles plus the destination channel. **Send Role Picker** posts a panel whose dropdown "
             "lets members add or remove those roles themselves.\n\n"
-            "**Server info** — `/set_server_info` (Administrator) sets the description shown by `/serverinfo` and used "
+            "**Server info** — `/set_server_info` (Manage Messages) sets the description shown by `/serverinfo` and used "
             "when someone asks the bot about the server. Leave it empty to fall back to the server's own description.\n\n"
             "**Auto messages** — a random message from a channel's pool is posted on an interval. "
             "`/add_auto_msg` opens one private panel: pick the channel, press **Add Message** to write a "
@@ -295,8 +303,8 @@ def _page_contents():
             "Every command works in servers only. Optional arguments in `[brackets]` can be left out.",
         ),
         (
-            "🔧 Commands — staff & admins",
-            "**Manage Messages**\n"
+            "🔧 Commands — moderators",
+            "**Manage Messages** — one permission opens every command below.\n"
             "`/add_auto_msg` — panel to manage a channel's auto-message pool (add, edit, set interval, delete)\n"
             "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
             "`/list_auto_msgs` — list pools, message IDs and intervals\n"
@@ -305,12 +313,10 @@ def _page_contents():
             "`/devlog <version> <title> <changes> <channel>` — post an update announcement\n"
             "`/xp <user> <amount>` — grant XP\n"
             "`/bobux <user> <amount>` — grant Bobux; no self-grants, capped per call (owner can exceed), logged to the mod-log channel\n"
-            "`/postremove <post_id>` — remove a listing with a reason\n\n"
-            "**Manage Roles**\n"
+            "`/postremove <post_id>` — remove a listing with a reason\n"
             "`/rolepicker` — post a role picker panel\n"
             "`/marketplaceban <user> [reason]` — revoke marketplace access\n"
-            "`/marketplaceunban <user>` — restore marketplace access\n\n"
-            "**Administrator**\n"
+            "`/marketplaceunban <user>` — restore marketplace access\n"
             "`/set_item` — panel to create a shop item (name, price, perks, effects and an optional role)\n"
             "`/manage_item` — panel to change or remove a shop item; it pages through 25 items at a time\n"
             "`/level_reward <level> [role]` — give a role at a level, or remove that reward\n"
@@ -353,7 +359,7 @@ def _page_contents():
         ),
         (
             "👋 Welcome & goodbye messages",
-            "**`/welcome`** (Administrator) opens a private setup panel only you can use.\n\n"
+            "**`/welcome`** (Manage Messages) opens a private setup panel only you can use.\n\n"
             "**Setting it up**\n"
             "1. Pick the channel with the dropdown.\n"
             "2. Press **Edit Message** and write the message (1,500 characters maximum).\n"
@@ -373,7 +379,7 @@ def _page_contents():
         ),
         (
             "👋 Goodbye messages",
-            "**`/goodbye`** (Administrator) works like `/welcome`, but the message is posted when a member **leaves** the server.\n\n"
+            "**`/goodbye`** (Manage Messages) works like `/welcome`, but the message is posted when a member **leaves** the server.\n\n"
             "**Setting it up**\n"
             "1. Pick the channel with the dropdown.\n"
             "2. Press **Edit Message** and write the message (1,500 characters maximum).\n"

@@ -376,7 +376,7 @@ async def _give_item_role(interaction: discord.Interaction, item: dict) -> str:
     """Give the buyer the role that the item sells. Return a note for the reply."""
     role = interaction.guild.get_role(item["role_id"])
     if role is None:
-        return "The role for this item no longer exists. Ask an admin to fix the item."
+        return "The role for this item no longer exists. Ask a moderator to fix the item."
     try:
         await interaction.user.add_roles(role, reason=f"Bought {item['name']}")
     except discord.Forbidden:

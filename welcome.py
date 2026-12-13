@@ -1,6 +1,6 @@
 """Welcome and goodbye messages.
 
-A server admin sets one channel and one message for each event with `/welcome`
+A server moderator sets one channel and one message for each event with `/welcome`
 (members who join) and `/goodbye` (members who leave). The messages can use:
     {user}          the member as a mention
     {name}          the member's display name
@@ -236,14 +236,14 @@ class MessagePanelView(discord.ui.View):
             ),
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text="Only this admin can use this panel.")
+        embed.set_footer(text="Only this moderator can use this panel.")
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "This panel belongs to another admin.", ephemeral=True
+            "This panel belongs to another moderator.", ephemeral=True
         )
         return False
 
