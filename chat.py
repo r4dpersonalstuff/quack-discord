@@ -1076,11 +1076,27 @@ EIGHT_BALL_ID = [
 ]
 
 
+# The 8-ball only takes short, plain yes/no questions. Longer requests,
+# such as "do you have an idea how to run an event?", must reach the AI.
+YES_NO_MAX_WORDS = 8
+IDEA_BLOCKER = re.compile(
+    r"\b(idea|ideas|ide|suggest\w*|recommend\w*|tips?|advice|saran|rekomendasi|contoh)\b",
+    re.IGNORECASE,
+)
+
+
 def looks_like_yes_no(text: str) -> bool:
     t = text.strip()
     if YES_NO_START.match(t):
         return True
     return t.endswith("?") and not WH_START.match(t)
+
+
+def is_eight_ball_question(text: str) -> bool:
+    """True only for short yes/no questions that do not ask for ideas or tips."""
+    if IDEA_BLOCKER.search(text):
+        return False
+    return len(text.split()) <= YES_NO_MAX_WORDS and looks_like_yes_no(text)
 
 
 _SUGGESTIONS = [
@@ -1199,7 +1215,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     found = match_intent(normalized)
 
     # The 8-ball answers plain yes/no questions before the AI gets them.
-    if found is None and looks_like_yes_no(text):
+    if found is None and is_eight_ball_question(text):
         ans = random.choice(EIGHT_BALL_ID if lang == "id" else EIGHT_BALL_EN)
         await _send(message, ans, None)
         return True
