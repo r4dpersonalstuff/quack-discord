@@ -890,7 +890,9 @@ _INTENT_DEFS = [
         (r"\b(kamu|kau)\s+(itu\s+)?(bot|robot|manusia|ai|asli|hidup)\b|\bapakah kamu (bot|manusia|ai)\b",),
     ]),
     ("creator", h_creator, [
-        (r"\b(who|who's|siapa)\b", r"\b(creator|maker|pembuat|pembikin)\b"),
+        # "who created algebra" must go to the AI, so the bot has to be named.
+        (r"\b(who|who's|siapa)\b", r"\b(creator|maker|pembuat|pembikin)\b",
+         r"\b(you|u|your|ur|bot|botnya|kamu|kau|rads)\b"),
         (r"\b(who|who's|siapa)\b", r"\b(made|created|built|programmed|developed|coded|bikin|membuat|dibuat)\b",
          r"\b(you|u|your|ur|bot|kamu|kau|botnya|mu)\b"),
         (r"\b(who|who's|siapa)\b", r"\b(developer|dev|programmer)\b", r"\b(bot|you|your|ur|kamu)\b"),
