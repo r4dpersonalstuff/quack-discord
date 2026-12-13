@@ -770,6 +770,13 @@ _AI = _ai_config()
 AI_ENABLED = _AI is not None
 
 
+def ai_summary() -> str:
+    """One line for the startup log, for example "groq openai/gpt-oss-120b"."""
+    if not _AI:
+        return "off"
+    return f"{_AI[0]} {_AI[3]}"
+
+
 async def _ai_request(system: str, msgs: list):
     """Send one chat request to the configured provider. Return text or None."""
     provider, url, key, model = _AI

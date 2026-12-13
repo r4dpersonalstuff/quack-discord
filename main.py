@@ -13,7 +13,7 @@ from discord.ext import commands, tasks
 
 from chat import (
     handle_chat, build_server_text, build_help_embed,
-    ServerInfoModal, get_text_setting, SERVER_INFO_KEY
+    ServerInfoModal, get_text_setting, SERVER_INFO_KEY, ai_summary
 )
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
@@ -1557,6 +1557,7 @@ async def market_limits_command(interaction: discord.Interaction, cooldown_hours
 async def on_ready():
     print("===========================")
     print(f"Bot successfully online as: {bot.user}")
+    print(f"AI: {ai_summary()}")
     print("===========================")
 
     bot.add_view(OpenMarketRequestView())
