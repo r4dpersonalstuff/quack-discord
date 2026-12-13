@@ -719,7 +719,6 @@ AI_BASE_URL = (os.getenv("AI_BASE_URL") or "").strip()
 AI_API_KEY = (os.getenv("AI_API_KEY") or "").strip()
 OLLAMA_HOST = (os.getenv("OLLAMA_HOST") or "").strip()
 AI_COOLDOWN_SECONDS = 4
-_ai_last: dict[int, float] = {}
 
 _AI_PRESETS = {
     "groq": {"url": "https://api.groq.com/openai/v1/chat/completions",
@@ -735,29 +734,14 @@ _AI_PRESETS = {
 }
 
 
-def _ai_config():
-    """Return (provider, url, key, model), or None when no provider is ready."""
-    if AI_BASE_URL:
-        url = AI_BASE_URL.rstrip("/")
-        if not url.endswith("/chat/completions"):
-            url += "/chat/completions"
-        return "custom", url, AI_API_KEY, AI_MODEL or "gpt-4o-mini"
+_AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
 
-    name = AI_PROVIDER if AI_PROVIDER in _AI_PRESETS else ""
-    if not name:
-        for candidate in ("groq", "gemini", "ollama", "anthropic", "openai"):
-            key_env = _AI_PRESETS[candidate]["key_env"]
-            if candidate == "ollama":
-                if OLLAMA_HOST:
-                    name = candidate
-                    break
-            elif key_env and os.getenv(key_env):
-                name = candidate
-                break
-    if not name:
-        return None
 
+def _ai_one(name: str, model: str = ""):
+    """Return (provider, url, key, model) for one preset, or None if not ready."""
     preset = _AI_PRESETS[name]
+    if name == "ollama" and not OLLAMA_HOST:
+        return None
     key = os.getenv(preset["key_env"]) if preset["key_env"] else ""
     if preset["key_env"] and not key:
         return None
@@ -765,23 +749,48 @@ def _ai_config():
     if name == "ollama":
         host = (OLLAMA_HOST or "http://localhost:11434").rstrip("/")
         url = f"{host}/v1/chat/completions"
-    return name, url, key, AI_MODEL or preset["model"]
+    return name, url, key, model or preset["model"]
 
 
-_AI = _ai_config()
-AI_ENABLED = _AI is not None
+def _ai_configs():
+    """Ready providers, best first. The first entry takes normal traffic."""
+    if AI_BASE_URL:
+        url = AI_BASE_URL.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url += "/chat/completions"
+        return [("custom", url, AI_API_KEY, AI_MODEL or "gpt-4o-mini")]
+
+    order = list(_AI_AUTO_ORDER)
+    if AI_PROVIDER in _AI_PRESETS:
+        order.remove(AI_PROVIDER)
+        order.insert(0, AI_PROVIDER)
+
+    chain = []
+    for i, name in enumerate(order):
+        # AI_MODEL overrides the main provider only, so a Groq model name is
+        # never sent to the Gemini fallback.
+        cfg = _ai_one(name, AI_MODEL if i == 0 else "")
+        if cfg:
+            chain.append(cfg)
+    return chain
+
+
+# The chain holds every provider that has its key set, main provider first.
+# _ai_request walks it when the main provider fails or hits its quota.
+_AI_CHAIN = _ai_configs()
+AI_ENABLED = bool(_AI_CHAIN)
 
 
 def ai_summary() -> str:
-    """One line for the startup log, for example "groq openai/gpt-oss-120b"."""
-    if not _AI:
+    """One line for the startup log, for example "groq openai/gpt-oss-120b -> gemini gemini-3.8-flash"."""
+    if not _AI_CHAIN:
         return "off"
-    return f"{_AI[0]} {_AI[3]}"
+    return " -> ".join(f"{c[0]} {c[3]}" for c in _AI_CHAIN)
 
 
-async def _ai_request(system: str, msgs: list):
-    """Send one chat request to the configured provider. Return text or None."""
-    provider, url, key, model = _AI
+async def _ai_request_one(cfg, system: str, msgs: list):
+    """Send one chat request to one provider. Return text, or None on failure."""
+    provider, url, key, model = cfg
     headers = {"content-type": "application/json"}
     if key:
         if provider == "anthropic":
@@ -798,7 +807,7 @@ async def _ai_request(system: str, msgs: list):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
             async with session.post(url, headers=headers, json=body) as resp:
                 if resp.status != 200:
-                    print(f"AI request failed ({provider}): HTTP {resp.status} {await resp.text()}")
+                    print(f"AI request failed ({provider}): HTTP {resp.status} {(await resp.text())[:200]}")
                     return None
                 data = await resp.json()
     except Exception as e:
@@ -816,6 +825,19 @@ async def _ai_request(system: str, msgs: list):
     if isinstance(content, list):
         return "".join(p.get("text", "") for p in content if isinstance(p, dict))
     return ""
+
+
+async def _ai_request(system: str, msgs: list):
+    """Try the providers in order. Return the first reply, or None."""
+    for i, cfg in enumerate(_AI_CHAIN):
+        reply = await _ai_request_one(cfg, system, msgs)
+        if reply:
+            if i:
+                print(f"AI fallback: {cfg[0]} answered after {_AI_CHAIN[0][0]} failed")
+            return reply
+    return None
+
+
 _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 

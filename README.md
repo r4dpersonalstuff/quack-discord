@@ -20,7 +20,7 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
 
 The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.
 
-Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`.
+Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`. If that provider fails or hits its quota, the bot tries the next one that has a key. Only the first provider uses `AI_MODEL`; the fallback uses its own default model.
 
 | Variable | Meaning |
 | --- | --- |
@@ -57,7 +57,7 @@ A Google AI Pro subscription covers the Gemini app only. API calls need a separa
 
 Free tier models change over time. Check your limits at https://ai.google.dev/gemini-api/docs/rate-limits. To use a paid model, link Cloud Billing to the project.
 
-If `GROQ_API_KEY` is also set, Groq wins. Add `AI_PROVIDER=gemini` to force Gemini.
+If `GROQ_API_KEY` is also set, Groq wins and Gemini becomes the fallback. When Groq fails or hits its daily limit, the bot asks Gemini and the console prints `AI fallback: gemini answered after groq failed`. Add `AI_PROVIDER=gemini` to make Gemini the main provider instead.
 
 ### Ollama (free, runs on your machine)
 
