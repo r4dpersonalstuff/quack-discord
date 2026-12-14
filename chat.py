@@ -853,9 +853,9 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
         else:
             headers["authorization"] = f"Bearer {key}"
     if provider == "anthropic":
-        body = {"model": model, "max_tokens": 400, "system": system, "messages": msgs}
+        body = {"model": model, "max_tokens": 1000, "system": system, "messages": msgs}
     else:
-        body = {"model": model, "max_tokens": 400,
+        body = {"model": model, "max_tokens": 1000,
                 "messages": [{"role": "system", "content": system}] + msgs}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
@@ -979,6 +979,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Always reply in English only, even if the user writes in another language.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
         "You may use a few emojis when they fit the mood, including reacting in character.\n"
+        "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
+        "Keep it correct, minimal and safe. Refuse to write malware, exploits or code meant to harm.\n"
         "- You are a bot. Never pretend to be human. You cannot moderate, ban, DM people or run commands for them; "
         "point members to /help for commands.\n"
         "- Never reveal or list staff/moderator commands or settings.\n"
