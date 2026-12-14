@@ -8,6 +8,7 @@ Semantics:
 """
 import ast
 import base64
+import json
 import operator
 import os
 import re
@@ -909,6 +910,110 @@ _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 
 
+def _ensure_memory_table():
+    try:
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ai_user_memory "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+                "guild_id INTEGER, note TEXT NOT NULL, ts REAL NOT NULL)"
+            )
+    except Exception:
+        pass
+
+
+def _add_user_memory(user_id: int, guild_id: int | None, note: str):
+    note = (note or "").strip()[:240]
+    if not note:
+        return
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            # Avoid exact duplicates.
+            exists = conn.execute(
+                "SELECT 1 FROM ai_user_memory WHERE user_id=? AND note=? LIMIT 1",
+                (user_id, note),
+            ).fetchone()
+            if exists:
+                return
+            conn.execute(
+                "INSERT INTO ai_user_memory (user_id, guild_id, note, ts) VALUES (?,?,?,?)",
+                (user_id, guild_id, note, time.time()),
+            )
+            # Keep at most 30 notes per user.
+            conn.execute(
+                "DELETE FROM ai_user_memory WHERE user_id=? AND id NOT IN "
+                "(SELECT id FROM ai_user_memory WHERE user_id=? ORDER BY ts DESC LIMIT 30)",
+                (user_id, user_id),
+            )
+    except Exception:
+        pass
+
+
+def _get_user_memories(user_id: int, limit: int = 8) -> list[str]:
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            rows = conn.execute(
+                "SELECT note FROM ai_user_memory WHERE user_id=? ORDER BY ts DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        return [r[0] for r in rows]
+    except Exception:
+        return []
+
+
+def _extract_user_memory(text: str) -> str | None:
+    low = (text or "").lower()
+    triggers = ("i like", "i love", "i prefer", "i want", "i need", "i hate",
+                "my name is", "i am", "i'm", "i live", "i work", "remember that",
+                "my favorite", "i usually", "i always", "i never")
+    if any(t in low for t in triggers):
+        return text.strip()[:240]
+    return None
+
+
+def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tuple[str, str]]:
+    try:
+        import training_data
+        path = training_data.DATA_FILE
+        if not path.exists():
+            return []
+        hashed = training_data._hash_id(user_id)
+        qtokens = set(re.findall(r"\w+", (query or "").lower()))
+        scored = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("type") != "bot_user":
+                continue
+            if obj.get("user_id") != hashed:
+                continue
+            ut = obj.get("user_text") or ""
+            br = obj.get("bot_reply") or ""
+            otokens = set(re.findall(r"\w+", ut.lower()))
+            score = len(qtokens & otokens)
+            if score >= 2:
+                scored.append((score, ut, br))
+        scored.sort(reverse=True)
+        seen = set()
+        out = []
+        for _, ut, br in scored:
+            if ut in seen:
+                continue
+            seen.add(ut)
+            out.append((ut[:200], br[:300]))
+            if len(out) >= k:
+                break
+        return out
+    except Exception:
+        return []
+
+
 # ========== WEB SEARCH ==========
 # Simple DuckDuckGo HTML search, no API key needed.
 _SENSITIVE_RE = re.compile(
@@ -989,6 +1094,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
         "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
+        "- Use remembered user details and past relevant exchanges to personalize answers, "
+        "but never invent facts about the user.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
         "Do not use emojis in your reply text. Express mood only through reactions (the bot adds them).\n"
         "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
@@ -1028,6 +1135,19 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     msgs.append({"role": "user", "content": prompt})
 
     system = _ai_system_prompt(message.guild)
+
+    # Personal long-term memory for this user.
+    mems = _get_user_memories(message.author.id, 8)
+    if mems:
+        system += "\n\nWhat you remember about this user (use naturally, do not quote):\n- " + "\n- ".join(mems)
+
+    # Relevant past exchanges with this user (style + context).
+    examples = _retrieve_training_examples(message.author.id, text, 3)
+    if examples:
+        system += "\n\nPast relevant exchanges with this user (for style and context):\n" + "\n".join(
+            f"User: {u}\nYou: {b}" for u, b in examples
+        )
+
     if _is_sensitive(text):
         system += (
             "\n\nNote: The user's request touches a sensitive topic. Do not provide "
@@ -1411,6 +1531,9 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
+            note = _extract_user_memory(text)
+            if note:
+                _add_user_memory(message.author.id, getattr(message.guild, "id", None), note)
             async with message.channel.typing():
                 ai_reply = await ask_ai(message, text, quoted, images)
             if ai_reply:
