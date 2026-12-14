@@ -134,14 +134,12 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
             "- roll a d20, flip a coin, pick pizza or burger, rate my idea, what is 12*8\n"
             "- rock paper scissors, truth or dare, would you rather\n"
             "- make a password, generate a uuid, count words, sum 1 2 3 4\n"
-            "Or ask a yes/no question and I'll consult the magic 8-ball.",
             "Mention aku lalu tanya, misalnya:\n"
             "- server apa ini?\n- kamu siapa?\n- cara pakai marketplace gimana?\n"
             "- berapa member di sini?\n- kasih lawakan dong / teka-teki / fakta unik\n"
             "- lempar dadu, lempar koin, pilih pizza atau burger, nilai ide aku, berapa 12*8\n"
             "- batu gunting kertas, jujur atau tantangan, pilih mana\n"
             "- bikin password, generate uuid, hitung kata, jumlahkan 1 2 3 4\n"
-            "Atau tanya pertanyaan ya/tidak dan aku jawab pakai 8-ball ajaib.",
         ),
         inline=False,
     )
@@ -1250,47 +1248,6 @@ def match_intent(text: str):
     return None
 
 
-# ========== FALLBACK: 8-BALL + SUGGESTIONS ==========
-YES_NO_START = re.compile(
-    r"^(is|are|am|was|were|will|would|can|could|should|do|does|did|have|has|may|shall|"
-    r"apakah|bisakah|bisa|boleh|akankah|haruskah|perlu|ada|jadi|emang|emangnya)\b", re.IGNORECASE)
-WH_START = re.compile(
-    r"^(what|who|whom|whose|where|when|why|how|which|apa|siapa|dimana|di mana|kapan|kenapa|mengapa|"
-    r"bagaimana|gimana|berapa|mana)\b", re.IGNORECASE)
-
-EIGHT_BALL_EN = [
-    "It is certain.", "Without a doubt.", "Yes, definitely.", "Ask again later.", "Cannot predict now.",
-    "Don't count on it.", "My reply is no.", "My reply is yes.", "Very doubtful.", "Most likely.", "Outlook not so good.",
-]
-EIGHT_BALL_ID = [
-    "Pasti.", "Tanpa diragukan lagi.", "Ya, tentu saja.", "Tanya lagi nanti ya.", "Belum bisa diprediksi.",
-    "Jangan terlalu berharap.", "Jawabanku: tidak.", "Jawabanku: ya.", "Sangat diragukan.", "Kemungkinan besar.", "Ramalan kurang bagus.",
-]
-
-
-# The 8-ball only takes short, plain yes/no questions. Longer requests,
-# such as "do you have an idea how to run an event?", must reach the AI.
-YES_NO_MAX_WORDS = 8
-IDEA_BLOCKER = re.compile(
-    r"\b(idea|ideas|ide|suggest\w*|recommend\w*|tips?|advice|saran|rekomendasi|contoh)\b",
-    re.IGNORECASE,
-)
-
-
-def looks_like_yes_no(text: str) -> bool:
-    t = text.strip()
-    if YES_NO_START.match(t):
-        return True
-    return t.endswith("?") and not WH_START.match(t)
-
-
-def is_eight_ball_question(text: str) -> bool:
-    """True only for short yes/no questions that do not ask for ideas or tips."""
-    if IDEA_BLOCKER.search(text):
-        return False
-    return len(text.split()) <= YES_NO_MAX_WORDS and looks_like_yes_no(text)
-
-
 _SUGGESTIONS = [
     (r"\b(market|sell|buy|jual|beli|hire|hiring|listing)\b",
      "I have a marketplace. Type 'how do I use the marketplace' or try /market_search."),
@@ -1424,12 +1381,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     normalized = _normalize_typos(text)
     found = match_intent(normalized)
 
-    # The 8-ball answers plain yes/no questions before the AI gets them.
-    if found is None and is_eight_ball_question(text):
-        ans = random.choice(EIGHT_BALL_ID if lang == "id" else EIGHT_BALL_EN)
-        await _send(message, ans, None)
-        return True
-
     # Normal intents win over the AI, except the ones listed in AI_PREFERRED.
     if found and found[0] not in AI_PREFERRED:
         content, embed = found[1](bot, message, lang, normalized)
@@ -1464,8 +1415,8 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     await _send(message, L(
         lang,
-        "I'm not sure how to answer that. Try asking \"what can you do?\", or ask a yes/no question for the 8-ball.",
-        "Aku belum paham maksudnya. Coba tanya \"kamu bisa apa?\", atau kasih pertanyaan ya/tidak buat 8-ball.",
+        "I'm not sure how to answer that. Try asking \"what can you do?\".",
+        "Aku belum paham maksudnya. Coba tanya \"kamu bisa apa?\".",
     ), None)
     return True
 
