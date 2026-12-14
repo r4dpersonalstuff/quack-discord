@@ -1416,10 +1416,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
             if ai_reply:
                 await _send(message, ai_reply, None)
                 try:
-                    await message.add_reaction("\U0001F44D")
-                except Exception:
-                    pass
-                try:
                     training_data.record_bot_conversation(
                         message.author.id, text, ai_reply,
                         getattr(message.guild, "id", None), message.channel.id,

@@ -380,10 +380,6 @@ async def on_message(message: discord.Message):
         try:
             if record_trivia_answer(message):
                 try:
-                    await message.add_reaction("✅")
-                except discord.HTTPException:
-                    pass
-                try:
                     for achievement in check_achievements(message.author.id, message.guild.id):
                         await message.channel.send(
                             format_unlock(achievement, message.author.mention)
