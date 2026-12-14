@@ -22,6 +22,7 @@ import aiohttp
 import discord
 
 from market import DB_NAME
+import training_data
 
 BOT_NAME = "RaDS"
 COOLDOWN_SECONDS = 3
@@ -986,6 +987,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "Rules:\n"
         "- Always reply in English only, even if the user writes in another language.\n"
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
+        "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
+        "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
         "Do not use emojis in your reply text. Express mood only through reactions (the bot adds them).\n"
         "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
@@ -1414,6 +1417,13 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                 await _send(message, ai_reply, None)
                 try:
                     await message.add_reaction("\U0001F44D")
+                except Exception:
+                    pass
+                try:
+                    training_data.record_bot_conversation(
+                        message.author.id, text, ai_reply,
+                        getattr(message.guild, "id", None), message.channel.id,
+                    )
                 except Exception:
                     pass
                 return True

@@ -1,5 +1,6 @@
 import os
 import re
+import training_data
 import random
 import secrets
 import sqlite3
@@ -317,6 +318,14 @@ def award_message_xp(user_id: int, guild_id: int):
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
+
+    try:
+        training_data.record_user_message(
+            message.author.id, message.content,
+            getattr(message.guild, "id", None), message.channel.id,
+        )
+    except Exception:
+        pass
 
     # DM: batalkan proses listing marketplace
     if message.guild is None:
