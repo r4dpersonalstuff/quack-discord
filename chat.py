@@ -975,6 +975,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Never pretend to be human, and never break character into anything harmful or unsafe.\n"
         "Rules:\n"
         "- Always reply in English only, even if the user writes in another language.\n"
+        "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
         "You may use a few emojis when they fit the mood, including reacting in character.\n"
         "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
@@ -1001,7 +1002,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
                  images: list | None = None):
     key = (message.channel.id, message.author.id)
     now = time.time()
-    hist = [h for h in _history.get(key, []) if now - h[2] < 600][-6:]
+    hist = [h for h in _history.get(key, []) if now - h[2] < 1800][-12:]
     while hist and hist[0][0] != "user":
         hist.pop(0)
     msgs = [{"role": r, "content": c} for r, c, _ in hist]
