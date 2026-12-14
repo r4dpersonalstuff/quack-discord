@@ -987,7 +987,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Always reply in English only, even if the user writes in another language.\n"
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
-        "You may use a few emojis when they fit the mood, including reacting in character.\n"
+        "Do not use emojis in your reply text. Express mood only through reactions (the bot adds them).\n"
         "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
         "Keep it correct, minimal and safe. Refuse to write malware, exploits or code meant to harm.\n"
         "- You are a bot. Never pretend to be human. You cannot moderate, ban, DM people or run commands for them; "
@@ -1412,6 +1412,10 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                 ai_reply = await ask_ai(message, text, quoted, images)
             if ai_reply:
                 await _send(message, ai_reply, None)
+                try:
+                    await message.add_reaction("\U0001F44D")
+                except Exception:
+                    pass
                 return True
         elif found is None:
             return True
