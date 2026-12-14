@@ -19,7 +19,7 @@ from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
     MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
-    MARKET_PANEL_TITLE, MARKET_PANEL_DESCRIPTION,
+    MarketSetupPanelView,
     DEFAULT_COOLDOWN_HOURS, DEFAULT_MAX_ACTIVE_POSTS, DEFAULT_EXPIRY_DAYS
 )
 from economy import (
@@ -1809,17 +1809,11 @@ async def rolepicker_command(interaction: discord.Interaction):
 
 
 # MARKETPLACE SETUP & MODERATION
-@bot.tree.command(name="setup_market", description="Setup the Marketplace panel embed in the current channel")
+@bot.tree.command(name="setup_market", description="Open the steps to set up the marketplace panel")
 @staff_only()
 async def setup_market_command(interaction: discord.Interaction):
-    embed = discord.Embed(
-        title=MARKET_PANEL_TITLE,
-        description=MARKET_PANEL_DESCRIPTION,
-        color=discord.Color.blue()
-    )
-    embed.set_footer(text="Posting is free")
-    await interaction.channel.send(embed=embed, view=OpenMarketRequestView())
-    await interaction.response.send_message("Marketplace panel created.")
+    view = MarketSetupPanelView(interaction.user.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="marketplaceban", description="Ban a user from accessing Marketplace channels")

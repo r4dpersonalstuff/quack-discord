@@ -9,6 +9,15 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-13",
+        "title": "Set up the marketplace panel in steps",
+        "items": [
+            "**`/setup_market`** is now a private panel with four steps: edit the panel title, description and footer, edit the two listing types and their descriptions, edit the skills of the request survey, and post the panel with **Open Request**.",
+            "**Step 3** takes one skill per line as `Name | short description`, up to 25 skills; the survey dropdown shows them in that order.",
+            "**Preview** shows the panel before you post it, and **Reset to Defaults** restores the original text, listing types and skills.",
+        ],
+    },
+    {
+        "version": "2026-12-13",
         "title": "One permission for every moderator command",
         "items": [
             "**Manage Messages now opens every moderator command.** Commands that used to need Administrator or Manage Roles, such as `/welcome`, `/settings`, `/level_reward` and `/rolepicker`, use the same check as the rest.",
@@ -233,7 +242,7 @@ def _page_contents():
             "expiry clock), **Close** (confirm with *Yes, close it*) or **Back**.\n\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings.\n\n"
             "**Staff setup**\n"
-            "- `/setup_market` — post the panel in the current channel\n"
+            "- `/setup_market` — panel for the text, the listing types and the skills, then post the panel\n"
             "- `/set_channel` — private panel to set or clear the channel of each setting\n"
             "- `/market_limits` — private panel with the posting cooldown (default 24 h), max active posts (default 3) "
             "and listing expiry (default 14 days); **Change Limits** edits all three, **Reset to Defaults** asks once "
@@ -324,7 +333,7 @@ def _page_contents():
             "`/apply_level_rewards` — give the roles to members who already reached the level\n"
             "`/set_server_info` — set the server description\n"
             "`/economy_config` — panel for the work cooldown, income range and the `/bobux` cap\n"
-            "`/setup_market` — post the marketplace panel\n"
+            "`/setup_market` — panel for the panel text, the listing types and the survey skills, then post it\n"
             "`/settings` — panel to change a channel setting, clear a lock or open the posting limits\n"
             "`/set_channel` — panel for the channel of each setting, with **Clear Setting**\n"
             "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
