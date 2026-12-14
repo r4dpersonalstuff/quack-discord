@@ -9,8 +9,7 @@ DATA_FILE = DATA_DIR / "training.jsonl"
 
 
 def _enabled() -> bool:
-    # Opt-in only: disabled by default to protect user privacy.
-    return os.getenv("TRAINING_DATA_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("TRAINING_DATA_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _log_all() -> bool:
