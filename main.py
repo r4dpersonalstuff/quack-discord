@@ -14,7 +14,8 @@ from discord.ext import commands, tasks
 
 from chat import (
     handle_chat, build_server_text, build_help_embed,
-    ServerInfoModal, get_text_setting, SERVER_INFO_KEY, ai_summary
+    ServerInfoModal, get_text_setting, SERVER_INFO_KEY, ai_summary,
+    _get_user_memories, _clear_user_memories
 )
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
@@ -1084,6 +1085,24 @@ async def image_command(interaction: discord.Interaction, prompt: str):
     from urllib.parse import quote
     url = "https://image.pollinations.ai/prompt/" + quote(prompt)
     await interaction.response.send_message(url)
+
+
+@bot.tree.command(name="memory", description="View what the bot remembers about you")
+async def memory_command(interaction: discord.Interaction):
+    notes = _get_user_memories(interaction.user.id, 15)
+    if not notes:
+        await interaction.response.send_message("I don't have any saved notes about you yet.", ephemeral=True)
+        return
+    text = "\n".join(f"- {n}" for n in notes)
+    if len(text) > 1900:
+        text = text[:1900] + "…"
+    await interaction.response.send_message(text, ephemeral=True)
+
+
+@bot.tree.command(name="clear_memory", description="Clear what the bot remembers about you")
+async def clear_memory_command(interaction: discord.Interaction):
+    _clear_user_memories(interaction.user.id)
+    await interaction.response.send_message("Your saved memory has been cleared.", ephemeral=True)
 
 
 @bot.tree.command(name="rate", description="Rate anything on a scale of 0% to 100%")

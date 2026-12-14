@@ -923,7 +923,7 @@ def _ensure_memory_table():
 
 
 def _add_user_memory(user_id: int, guild_id: int | None, note: str):
-    note = (note or "").strip()[:240]
+    note = _sanitize_text(note, 240)
     if not note:
         return
     try:
@@ -958,9 +958,29 @@ def _get_user_memories(user_id: int, limit: int = 8) -> list[str]:
                 "SELECT note FROM ai_user_memory WHERE user_id=? ORDER BY ts DESC LIMIT ?",
                 (user_id, limit),
             ).fetchall()
-        return [r[0] for r in rows]
+        return [_sanitize_text(r[0], 240) for r in rows]
     except Exception:
         return []
+
+
+def _sanitize_text(value, max_len: int = 240) -> str:
+    if not value:
+        return ""
+    text = "".join(ch for ch in str(value) if ch.isprintable() or ch in " \t\n")
+    text = " ".join(text.split())
+    text = text.replace("```", "")
+    if len(text) > max_len:
+        text = text[:max_len] + "…"
+    return text
+
+
+def _clear_user_memories(user_id: int):
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute("DELETE FROM ai_user_memory WHERE user_id=?", (user_id,))
+    except Exception:
+        pass
 
 
 def _extract_user_memory(text: str) -> str | None:
@@ -982,7 +1002,14 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tu
         hashed = training_data._hash_id(user_id)
         qtokens = set(re.findall(r"\w+", (query or "").lower()))
         scored = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        # Cap reads to avoid huge logs slowing the bot.
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                lines = f.readlines()
+        except Exception:
+            lines = []
+        lines = lines[-1000:]
+        for line in lines:
             if not line.strip():
                 continue
             try:
@@ -993,8 +1020,10 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tu
                 continue
             if obj.get("user_id") != hashed:
                 continue
-            ut = obj.get("user_text") or ""
-            br = obj.get("bot_reply") or ""
+            ut = _sanitize_text(obj.get("user_text") or "", 200)
+            br = _sanitize_text(obj.get("bot_reply") or "", 300)
+            if not ut or not br:
+                continue
             otokens = set(re.findall(r"\w+", ut.lower()))
             score = len(qtokens & otokens)
             if score >= 2:
@@ -1006,7 +1035,7 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tu
             if ut in seen:
                 continue
             seen.add(ut)
-            out.append((ut[:200], br[:300]))
+            out.append((ut, br))
             if len(out) >= k:
                 break
         return out
@@ -1094,6 +1123,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
         "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
+        "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
         "- Use remembered user details and past relevant exchanges to personalize answers, "
         "but never invent facts about the user.\n"
         "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. "
@@ -1147,6 +1177,20 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         system += "\n\nPast relevant exchanges with this user (for style and context):\n" + "\n".join(
             f"User: {u}\nYou: {b}" for u, b in examples
         )
+
+    # If the user refers to a previous answer, make that answer explicit.
+    low = (text or "").lower()
+    ref_words = ("it", "that", "this", "those", "these", "your answer", "your previous",
+                 "the one", "above", "earlier", "you said", "you meant")
+    if any(w in low for w in ref_words):
+        last_assistant = None
+        for role, content, _ in reversed(hist):
+            if role == "assistant":
+                last_assistant = content
+                break
+        if last_assistant:
+            system += "\n\nThe user may be referring to your previous answer. "
+            system += "Your previous answer was: " + _sanitize_text(last_assistant, 400)
 
     if _is_sensitive(text):
         system += (
