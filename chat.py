@@ -11,6 +11,7 @@ import base64
 import operator
 import os
 import re
+import html as _htmlmod
 import random
 import sqlite3
 import time
@@ -899,6 +900,71 @@ _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 
 
+# ========== WEB SEARCH ==========
+# Simple DuckDuckGo HTML search, no API key needed.
+_SENSITIVE_RE = re.compile(
+    r"\b(self[- ]?harm|suicide|kill (myself|yourself)|bomb|explosive|weapon|gun|knife attack|"
+    r"terrorist|murder|assault|rape|child porn|csam|narkoba|drugs? (deal|cook|make)|"
+    r"hack(ing)?|exploit|malware|ransomware|phish|steal (password|account)|credit card|"
+    r"ssn|social security|dox(xing)?)\b",
+    re.IGNORECASE,
+)
+
+_SEARCH_TRIGGERS = (
+    "?", "search", "cari", "google", "info", "berita", "news", "siapa", "apa", "kapan",
+    "dimana", "mengapa", "kenapa", "how", "what", "who", "when", "where", "why", "which",
+    "berapa", "definisi", "definition", "latest", "terbaru", "cuaca", "weather", "harga", "price",
+)
+
+
+def _is_sensitive(text: str) -> bool:
+    return bool(_SENSITIVE_RE.search(text or ""))
+
+
+def _should_search(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if len(t.split()) < 2:
+        return False
+    if any(tok in t for tok in _SEARCH_TRIGGERS):
+        return True
+    return False
+
+
+async def _web_search(query: str, max_results: int = 4) -> str:
+    """Return a short text of top search results, or '' on failure."""
+    q = (query or "").strip()[:200]
+    if not q:
+        return ""
+    url = "https://html.duckduckgo.com/html/"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.post(url, data={"q": q}, headers={"user-agent": "Mozilla/5.0"}) as resp:
+                if resp.status != 200:
+                    return ""
+                html = await resp.text()
+    except Exception as e:
+        print(f"Web search error: {e}")
+        return ""
+
+    # Extract result snippets.
+    snippets = []
+    # titles
+    titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', html, re.S | re.I)
+    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.S | re.I)
+    for i in range(min(max_results, len(titles), len(snips))):
+        title = _htmlmod.unescape(re.sub(r"<[^>]+>", "", titles[i])).strip()
+        snip = _htmlmod.unescape(re.sub(r"<[^>]+>", "", snips[i])).strip()
+        if title or snip:
+            snippets.append(f"- {title}: {snip}")
+    if not snippets:
+        # fallback: any snippet
+        for snip in snips[:max_results]:
+            s = re.sub(r"<[^>]+>", "", snip).strip()
+            if s:
+                snippets.append(f"- {s}")
+    return "\n".join(snippets[:max_results])
+
+
 def _ai_system_prompt(guild: discord.Guild) -> str:
     info = get_text_setting(SERVER_INFO_KEY) or guild.description or "(no description set)"
     return (
@@ -922,6 +988,11 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "If you are unsure, say you do not know and point the member to /help or to the server staff.\n"
         "- If someone seems to be in distress, respond with care and encourage them to reach out to people they trust "
         "or local emergency services.\n"
+        "- You may receive web search results in the context. Use them to answer factual questions, "
+        "but do not make up facts beyond them. If results are missing or unclear, say you do not know.\n"
+        "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
+        "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
+        "encourage contacting trusted people or local emergency services.\n"
         f"Server description: {info}"
     )
 
@@ -941,7 +1012,21 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             f"[What {message.author.display_name} says now]\n{prompt}"
         )
     msgs.append({"role": "user", "content": prompt})
-    reply = (await _ai_request(_ai_system_prompt(message.guild), msgs, images) or "").strip()
+
+    system = _ai_system_prompt(message.guild)
+    if _is_sensitive(text):
+        system += (
+            "\n\nNote: The user's request touches a sensitive topic. Do not provide "
+            "harmful instructions. Respond with care and safe guidance only."
+        )
+    elif _should_search(text):
+        results = await _web_search(text)
+        if results:
+            system += "\n\nWeb search results (use if helpful):\n" + results
+        else:
+            system += "\n\nWeb search returned no useful results; say you do not know if unsure."
+
+    reply = (await _ai_request(system, msgs, images) or "").strip()
     if not reply:
         return None
     reply = reply[:1900]
