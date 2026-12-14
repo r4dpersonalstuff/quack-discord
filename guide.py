@@ -14,6 +14,7 @@ UPDATES = [
             "**`/setup_market`** is now a private panel with four steps: edit the panel title, description and footer, edit the two listing types and their descriptions, edit the skills of the request survey, and post the panel with **Open Request**.",
             "**Step 3** takes one skill per line as `Name | short description`, up to 25 skills; the survey dropdown shows them in that order.",
             "**Preview** shows the panel before you post it, and **Reset to Defaults** restores the original text, listing types and skills.",
+            "**`/market_search`** now suggests the skills you saved, so the filter follows your own list instead of a fixed one.",
         ],
     },
     {

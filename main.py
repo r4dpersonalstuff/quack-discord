@@ -18,7 +18,7 @@ from chat import (
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
-    MARKET_SKILLS, LISTING_TYPES, ContactPosterView,
+    LISTING_TYPES, ContactPosterView, market_skill_names,
     MarketSetupPanelView,
     DEFAULT_COOLDOWN_HOURS, DEFAULT_MAX_ACTIVE_POSTS, DEFAULT_EXPIRY_DAYS
 )
@@ -1893,6 +1893,18 @@ async def mypost_command(interaction: discord.Interaction):
     await send_my_posts(interaction)
 
 
+async def market_skill_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[discord.app_commands.Choice[str]]:
+    """Pilihan skill mengikuti daftar yang disimpan lewat /setup_market."""
+    current = current.lower()
+    return [
+        discord.app_commands.Choice(name=name, value=name)
+        for name in market_skill_names()
+        if current in name.lower()
+    ][:25]
+
+
 @bot.tree.command(name="market_search", description="Search live marketplace listings")
 @discord.app_commands.describe(
     skill="Filter by skill / role",
@@ -1900,9 +1912,9 @@ async def mypost_command(interaction: discord.Interaction):
     keyword="Search in the title and description"
 )
 @discord.app_commands.choices(
-    skill=[discord.app_commands.Choice(name=s, value=s) for s in MARKET_SKILLS],
     listing_type=[discord.app_commands.Choice(name=t, value=t) for t in LISTING_TYPES]
 )
+@discord.app_commands.autocomplete(skill=market_skill_autocomplete)
 async def market_search_command(interaction: discord.Interaction, skill: str = None, listing_type: str = None, keyword: str = None):
     await send_market_search(interaction, skill, listing_type, keyword)
 
