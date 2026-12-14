@@ -148,7 +148,7 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
         name=L(lang, "Commands", "Perintah"),
         value=(
             "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
-            "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
+            "`/rank` / `/rank_apply` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
             "`/trivia` (moderators) runs an automatic quiz event.\n"
             "`/welcome` / `/goodbye` (moderators) set the message for members who join or leave.\n"
             "`/guide` lists every command, system and staff tool."

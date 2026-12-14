@@ -16,6 +16,24 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
 
 `DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome and goodbye messages need the member join and leave events.
 
+## Animator rank applications
+
+The bot gives the ranks **newbie**, **intermediate** and **veteran** to animators by application. A member runs `/rank_apply` (or presses the apply panel) and picks a rank. The bot opens a private thread and asks up to 5 questions. A moderator reviews the answers.
+
+Set it up once with `/rank_setup`:
+
+1. Pick a rank and pick its role. The bot's role must be above that role.
+2. Press **Edit Rank** to change the name and what the rank needs.
+3. Pick the review channel. Without it, the review is posted in the application thread. `/set_channel` can also set it.
+4. Press **Change Mode** to pick one of three modes:
+   - **AI recommends, staff decides** (default): the AI asks the questions, then gives a score, a suggested rank and a reason. A moderator presses **Accept** or **Deny**.
+   - **AI decides automatically**: the role is given, or the application is declined, with no moderator click. The decision is posted in the review channel.
+5. Press **Post Apply Panel** to put the member panel in a channel.
+
+The AI interview needs one AI provider from the table below. Without a provider the bot uses five fixed questions and staff decide.
+
+A deny needs a reason; it is sent to the applicant. Every decision goes to the mod-log channel when one is set. Accepting a rank removes the other two rank roles, so a member holds one animator rank.
+
 ## AI chat mode
 
 The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.

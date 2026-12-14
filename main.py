@@ -54,6 +54,10 @@ from achievements import (
     migrate_achievements_db, send_achievements, check_achievements,
     send_badge_panel, resolve_badge, format_unlock
 )
+from ranking import (
+    migrate_ranking_db, send_rank_setup, rank_apply_command, handle_rank_message,
+    RankApplyView, RankReviewView, RANK_REVIEW_CHANNEL_KEY
+)
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -157,6 +161,7 @@ def init_db():
         migrate_level_rewards_db(cursor)
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
+        migrate_ranking_db(cursor)
         conn.commit()
 
 
@@ -323,6 +328,15 @@ async def on_message(message: discord.Message):
             )
             await message.channel.send(embed=embed)
             return
+
+    # --- APPLIKASI RANK ANIMATOR ---
+    # Pesan di thread aplikasi ditangani lebih dulu, supaya tidak dapat XP.
+    if message.guild:
+        try:
+            if await handle_rank_message(bot, message):
+                return
+        except Exception as e:
+            print(f"Rank application message failed in {message.guild.id}: {e}")
 
     # --- SISTEM XP ---
     # XP dihitung dan disimpan dalam satu transaksi (tanpa await di tengahnya),
@@ -1086,7 +1100,7 @@ async def serverinfo_command(interaction: discord.Interaction):
 async def set_server_info_command(interaction: discord.Interaction):
     await interaction.response.send_modal(ServerInfoModal(get_text_setting(SERVER_INFO_KEY)))
 
-@bot.tree.command(name="rank", description="Lorem ipsum")
+@bot.tree.command(name="rank", description="Show the XP rank card of you or another member")
 @app_commands.guild_only()
 @discord.app_commands.describe(user="Select user (opsional)")
 async def rank_command(interaction: discord.Interaction, user: discord.Member = None):
@@ -1421,6 +1435,24 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
     await interaction.followup.send(
         f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level."
     )
+
+
+@bot.tree.command(name="rank_apply", description="Apply for an animator rank (newbie, intermediate, veteran)")
+@app_commands.guild_only()
+@discord.app_commands.describe(tier="Rank to apply for; leave empty to see all ranks")
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_apply(interaction: discord.Interaction, tier: discord.app_commands.Choice[str] = None):
+    await rank_apply_command(interaction, tier.value if tier else None)
+
+
+@bot.tree.command(name="rank_setup", description="Set the animator rank roles, criteria and review channel")
+@staff_only()
+async def rank_setup_command(interaction: discord.Interaction):
+    await send_rank_setup(interaction)
 
 
 @bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")
@@ -1928,6 +1960,7 @@ SETTING_TARGETS = (
     {"key": SHOP_CHANNEL_KEY, "label": "Shop Channel", "guild_scoped": True},
     {"key": MOD_LOG_CHANNEL_KEY, "label": "Mod Log Channel", "guild_scoped": True},
     {"key": TRIVIA_REMINDER_CHANNEL_KEY, "label": "Trivia Reminder Channel", "guild_scoped": True},
+    {"key": RANK_REVIEW_CHANNEL_KEY, "label": "Rank Application Review Channel", "guild_scoped": True},
 )
 
 
@@ -1962,7 +1995,9 @@ def channel_settings_summary(guild_id: int) -> str:
         "Mod Log Channel (/bobux audit, setting changes)\n"
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
-        f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}"
+        f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
+        "Rank Application Review Channel (/rank_apply)\n"
+        f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}"
     )
 
 
@@ -2255,6 +2290,8 @@ async def on_ready():
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
+    bot.add_view(RankApplyView())
+    bot.add_view(RankReviewView())
     # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
     # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
     bot.add_view(RolePickerDropdownView())

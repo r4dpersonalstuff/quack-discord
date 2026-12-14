@@ -8,6 +8,18 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-14",
+        "title": "Animator ranks with an AI interview",
+        "items": [
+            "**`/rank_apply`** starts an application for one of three animator ranks: **Newbie**, **Intermediate** and **Veteran**. The bot opens a private thread and asks up to **5 questions**. Type `cancel` to stop.",
+            "**AI interview**: with an AI provider set, the bot writes the questions from what the applicant says. It then gives a **score out of 100**, the rank it suggests and a reason.",
+            "**`/rank_setup`** is a private panel: pick a rank, pick its role, edit its name and needs, set the **review channel** and choose the mode. **Post Apply Panel** puts a public panel in the channel for members to apply.",
+            "**Three modes**: the AI recommends and staff decide (default), the AI decides and gives the role by itself, or no AI and staff decide from the fixed questions.",
+            "Staff press **Accept** or **Deny** on the review message. The applicant gets a DM, the thread closes, and a copy goes to the mod-log channel.",
+            "A member holds one animator rank at a time: a new rank removes the old one.",
+        ],
+    },
+    {
         "version": "2026-12-13",
         "title": "Set up the marketplace panel in steps",
         "items": [
@@ -272,6 +284,40 @@ def _page_contents():
             "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
         ),
         (
+            "🎨 Animator ranks",
+            "**For members**\n"
+            "1. Use **`/rank_apply`** and pick a rank, or pick one in the **Animator ranks** panel.\n"
+            "2. The bot opens a private thread and asks up to **5 questions**: tools, portfolio, best skill, \n"
+            "team or paid work, and why the rank fits you. Answer in your own words.\n"
+            "3. Type `cancel` in the thread to stop an application.\n"
+            "4. The staff review your answers. You get a DM when they decide.\n\n"
+            "**The three ranks**\n"
+            "- **Newbie** - starts animating, has at least one finished animation.\n"
+            "- **Intermediate** - animates regularly, uses timing and easing, has a small portfolio.\n"
+            "- **Veteran** - years of experience, polished portfolio, paid or team projects.\n"
+            "The staff can rename each rank and change what it needs.\n\n"
+            "**What the AI does**\n"
+            "When an AI provider is set, the bot writes the questions from your answers. After the \n"
+            "interview it scores the application out of 100, suggests a rank and writes a reason.\n"
+            "A score below 60 is a recommendation to decline.\n\n"
+            "**How the decision is made** - set by the staff with `/rank_setup`:\n"
+            "- **AI recommends, staff decides** - a moderator presses **Accept** or **Deny** on the review message.\n"
+            "- **AI decides automatically** - accept gives the role and sends the DM, reject sends the reason.\n"
+            "  The decision is posted for the record.\n"
+            "- **No AI, staff decides** - the fixed questions, and a moderator decides. This mode is also used \n"
+            "  when no AI provider is configured.\n\n"
+            "**Staff setup**\n"
+            "- `/rank_setup` - pick a rank, then its role; **Edit Rank** changes the name and the needs; \n"
+            "  the channel dropdown sets the review channel; **Change Mode** switches the three modes; \n"
+            "  **Post Apply Panel** posts the public panel.\n"
+            "- The bot's role must be above every rank role, and it must be allowed to create private threads.\n"
+            "- Accept adds the new rank and removes the other two, so a member holds one animator rank.\n"
+            "- The review channel can also be set with `/set_channel`. Without it, the review is posted in \n"
+            "  the application thread.\n"
+            "- A deny needs a reason, and the reason is sent to the applicant. Every decision goes to the \n"
+            "  mod-log channel when one is set.",
+        ),
+        (
             "💬 Chatting with the bot",
             f"Mention the bot, reply to one of its messages, or start a message with its name (`{BOT_NAME}`, or "
             f"`hey {BOT_NAME}`). It is not a language model: it matches patterns and answers from a fixed set of "
@@ -303,6 +349,7 @@ def _page_contents():
             "**`/inventory`** — your items and their effects\n"
             "**`/achievements [member]`** — achievements and badge progress of you or another member\n"
             "**`/badge`** — choose the badge on your rank card\n"
+            "**`/rank_apply [tier]`** — apply for an animator rank (newbie, intermediate, veteran)\n"
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
@@ -340,7 +387,8 @@ def _page_contents():
             "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members\n"
-            "`/goodbye` — set the goodbye message for members who leave",
+            "`/goodbye` — set the goodbye message for members who leave\n"
+            "`/rank_setup` — panel for the animator rank roles, criteria, review channel and AI mode",
         ),
         (
             "🎯 Trivia events",
