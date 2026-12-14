@@ -352,6 +352,16 @@ def _safe_eval(node):
     raise ValueError("bad expression")
 
 
+def h_image(bot, message, lang, text=""):
+    from urllib.parse import quote
+    prompt = re.sub(r"^(buat|generate|make|draw|buatkan|create)\b\s*", "", text, flags=re.I).strip()
+    prompt = re.sub(r"\b(gambar|image|picture|foto|photo)\b", "", prompt, flags=re.I).strip()
+    if not prompt:
+        prompt = text.strip()
+    url = "https://image.pollinations.ai/prompt/" + quote(prompt)
+    return (L(lang, f"Here's your image: {url}", f"Ini gambarnya: {url}"), None)
+
+
 def h_calc(bot, message, lang, text=""):
     candidates = [c.strip() for c in re.findall(r"[\d\.\(\)\s\+\-\*/x×÷\^%]{3,}", text) if re.search(r"\d", c)]
     fail = L(lang, "Hmm, I couldn't calculate that.", "Hmm, aku nggak bisa menghitung itu."), None
@@ -1041,6 +1051,9 @@ _FIRST_PERSON = r"\b(i'?m|i am|i feel|feeling|aku|gue|gw|saya|lagi|merasa|rasany
 _INTENT_DEFS = [
     ("crisis", h_crisis, [
         (r"\b(suicide|suicidal|kill myself|end my life|want to die|self[- ]harm|bunuh diri|mau mati|ingin mati|akhiri hidup)\b",),
+    ]),
+    ("image", h_image, [
+        (r"\b(buat|generate|make|draw|create|buatkan)\b", r"\b(gambar|image|picture|foto|photo)\b"),
     ]),
     ("calc", h_calc, [
         (r"\d\s*[\+\-\*/x×÷\^]\s*\d", r"\b(what|whats|what's|calc\w*|compute|solve|hitung\w*|berapa|brp|how much)\b|=|\?"),
