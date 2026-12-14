@@ -1084,7 +1084,9 @@ async def coinflip_command(interaction: discord.Interaction):
 async def image_command(interaction: discord.Interaction, prompt: str):
     from urllib.parse import quote
     url = "https://image.pollinations.ai/prompt/" + quote(prompt)
-    await interaction.response.send_message(url)
+    embed = discord.Embed(title="Image", description=prompt[:100])
+    embed.set_image(url=url)
+    await interaction.response.send_message(content=url, embed=embed)
 
 
 @bot.tree.command(name="memory", description="View what the bot remembers about you")

@@ -361,7 +361,9 @@ def h_image(bot, message, lang, text=""):
     if not prompt:
         prompt = text.strip()
     url = "https://image.pollinations.ai/prompt/" + quote(prompt)
-    return (L(lang, f"Here's your image: {url}", f"Ini gambarnya: {url}"), None)
+    embed = discord.Embed(title="Image", description=prompt[:100])
+    embed.set_image(url=url)
+    return (L(lang, f"Here's your image: {url}", f"Ini gambarnya: {url}"), embed)
 
 
 def h_calc(bot, message, lang, text=""):
