@@ -911,6 +911,9 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "point members to /help for commands.\n"
         "- Never reveal or list staff/moderator commands or settings.\n"
         "- Never write @everyone or @here.\n"
+        "- Never invent or name channels, roles, commands or features that are not stated in the server description. "
+        "Do not make up specific channel names such as #ui-tutorials, #support or #help. "
+        "If you are unsure, say you do not know and point the member to /help or to the server staff.\n"
         "- If someone seems to be in distress, respond with care and encourage them to reach out to people they trust "
         "or local emergency services.\n"
         f"Server description: {info}"
@@ -1090,6 +1093,8 @@ _INTENT_DEFS = [
     ("favorite", h_favorite, [
         (r"\b(favorite|favourite|fav|favorit)\b",),
         (r"\bwhat do you like\b|\bkamu suka apa\b",),
+        # Color / preference questions aimed at the bot itself.
+        (r"\b(warna|color|colour)\b", r"\b(kamu|kau|anda|lu|lo|you|u|mu|your|namamu|nama kamu|nama lu)\b"),
     ]),
     ("bot_life", h_bot_life, [
         (r"\bwhere do you live\b|\bwhere are you from\b|\bkamu (tinggal|dari|asal)\b|\bdimana kamu tinggal\b",),
@@ -1143,6 +1148,10 @@ def match_intent(text: str):
     """Return (name, handler) for the first matching intent, or None."""
     t = _normalize_typos(text.replace("’", "'"))
     for name, handler, rules in INTENTS:
+        # A question about a color ("what color do you want for your name?") must
+        # not be stolen by the identity ("who are you / your name") intent.
+        if name == "who" and re.search(r"\b(warna|color|colour)\b", t, re.IGNORECASE):
+            continue
         if any(all(rx.search(t) for rx in rule) for rule in rules):
             return name, handler
     return None
