@@ -1080,15 +1080,6 @@ async def coinflip_command(interaction: discord.Interaction):
     await interaction.response.send_message(f"{interaction.user.display_name} flipped: {random.choice(['Heads', 'Tails'])}")
 
 
-@bot.tree.command(name="image", description="Generate an image from a text prompt (free, may be slow)")
-async def image_command(interaction: discord.Interaction, prompt: str):
-    from urllib.parse import quote
-    url = "https://image.pollinations.ai/prompt/" + quote(prompt)
-    embed = discord.Embed(title="Image", description=prompt[:100])
-    embed.set_image(url=url)
-    await interaction.response.send_message(content=url, embed=embed)
-
-
 @bot.tree.command(name="memory", description="View what the bot remembers about you")
 async def memory_command(interaction: discord.Interaction):
     notes = _get_user_memories(interaction.user.id, 15)
