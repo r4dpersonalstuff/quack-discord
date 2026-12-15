@@ -940,6 +940,57 @@ def _sanitize_text(value, max_len: int = 240) -> str:
     return text
 
 
+def _clean_ai_format(text: str) -> str:
+    """Turn AI HTML tags and markdown tables into plain Discord text."""
+    if not text:
+        return text
+    # Keep <br> as a marker while table rows are still on one line.
+    text = re.sub(r"<br\s*/?>", "\x00", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"</?(?:b|i|u|s|strong|em|p|div|span|ul|ol|li|h[1-6])\b[^>]*>",
+        "", text, flags=re.IGNORECASE,
+    )
+    lines = text.split("\n")
+    out: list[str] = []
+    table: list[list[str]] = []
+
+    def flush_table():
+        if not table:
+            return
+        rows = [r for r in table if any(c.strip() for c in r)]
+        table.clear()
+        if not rows:
+            return
+        if len(rows) == 1:
+            out.append(" | ".join(c for c in rows[0] if c))
+            return
+        for row in rows[1:]:
+            label = row[0].strip().strip("*").strip()
+            cells = [c for c in row[1:] if c.strip()]
+            if label:
+                out.append(f"**{label}**")
+            for cell in cells:
+                cell = cell.replace("\x00", "•")
+                items = [p.strip() for p in re.split(r"•|\n", cell) if p.strip()]
+                for item in items:
+                    out.append(f"- {item}")
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.count("|") >= 2:
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+                continue
+            table.append(cells)
+            continue
+        flush_table()
+        out.append(line)
+    flush_table()
+    text = "\n".join(out).replace("\x00", "\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def _clear_user_memories(user_id: int):
     try:
         _ensure_memory_table()
@@ -1192,6 +1243,10 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "questions, give a complete and useful answer instead. Never go over 1500 characters. "
         "Discord markdown is fine. Do not use emojis in your reply text. "
         "Express mood only through reactions (the bot adds them).\n"
+        "Discord does not render tables or HTML. Never write markdown tables "
+        "(lines with | column | separators) and never write HTML tags such as <br>, <b> or <ul>. "
+        "For lists or comparisons, use short headings, bullet lines (- item) or numbered lines, "
+        "with normal line breaks.\n"
         "Learning and how-to answers:\n"
         "- When someone asks how to learn something (for example UI design, scripting, coding, building, "
         "art), give practical, concrete guidance: what to learn first, a short step-by-step path, "
@@ -1291,7 +1346,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         else:
             system += "\n\nWeb search returned no useful results; say you do not know if unsure."
 
-    reply = (await _ai_request(system, msgs, images) or "").strip()
+    reply = _clean_ai_format((await _ai_request(system, msgs, images) or "").strip())
     if not reply:
         return None
     _history[key] = hist + [("user", msgs[-1]["content"], now), ("assistant", reply, now)]
