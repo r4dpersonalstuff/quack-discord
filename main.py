@@ -58,8 +58,10 @@ from achievements import (
     send_badge_panel, resolve_badge, format_unlock
 )
 from ranking import (
-    migrate_ranking_db, send_rank_setup, rank_apply_command, handle_rank_message,
-    RankApplyView, RankReviewView, RANK_REVIEW_CHANNEL_KEY
+    migrate_ranking_db, send_rank_setup, send_ticket_setup, handle_rank_message,
+    RankReviewView, TicketPanelView, TicketCloseView, RANK_REVIEW_CHANNEL_KEY,
+    add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
+    validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
 )
 
 intents = discord.Intents.default()
@@ -1524,22 +1526,148 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
     )
 
 
-@bot.tree.command(name="rank_apply", description="Apply for an animator rank (newbie, intermediate, veteran)")
-@app_commands.guild_only()
-@discord.app_commands.describe(tier="Rank to apply for; leave empty to see all ranks")
+@bot.tree.command(name="rank_setup", description="Set the rank tracks, tier roles, criteria and review channel")
+@staff_only()
+async def rank_setup_command(interaction: discord.Interaction):
+    await send_rank_setup(interaction)
+
+
+@bot.tree.command(name="rank_track_add", description="Add a role track with Newbie, Intermediate and Veteran tiers")
+@staff_only()
+@discord.app_commands.describe(
+    name="Name of the role track, for example Artist",
+    description="Short description shown in the picker",
+    emoji="Emoji for the track (optional)",
+)
+async def rank_track_add_command(interaction: discord.Interaction, name: str, description: str = "", emoji: str = "🎨"):
+    key, error = add_track(interaction.guild.id, name, description, emoji or "🎨")
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await interaction.response.send_message(
+        f"Track **{name.strip()}** added (`{key}`) with three tiers: Newbie, Intermediate and Veteran. "
+        "Set the roles with `/rank_setup` or `/rank_tier_set`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_track_remove", description="Remove a role track and its three tiers")
+@staff_only()
+@discord.app_commands.describe(track="Track to remove")
+@discord.app_commands.autocomplete(track=track_autocomplete)
+async def rank_track_remove_command(interaction: discord.Interaction, track: str):
+    error = delete_track(interaction.guild.id, track)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await interaction.response.send_message(f"Track `{track}` removed.", ephemeral=True)
+
+
+@bot.tree.command(name="rank_tier_set", description="Set the role, name or requirements of one rank tier")
+@staff_only()
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier",
+    role="Role given for this tier (optional)",
+    label="Name shown for this tier (optional)",
+    criteria="What this tier needs (optional)",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
 @discord.app_commands.choices(tier=[
     discord.app_commands.Choice(name="Newbie", value="newbie"),
     discord.app_commands.Choice(name="Intermediate", value="intermediate"),
     discord.app_commands.Choice(name="Veteran", value="veteran"),
 ])
-async def rank_apply(interaction: discord.Interaction, tier: discord.app_commands.Choice[str] = None):
-    await rank_apply_command(interaction, tier.value if tier else None)
+async def rank_tier_set_command(
+    interaction: discord.Interaction, track: str, tier: str,
+    role: discord.Role = None, label: str = None, criteria: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    if role is None and label is None and criteria is None:
+        return await interaction.response.send_message(
+            "Give at least one of: role, label or criteria.", ephemeral=True
+        )
+    if role is not None:
+        error = validate_rank_role(interaction.guild, role)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+    changes = {}
+    if role is not None:
+        changes["role_id"] = role.id
+    if label is not None:
+        label = label.strip()[:80]
+        if not label:
+            return await interaction.response.send_message("The label is empty.", ephemeral=True)
+        changes["label"] = label
+    if criteria is not None:
+        criteria = criteria.strip()[:1000]
+        if not criteria:
+            return await interaction.response.send_message("The criteria is empty.", ephemeral=True)
+        changes["criteria"] = criteria
+    save_tier(interaction.guild.id, track, tier, **changes)
+    await interaction.response.send_message(
+        f"Updated **{tier.title()}** in track `{track}`.", ephemeral=True
+    )
 
 
-@bot.tree.command(name="rank_setup", description="Set the animator rank roles, criteria and review channel")
+@bot.tree.command(name="ticket_setup", description="Open the panel for ticket topics, staff roles and log channels")
 @staff_only()
-async def rank_setup_command(interaction: discord.Interaction):
-    await send_rank_setup(interaction)
+async def ticket_setup_command(interaction: discord.Interaction):
+    await send_ticket_setup(interaction)
+
+
+@bot.tree.command(name="ticket_add", description="Add a new button topic to the ticket panel")
+@staff_only()
+@discord.app_commands.describe(
+    name="Topic name shown on the button",
+    description="Short description shown in the ticket thread",
+    emoji="Emoji for the button (optional)",
+    kind="What the button opens",
+)
+@discord.app_commands.choices(kind=[
+    discord.app_commands.Choice(name="Private ticket", value="ticket"),
+    discord.app_commands.Choice(name="Rank application", value="rank"),
+])
+async def ticket_add_command(
+    interaction: discord.Interaction, name: str, description: str = "",
+    emoji: str = "🎟️", kind: discord.app_commands.Choice[str] = None,
+):
+    key, error = add_topic(
+        interaction.guild.id, name, description, emoji or "🎟️",
+        kind.value if kind else "ticket",
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await interaction.response.send_message(
+        f"Topic **{name.strip()}** added (`{key}`). Post the panel again with `/ticket_post`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="ticket_remove", description="Remove a topic from the ticket panel")
+@staff_only()
+@discord.app_commands.describe(topic="Topic to remove")
+@discord.app_commands.autocomplete(topic=topic_autocomplete)
+async def ticket_remove_command(interaction: discord.Interaction, topic: str):
+    if not any(t["key"] == topic for t in get_topics(interaction.guild.id)):
+        return await interaction.response.send_message("That topic does not exist.", ephemeral=True)
+    delete_topic(interaction.guild.id, topic)
+    await interaction.response.send_message(f"Topic `{topic}` removed.", ephemeral=True)
+
+
+@bot.tree.command(name="ticket_post", description="Post the ticket panel in a channel")
+@staff_only()
+@discord.app_commands.describe(channel="Channel for the panel (leave empty for this channel)")
+async def ticket_post_command(interaction: discord.Interaction, channel: discord.TextChannel = None):
+    target = channel or interaction.channel
+    if not hasattr(target, "send"):
+        return await interaction.response.send_message(
+            "Use this command in a text channel, or pick one.", ephemeral=True
+        )
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    message, error = await post_ticket_panel(interaction.client, interaction.guild, target)
+    if error:
+        return await interaction.followup.send(error, ephemeral=True)
+    await interaction.followup.send(f"Ticket panel posted in {target.mention}.", ephemeral=True)
 
 
 @bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")
@@ -2083,7 +2211,7 @@ def channel_settings_summary(guild_id: int) -> str:
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
         f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
-        "Rank Application Review Channel (/rank_apply)\n"
+        "Rank Application Review Channel (/rank_setup)\n"
         f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}"
     )
 
@@ -2377,8 +2505,12 @@ async def on_ready():
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
-    bot.add_view(RankApplyView())
     bot.add_view(RankReviewView())
+    bot.add_view(TicketCloseView())
+    for guild in bot.guilds:
+        topics = get_topics(guild.id)
+        if topics:
+            bot.add_view(TicketPanelView(guild.id, topics))
     # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
     # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
     bot.add_view(RolePickerDropdownView())

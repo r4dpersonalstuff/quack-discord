@@ -1,14 +1,19 @@
-"""Animator rank applications: AI interview, staff decision, role award.
+"""Ticket panel and rank applications: AI interview, staff decision, role award.
 
-Three ranks (newbie, intermediate, veteran) are configured per server with one
-Discord role each. A member applies with /rank_apply or the apply panel. The bot
-opens a private thread and runs an interview:
+A moderator posts one ticket panel with buttons ("General support", "Report a
+scam", "Developer Ranking", ...). Each button is a topic stored in the database
+and can be changed with the ticket commands.
 
-- mode 0 (default): the AI asks the questions and gives a score and a suggested
-  rank; a moderator presses Accept or Deny on the review message.
-- mode 1: the AI decides by itself. The role is given or the application is
-  declined, and the decision is posted for the record.
-- mode 2: no AI. Fixed questions, and a moderator decides.
+- Topics of kind "ticket" open a private thread and ping the staff.
+- Topics of kind "rank" open the rank picker: the member picks a role track
+  (Animator, Artist, ...) and one of three tiers (Newbie, Intermediate,
+  Veteran). The bot opens a private thread and runs an interview:
+
+  - mode 0 (default): the AI asks the questions and gives a score and a
+    suggested rank; a moderator presses Accept or Deny on the review message.
+  - mode 1: the AI decides by itself. The role is given or the application is
+    declined, and the decision is posted for the record.
+  - mode 2: no AI. Fixed questions, and a moderator decides.
 
 Without an AI provider the bot always uses the fixed questions.
 """
@@ -26,28 +31,31 @@ from chat import AI_ENABLED, _ai_request
 
 # ========== CONFIG ==========
 TIER_KEYS = ("newbie", "intermediate", "veteran")
+TIER_TITLES = {
+    "newbie": "Newbie",
+    "intermediate": "Intermediate",
+    "veteran": "Veteran",
+}
 TIER_DEFAULTS = {
-    "newbie": {
-        "label": "Animator Newbie",
-        "criteria": (
-            "Starts animating. Shows at least one finished animation and knows "
-            "the basics of one animation tool."
-        ),
-    },
-    "intermediate": {
-        "label": "Animator Intermediate",
-        "criteria": (
-            "Animates regularly. Uses timing, easing and sound, and shows a "
-            "small portfolio of finished work, solo or in a team."
-        ),
-    },
-    "veteran": {
-        "label": "Animator Veteran",
-        "criteria": (
-            "Years of experience. Polished portfolio, paid or team projects, "
-            "and can teach or lead other animators."
-        ),
-    },
+    "newbie": (
+        "Starts learning this skill. Shows at least one finished piece of work "
+        "and knows the basics of the main tools."
+    ),
+    "intermediate": (
+        "Works on this skill regularly. Shows a small portfolio of finished "
+        "work, solo or in a team, and has good control of the tools."
+    ),
+    "veteran": (
+        "Years of experience. Polished portfolio, paid or team projects, and "
+        "can teach or lead others."
+    ),
+}
+DEFAULT_TRACK = "animator"
+DEFAULT_TRACK_INFO = {
+    "track": DEFAULT_TRACK,
+    "label": "Animator",
+    "emoji": "🎨",
+    "description": "Animation: 2D, 3D, rigging and motion.",
 }
 
 MODE_RECOMMEND, MODE_AUTO, MODE_MANUAL = 0, 1, 2
@@ -59,15 +67,33 @@ MODE_LABELS = {
 }
 
 RANK_REVIEW_CHANNEL_KEY = "RANK_REVIEW_CHANNEL_ID"
+TOPIC_KINDS = ("ticket", "rank")
+TOPIC_KIND_LABELS = {
+    "ticket": "Private ticket",
+    "rank": "Rank application",
+}
+MAX_TOPICS = 25
+MAX_TRACKS = 20
+
+DEFAULT_TOPICS = (
+    ("general_support", "General support", "💬",
+     "Ask for help with the server, the bot or anything else.", "ticket"),
+    ("report_scam", "Report a scam", "🚩",
+     "Report a scammer, a scam link or a suspicious post.", "ticket"),
+    ("developer_ranking", "Developer Ranking", "📝",
+     "Apply for a rank: Newbie, Intermediate or Veteran.", "rank"),
+    ("staff_report", "Staff/User Report", "💡",
+     "Report a staff member or another user.", "ticket"),
+)
 
 MAX_QUESTIONS = 5
 MAX_ANSWER_LENGTH = 1500
 AI_PASS_SCORE = 60
 
 DEFAULT_QUESTIONS = (
-    "Which animation software do you use, and for how long?",
+    "Which tools do you use for this skill, and for how long?",
     "Share one to three links to your best work: portfolio, YouTube, X, or a file you can upload here.",
-    "What kind of animation do you make, and what is your strongest skill?",
+    "What kind of work do you make, and what is your strongest skill?",
     "Have you worked on a paid or team project? What was your part?",
     "Which rank are you applying for, and why does your work fit it?",
 )
@@ -82,7 +108,7 @@ STATUS_LABELS = {
 }
 
 APP_COLUMNS = (
-    "id", "guild_id", "user_id", "tier", "channel_id", "status", "mode",
+    "id", "guild_id", "user_id", "track", "tier", "channel_id", "status", "mode",
     "transcript", "ai_score", "ai_tier", "ai_verdict", "ai_reason",
     "reviewer_id", "decision_reason", "review_channel_id", "review_message_id",
     "created_at", "decided_at",
@@ -90,19 +116,53 @@ APP_COLUMNS = (
 
 
 # ========== DATABASE ==========
+def _columns(cursor, table: str) -> list:
+    return [row[1] for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()]
+
+
 def migrate_ranking_db(cursor):
-    cursor.execute('''CREATE TABLE IF NOT EXISTS ranking_tiers (
+    cursor.execute('''CREATE TABLE IF NOT EXISTS rank_tracks (
         guild_id INTEGER NOT NULL,
-        tier TEXT NOT NULL,
-        role_id INTEGER DEFAULT 0,
+        track TEXT NOT NULL,
         label TEXT NOT NULL,
-        criteria TEXT NOT NULL,
-        PRIMARY KEY (guild_id, tier)
+        emoji TEXT DEFAULT '',
+        description TEXT DEFAULT '',
+        PRIMARY KEY (guild_id, track)
     )''')
+
+    old_tiers = _columns(cursor, "ranking_tiers")
+    if old_tiers and "track" not in old_tiers:
+        cursor.execute("ALTER TABLE ranking_tiers RENAME TO ranking_tiers_old")
+        cursor.execute('''CREATE TABLE ranking_tiers (
+            guild_id INTEGER NOT NULL,
+            track TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            role_id INTEGER DEFAULT 0,
+            label TEXT NOT NULL,
+            criteria TEXT NOT NULL,
+            PRIMARY KEY (guild_id, track, tier)
+        )''')
+        cursor.execute(
+            "INSERT OR IGNORE INTO ranking_tiers (guild_id, track, tier, role_id, label, criteria) "
+            f"SELECT guild_id, '{DEFAULT_TRACK}', tier, role_id, label, criteria FROM ranking_tiers_old"
+        )
+        cursor.execute("DROP TABLE ranking_tiers_old")
+    else:
+        cursor.execute('''CREATE TABLE IF NOT EXISTS ranking_tiers (
+            guild_id INTEGER NOT NULL,
+            track TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            role_id INTEGER DEFAULT 0,
+            label TEXT NOT NULL,
+            criteria TEXT NOT NULL,
+            PRIMARY KEY (guild_id, track, tier)
+        )''')
+
     cursor.execute('''CREATE TABLE IF NOT EXISTS rank_applications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         guild_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
+        track TEXT DEFAULT 'animator',
         tier TEXT NOT NULL,
         channel_id INTEGER,
         status TEXT DEFAULT 'OPEN',
@@ -119,6 +179,11 @@ def migrate_ranking_db(cursor):
         created_at TEXT,
         decided_at TEXT
     )''')
+    app_cols = _columns(cursor, "rank_applications")
+    if "track" not in app_cols:
+        cursor.execute(
+            f"ALTER TABLE rank_applications ADD COLUMN track TEXT DEFAULT '{DEFAULT_TRACK}'"
+        )
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_rank_app_channel ON rank_applications (channel_id)"
     )
@@ -126,6 +191,41 @@ def migrate_ranking_db(cursor):
         "CREATE INDEX IF NOT EXISTS idx_rank_app_user "
         "ON rank_applications (guild_id, user_id, status)"
     )
+
+    cursor.execute('''CREATE TABLE IF NOT EXISTS ticket_topics (
+        guild_id INTEGER NOT NULL,
+        topic_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        emoji TEXT DEFAULT '',
+        description TEXT DEFAULT '',
+        kind TEXT DEFAULT 'ticket',
+        staff_role_id INTEGER DEFAULT 0,
+        staff_channel_id INTEGER DEFAULT 0,
+        sort_order INTEGER DEFAULT 0,
+        PRIMARY KEY (guild_id, topic_key)
+    )''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS ticket_threads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        topic_key TEXT NOT NULL,
+        channel_id INTEGER NOT NULL,
+        status TEXT DEFAULT 'OPEN',
+        created_at TEXT,
+        closed_at TEXT,
+        closed_by INTEGER
+    )''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ticket_channel ON ticket_threads (channel_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ticket_user ON ticket_threads (guild_id, user_id, status)"
+    )
+
+
+def _slug(text: str) -> str:
+    value = re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+    return value[:30] or "topic"
 
 
 def _row_to_app(row) -> dict | None:
@@ -156,20 +256,22 @@ def find_user_open_application(guild_id: int, user_id: int) -> dict | None:
     with sqlite3.connect(DB_NAME) as conn:
         row = conn.execute(
             f"SELECT {', '.join(APP_COLUMNS)} FROM rank_applications "
-            "WHERE guild_id = ? AND user_id = ? AND status = 'OPEN' "
+            "WHERE guild_id = ? AND user_id = ? AND status IN ('OPEN', 'REVIEW') "
             "ORDER BY id DESC LIMIT 1",
             (guild_id, user_id),
         ).fetchone()
     return _row_to_app(row)
 
 
-def create_application(guild_id: int, user_id: int, tier: str, channel_id: int, mode: int) -> int:
+def create_application(
+    guild_id: int, user_id: int, track: str, tier: str, channel_id: int, mode: int
+) -> int:
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.execute(
             "INSERT INTO rank_applications "
-            "(guild_id, user_id, tier, channel_id, status, mode, created_at) "
-            "VALUES (?, ?, ?, ?, 'OPEN', ?, ?)",
-            (guild_id, user_id, tier, channel_id, mode, datetime.now().isoformat()),
+            "(guild_id, user_id, track, tier, channel_id, status, mode, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?)",
+            (guild_id, user_id, track, tier, channel_id, mode, datetime.now().isoformat()),
         )
         conn.commit()
         return cursor.lastrowid
@@ -230,33 +332,121 @@ def format_transcript(transcript: list, limit: int = 2400) -> str:
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
+# ========== RANK TRACKS ==========
+def get_tracks(guild_id: int) -> list:
+    with sqlite3.connect(DB_NAME) as conn:
+        rows = conn.execute(
+            "SELECT track, label, emoji, description FROM rank_tracks "
+            "WHERE guild_id = ? ORDER BY rowid",
+            (guild_id,),
+        ).fetchall()
+    tracks = [
+        {"track": row[0], "label": row[1], "emoji": row[2] or "", "description": row[3] or ""}
+        for row in rows
+    ]
+    if not tracks:
+        tracks = [dict(DEFAULT_TRACK_INFO)]
+    return tracks
+
+
+def get_track(guild_id: int, track: str) -> dict:
+    for item in get_tracks(guild_id):
+        if item["track"] == track:
+            return item
+    return {"track": track, "label": track.title(), "emoji": "", "description": ""}
+
+
+def add_track(guild_id: int, label: str, description: str = "", emoji: str = "🎨"):
+    """Create a role track. Return (track_key, error)."""
+    label = (label or "").strip()[:80]
+    if not label:
+        return None, "The track name is empty."
+    tracks = get_tracks(guild_id)
+    if len(tracks) >= MAX_TRACKS:
+        return None, f"You can have at most {MAX_TRACKS} tracks."
+    key = _slug(label)
+    used = {t["track"] for t in tracks} | {DEFAULT_TRACK}
+    if key in used or any(t["label"].lower() == label.lower() for t in tracks):
+        return None, "A track with that name already exists."
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "INSERT INTO rank_tracks (guild_id, track, label, emoji, description) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (guild_id, key, label, (emoji or "")[:64], (description or "")[:500]),
+        )
+        conn.commit()
+    return key, None
+
+
+def save_track(guild_id: int, track: str, label: str = None, emoji: str = None, description: str = None):
+    current = get_track(guild_id, track)
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "INSERT INTO rank_tracks (guild_id, track, label, emoji, description) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, track) DO UPDATE SET "
+            "label = excluded.label, emoji = excluded.emoji, description = excluded.description",
+            (
+                guild_id, track,
+                (current["label"] if label is None else label)[:80],
+                (current["emoji"] if emoji is None else emoji)[:64],
+                (current["description"] if description is None else description)[:500],
+            ),
+        )
+        conn.commit()
+
+
+def delete_track(guild_id: int, track: str):
+    """Remove a track and its tiers. Return an error text or None."""
+    if track == DEFAULT_TRACK:
+        return "The default Animator track cannot be removed."
+    if not any(t["track"] == track for t in get_tracks(guild_id)):
+        return "That track does not exist."
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("DELETE FROM rank_tracks WHERE guild_id = ? AND track = ?", (guild_id, track))
+        conn.execute("DELETE FROM ranking_tiers WHERE guild_id = ? AND track = ?", (guild_id, track))
+        conn.commit()
+    return None
+
+
 # ========== TIER CONFIG ==========
-def get_tier(guild_id: int, tier: str) -> dict:
-    default = TIER_DEFAULTS.get(tier, {"label": tier.title(), "criteria": ""})
+def get_tier(guild_id: int, track: str, tier: str) -> dict:
+    track_info = get_track(guild_id, track)
+    suffix = TIER_TITLES.get(tier, tier.title())
+    default = {
+        "label": f"{track_info['label']} {suffix}",
+        "criteria": TIER_DEFAULTS.get(tier, ""),
+    }
     with sqlite3.connect(DB_NAME) as conn:
         row = conn.execute(
-            "SELECT role_id, label, criteria FROM ranking_tiers WHERE guild_id = ? AND tier = ?",
-            (guild_id, tier),
+            "SELECT role_id, label, criteria FROM ranking_tiers "
+            "WHERE guild_id = ? AND track = ? AND tier = ?",
+            (guild_id, track, tier),
         ).fetchone()
     if row is None:
-        return {"tier": tier, "role_id": 0, "label": default["label"], "criteria": default["criteria"]}
+        return {
+            "tier": tier, "role_id": 0, "label": default["label"], "criteria": default["criteria"],
+        }
     return {"tier": tier, "role_id": row[0], "label": row[1], "criteria": row[2]}
 
 
-def all_tiers(guild_id: int) -> dict:
-    return {tier: get_tier(guild_id, tier) for tier in TIER_KEYS}
+def all_tiers(guild_id: int, track: str) -> dict:
+    return {tier: get_tier(guild_id, track, tier) for tier in TIER_KEYS}
 
 
-def save_tier(guild_id: int, tier: str, role_id: int = None, label: str = None, criteria: str = None):
-    current = get_tier(guild_id, tier)
+def save_tier(
+    guild_id: int, track: str, tier: str,
+    role_id: int = None, label: str = None, criteria: str = None,
+):
+    current = get_tier(guild_id, track, tier)
     with sqlite3.connect(DB_NAME) as conn:
         conn.execute(
-            "INSERT INTO ranking_tiers (guild_id, tier, role_id, label, criteria) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(guild_id, tier) DO UPDATE SET "
+            "INSERT INTO ranking_tiers (guild_id, track, tier, role_id, label, criteria) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, track, tier) DO UPDATE SET "
             "role_id = excluded.role_id, label = excluded.label, criteria = excluded.criteria",
             (
-                guild_id, tier,
+                guild_id, track, tier,
                 current["role_id"] if role_id is None else role_id,
                 current["label"] if label is None else label,
                 current["criteria"] if criteria is None else criteria,
@@ -286,6 +476,155 @@ def get_review_channel(guild_id: int) -> int:
     return get_guild_setting(guild_id, RANK_REVIEW_CHANNEL_KEY)
 
 
+# ========== TICKET TOPICS ==========
+def _topic_rows(guild_id: int) -> list:
+    with sqlite3.connect(DB_NAME) as conn:
+        rows = conn.execute(
+            "SELECT topic_key, label, emoji, description, kind, staff_role_id, staff_channel_id, sort_order "
+            "FROM ticket_topics WHERE guild_id = ? ORDER BY sort_order, rowid",
+            (guild_id,),
+        ).fetchall()
+    return [
+        {
+            "key": row[0], "label": row[1], "emoji": row[2] or "", "description": row[3] or "",
+            "kind": row[4] if row[4] in TOPIC_KINDS else "ticket",
+            "staff_role_id": row[5] or 0, "staff_channel_id": row[6] or 0, "sort_order": row[7] or 0,
+        }
+        for row in rows
+    ]
+
+
+def _insert_topic(
+    guild_id: int, key: str, label: str, emoji: str, description: str, kind: str,
+    staff_role_id: int = 0, staff_channel_id: int = 0,
+):
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM ticket_topics WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchone()
+        order = row[0] if row else 1
+        conn.execute(
+            "INSERT INTO ticket_topics "
+            "(guild_id, topic_key, label, emoji, description, kind, staff_role_id, staff_channel_id, sort_order) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                guild_id, key, label[:80], (emoji or "")[:64], (description or "")[:500],
+                kind if kind in TOPIC_KINDS else "ticket", staff_role_id, staff_channel_id, order,
+            ),
+        )
+        conn.commit()
+
+
+def ensure_topics(guild_id: int):
+    """Add the default topics once per server."""
+    flag = f"TICKET_TOPICS_INIT:{guild_id}"
+    if get_guild_setting(guild_id, flag):
+        return
+    if not _topic_rows(guild_id):
+        for key, label, emoji, description, kind in DEFAULT_TOPICS:
+            _insert_topic(guild_id, key, label, emoji, description, kind)
+    set_guild_setting(guild_id, flag, 1)
+
+
+def get_topics(guild_id: int) -> list:
+    ensure_topics(guild_id)
+    return _topic_rows(guild_id)
+
+
+def get_topic(guild_id: int, key: str) -> dict | None:
+    for topic in get_topics(guild_id):
+        if topic["key"] == key:
+            return topic
+    return None
+
+
+def add_topic(guild_id: int, label: str, description: str = "", emoji: str = "🎟️", kind: str = "ticket"):
+    """Add a topic. Return (topic_key, error)."""
+    label = (label or "").strip()[:80]
+    if not label:
+        return None, "The topic name is empty."
+    topics = get_topics(guild_id)
+    if len(topics) >= MAX_TOPICS:
+        return None, f"You can have at most {MAX_TOPICS} topics."
+    key = _slug(label)
+    used = {t["key"] for t in topics}
+    if key in used:
+        suffix = 2
+        while f"{key}_{suffix}" in used:
+            suffix += 1
+        key = f"{key}_{suffix}"
+    _insert_topic(guild_id, key, label, emoji, description, kind)
+    return key, None
+
+
+def save_topic(guild_id: int, key: str, **fields):
+    if not fields:
+        return
+    names = ", ".join(f"{name} = ?" for name in fields)
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            f"UPDATE ticket_topics SET {names} WHERE guild_id = ? AND topic_key = ?",
+            (*fields.values(), guild_id, key),
+        )
+        conn.commit()
+
+
+def delete_topic(guild_id: int, key: str):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "DELETE FROM ticket_topics WHERE guild_id = ? AND topic_key = ?",
+            (guild_id, key),
+        )
+        conn.commit()
+
+
+# ========== TICKET THREADS ==========
+def create_ticket_row(guild_id: int, user_id: int, topic_key: str, channel_id: int) -> int:
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.execute(
+            "INSERT INTO ticket_threads (guild_id, user_id, topic_key, channel_id, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'OPEN', ?)",
+            (guild_id, user_id, topic_key, channel_id, datetime.now().isoformat()),
+        )
+        conn.commit()
+        return cursor.lastrowid
+
+
+def find_user_open_ticket(guild_id: int, user_id: int) -> dict | None:
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT id, guild_id, user_id, topic_key, channel_id, status FROM ticket_threads "
+            "WHERE guild_id = ? AND user_id = ? AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
+            (guild_id, user_id),
+        ).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("id", "guild_id", "user_id", "topic_key", "channel_id", "status"), row))
+
+
+def find_open_ticket_by_channel(channel_id: int) -> dict | None:
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT id, guild_id, user_id, topic_key, channel_id, status FROM ticket_threads "
+            "WHERE channel_id = ? AND status = 'OPEN' ORDER BY id DESC LIMIT 1",
+            (channel_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("id", "guild_id", "user_id", "topic_key", "channel_id", "status"), row))
+
+
+def close_ticket_row(ticket_id: int, closed_by: int):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "UPDATE ticket_threads SET status = 'CLOSED', closed_at = ?, closed_by = ? "
+            "WHERE id = ?",
+            (datetime.now().isoformat(), closed_by, ticket_id),
+        )
+        conn.commit()
+
+
 # ========== SMALL HELPERS ==========
 async def _fetch_channel(bot, channel_id: int):
     if not channel_id:
@@ -309,10 +648,20 @@ async def _fetch_member(guild, user_id: int):
         return None
 
 
-def _tier_label(guild_id: int, tier: str) -> str:
+def _tier_label(guild_id: int, track: str, tier: str) -> str:
     if tier in TIER_KEYS:
-        return get_tier(guild_id, tier)["label"]
+        return get_tier(guild_id, track, tier)["label"]
     return str(tier)
+
+
+def validate_rank_role(guild, role) -> str | None:
+    if role.is_default():
+        return "You cannot use @everyone as a rank role."
+    if role.managed:
+        return "That role belongs to an integration, so the bot cannot give it."
+    if guild.me and role >= guild.me.top_role:
+        return "My role must be above that role in the server role list."
+    return None
 
 
 async def _send_mod_log(bot, guild, embed: discord.Embed):
@@ -325,7 +674,7 @@ async def _send_mod_log(bot, guild, embed: discord.Embed):
     try:
         await channel.send(embed=embed)
     except Exception as e:
-        print(f"Rank log failed in {guild.id}: {e}")
+        print(f"Rank/ticket log failed in {guild.id}: {e}")
 
 
 def _parse_verdict(text: str) -> dict | None:
@@ -357,10 +706,11 @@ def _parse_verdict(text: str) -> dict | None:
 
 
 # ========== AI ==========
-def _interview_system(app: dict, tier: dict) -> str:
+def _interview_system(app: dict, track: dict, tier: dict) -> str:
     return (
-        "You are a senior animator. You interview applicants for the animator ranks "
-        "of a Discord community.\n"
+        f"You are an experienced {track['label']} professional. You interview "
+        "applicants for the ranks of a Discord community.\n"
+        f"Role track: {track['label']}\n"
         f"Rank the applicant asks for: {tier['label']}\n"
         f"What that rank requires: {tier['criteria']}\n"
         "Rules:\n"
@@ -374,7 +724,8 @@ def _interview_system(app: dict, tier: dict) -> str:
 
 
 async def _ai_question(app: dict) -> str | None:
-    tier = get_tier(app["guild_id"], app["tier"])
+    track = get_track(app["guild_id"], app["track"])
+    tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = load_transcript(app)
     msgs = [
         {"role": entry["role"], "content": entry.get("text", "")}
@@ -383,7 +734,7 @@ async def _ai_question(app: dict) -> str | None:
     ]
     if not msgs:
         msgs = [{"role": "user", "content": "Begin the interview. Ask the first question."}]
-    reply = await _ai_request(_interview_system(app, tier), msgs)
+    reply = await _ai_request(_interview_system(app, track, tier), msgs)
     if not reply:
         return None
     reply = reply.strip().strip('"')
@@ -392,10 +743,11 @@ async def _ai_question(app: dict) -> str | None:
     return reply[:400] or None
 
 
-def _verdict_system(app: dict, tier: dict) -> str:
+def _verdict_system(app: dict, track: dict, tier: dict) -> str:
     return (
-        "You review one animator rank application. You get the rank, its "
+        f"You review one {track['label']} rank application. You get the rank, its "
         "requirements and the whole interview.\n"
+        f"Role track: {track['label']}\n"
         f"Rank applied for: {tier['label']}\n"
         f"Requirements: {tier['criteria']}\n"
         "Rules:\n"
@@ -411,13 +763,14 @@ def _verdict_system(app: dict, tier: dict) -> str:
 
 
 async def _ai_verdict(app: dict) -> dict | None:
-    tier = get_tier(app["guild_id"], app["tier"])
+    track = get_track(app["guild_id"], app["track"])
+    tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = format_transcript(load_transcript(app), limit=6000)
     msgs = [{
         "role": "user",
         "content": f"Interview:\n{transcript}\n\nReturn the JSON verdict now.",
     }]
-    reply = await _ai_request(_verdict_system(app, tier), msgs)
+    reply = await _ai_request(_verdict_system(app, track, tier), msgs)
     return _parse_verdict(reply or "")
 
 
@@ -431,7 +784,7 @@ async def _close_thread(bot, channel_id: int, text: str = None):
             await channel.send(text)
         await channel.edit(archived=True, locked=True)
     except Exception as e:
-        print(f"Could not close rank thread {channel_id}: {e}")
+        print(f"Could not close thread {channel_id}: {e}")
 
 
 async def ask_question(bot, app_id: int):
@@ -522,7 +875,8 @@ async def finish_interview(bot, app_id: int):
 
 
 def build_review_embed(guild, app: dict) -> discord.Embed:
-    tier = get_tier(app["guild_id"], app["tier"])
+    track = get_track(app["guild_id"], app["track"])
+    tier = get_tier(app["guild_id"], app["track"], app["tier"])
     accepted = app["status"] == "ACCEPTED"
     color = (
         discord.Color.green() if accepted
@@ -535,6 +889,11 @@ def build_review_embed(guild, app: dict) -> discord.Embed:
         timestamp=discord.utils.utcnow(),
     )
     embed.add_field(name="Applicant", value=f"<@{app['user_id']}>", inline=True)
+    embed.add_field(
+        name="Track",
+        value=f"{track['emoji']} {track['label']}".strip(),
+        inline=True,
+    )
     embed.add_field(name="Rank applied for", value=tier["label"], inline=True)
     embed.add_field(
         name="Interview", value=f"in <#{app['channel_id']}>", inline=True
@@ -544,7 +903,7 @@ def build_review_embed(guild, app: dict) -> discord.Embed:
             name="AI suggestion",
             value=(
                 f"**{app['ai_verdict'].title()}** - score **{app['ai_score']}/100**\n"
-                f"Rank suggested: **{_tier_label(app['guild_id'], app['ai_tier'])}**\n"
+                f"Rank suggested: **{_tier_label(app['guild_id'], app['track'], app['ai_tier'])}**\n"
                 f"{app['ai_reason'] or '*no reason*'}"
             ),
             inline=False,
@@ -622,12 +981,15 @@ async def _dm(user_id: int, bot, embed: discord.Embed):
         print(f"Rank DM failed for {user_id}: {e}")
 
 
-async def start_application(bot, guild, member, tier: str, channel):
+async def start_application(bot, guild, member, track_key: str, tier: str, channel):
     """Open the thread and ask the first question. Return (thread, error)."""
     if tier not in TIER_KEYS:
         return None, "That rank does not exist."
+    track = get_track(guild.id, track_key)
+    if not any(t["track"] == track_key for t in get_tracks(guild.id)):
+        return None, "That role track does not exist."
 
-    config = get_tier(guild.id, tier)
+    config = get_tier(guild.id, track_key, tier)
     role = guild.get_role(config["role_id"]) if config["role_id"] else None
     if role is None:
         return None, (
@@ -637,13 +999,16 @@ async def start_application(bot, guild, member, tier: str, channel):
 
     existing = find_user_open_application(guild.id, member.id)
     if existing:
-        return None, f"You already have an open application: <#{existing['channel_id']}>"
+        return None, f"You already have an open application or ticket: <#{existing['channel_id']}>"
+    existing_ticket = find_user_open_ticket(guild.id, member.id)
+    if existing_ticket:
+        return None, f"You already have an open ticket: <#{existing_ticket['channel_id']}>"
 
     base = channel.parent if isinstance(channel, discord.Thread) else channel
     if base is None or not hasattr(base, "create_thread"):
-        return None, "This channel cannot hold an application thread. Use `/rank_apply` in a text channel."
+        return None, "This channel cannot hold a private thread."
 
-    name = f"rank-{tier}-{member.display_name}"[:95]
+    name = f"rank-{track_key}-{tier}-{member.display_name}"[:95]
     thread = None
     try:
         thread = await base.create_thread(
@@ -661,13 +1026,14 @@ async def start_application(bot, guild, member, tier: str, channel):
         pass
 
     mode = effective_mode(guild.id)
-    app_id = create_application(guild.id, member.id, tier, thread.id, mode)
+    app_id = create_application(guild.id, member.id, track_key, tier, thread.id, mode)
 
     mode_text = MODE_LABELS.get(mode, MODE_LABELS[MODE_MANUAL])
     embed = discord.Embed(
         title=f"{config['label']} application",
         description=(
             f"{member.mention}, answer the questions below. Type `cancel` to stop.\n\n"
+            f"**Track:** {track['emoji']} {track['label']}\n"
             f"**What this rank needs:**\n{config['criteria']}\n\n"
             f"**Review:** {mode_text}\n"
             f"**Questions:** {MAX_QUESTIONS}\n\n"
@@ -701,7 +1067,7 @@ async def handle_rank_message(bot, message) -> bool:
         set_application(app["id"], status="CANCELLED")
         await _close_thread(
             bot, app["channel_id"],
-            "Application cancelled. You can apply again any time with `/rank_apply`.",
+            "Application cancelled. You can apply again any time from the ticket panel.",
         )
         return True
 
@@ -735,15 +1101,16 @@ async def decide_application(
     if member is None:
         return fail("That member is no longer in the server.")
 
+    track_key = app["track"]
     role = None
     if accepted:
         target_tier = tier_key if tier_key in TIER_KEYS else app["tier"]
-        role_id = get_tier(guild.id, target_tier)["role_id"]
+        role_id = get_tier(guild.id, track_key, target_tier)["role_id"]
         role = guild.get_role(role_id) if role_id else None
         if role is None:
             return fail(
-                f"The role for **{_tier_label(guild.id, target_tier)}** is not set. "
-                "Set it in `/rank_setup` first."
+                f"The role for **{_tier_label(guild.id, track_key, target_tier)}** is not set. "
+                "Set it in `/rank_setup` or `/rank_tier_set` first."
             )
         if guild.me and role >= guild.me.top_role:
             return fail("My role must be above that rank role in the server role list.")
@@ -752,18 +1119,19 @@ async def decide_application(
         except discord.HTTPException as e:
             return fail(f"The role could not be given: `{e}`")
 
-        # A member holds one animator rank at a time.
+        # A member holds one rank per track at a time.
         for other in TIER_KEYS:
             if other == target_tier:
                 continue
-            other_id = get_tier(guild.id, other)["role_id"]
+            other_id = get_tier(guild.id, track_key, other)["role_id"]
             other_role = guild.get_role(other_id) if other_id else None
             if other_role and other_role in member.roles:
                 try:
                     await member.remove_roles(other_role, reason=f"Rank application #{app_id}")
                 except discord.HTTPException:
                     pass
-        app["tier"] = target_tier if tier_key in TIER_KEYS else app["tier"]
+        if tier_key in TIER_KEYS:
+            set_application(app_id, tier=target_tier)
 
     set_application(
         app_id,
@@ -773,7 +1141,8 @@ async def decide_application(
         decided_at=datetime.now().isoformat(),
     )
 
-    tier = get_tier(guild.id, app["tier"])
+    app = get_application(app_id)
+    tier = get_tier(guild.id, track_key, app["tier"])
     if accepted:
         dm = discord.Embed(
             title="Rank application accepted",
@@ -792,7 +1161,7 @@ async def decide_application(
         )
         if reason:
             dm.add_field(name="Reason", value=reason, inline=False)
-        dm.set_footer(text="You can apply again later with /rank_apply.")
+        dm.set_footer(text="You can apply again later from the ticket panel.")
     await _dm(app["user_id"], bot, dm)
 
     thread_note = (
@@ -845,7 +1214,7 @@ class DenyRankModal(discord.ui.Modal, title="Decline the application"):
         self.reason = discord.ui.TextInput(
             label="Reason sent to the applicant",
             style=discord.TextStyle.paragraph,
-            placeholder="For example: the portfolio has no finished animation yet.",
+            placeholder="For example: the portfolio has no finished work yet.",
             max_length=500,
             required=True,
         )
@@ -909,51 +1278,318 @@ class RankReviewView(discord.ui.View):
         await interaction.response.send_modal(DenyRankModal(app_id))
 
 
-# ========== MEMBER PANEL ==========
-def build_apply_embed(guild_id: int) -> discord.Embed:
+# ========== TICKET PANEL ==========
+def build_ticket_panel_embed(guild=None) -> discord.Embed:
     embed = discord.Embed(
-        title="🎨 Animator ranks",
+        title="Need a hand?",
         description=(
-            "Pick a rank below. The bot opens a private thread and asks a few "
-            "questions. A moderator decides after the interview."
+            "Pick a topic below and we'll open a private thread for you. "
+            "Our team will be with you shortly."
         ),
-        color=discord.Color.blurple(),
+        color=discord.Color(0xF5B942),
     )
-    for tier in TIER_KEYS:
-        config = get_tier(guild_id, tier)
-        role = f"<@&{config['role_id']}>" if config["role_id"] else "*role not set*"
-        embed.add_field(
-            name=f"{config['label']} - {role}",
-            value=config["criteria"] or "*no description*",
-            inline=False,
-        )
-    embed.set_footer(text="You need one finished animation to start.")
+    if guild is not None:
+        embed.set_footer(text=guild.name)
     return embed
 
 
-class RankApplyView(discord.ui.View):
-    """The dropdown on the apply panel. Works after a restart."""
+class TicketCloseView(discord.ui.View):
+    """Close button on every ticket thread. Works after a restart."""
 
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.select(
-        placeholder="Choose the rank you apply for",
-        custom_id="rank_apply_select",
-        options=[
-            discord.SelectOption(label="Newbie", value="newbie",
-                                 description="New to animation"),
-            discord.SelectOption(label="Intermediate", value="intermediate",
-                                 description="Animates regularly with a portfolio"),
-            discord.SelectOption(label="Veteran", value="veteran",
-                                 description="Years of experience"),
-        ],
+    @discord.ui.button(label="Close ticket", style=discord.ButtonStyle.danger,
+                       custom_id="ticket_close")
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ticket = find_open_ticket_by_channel(interaction.channel_id)
+        if ticket is None:
+            return await interaction.response.send_message(
+                "This ticket is already closed.", ephemeral=True
+            )
+        is_staff = (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.manage_messages
+        )
+        if not is_staff and interaction.user.id != ticket["user_id"]:
+            return await interaction.response.send_message(
+                "Only the ticket owner or a moderator can close this ticket.",
+                ephemeral=True,
+            )
+        await interaction.response.send_message("Ticket closed.", ephemeral=True)
+        await close_ticket(interaction.client, ticket, interaction.user)
+
+
+async def close_ticket(bot, ticket: dict, closer):
+    close_ticket_row(ticket["id"], closer.id if closer else 0)
+    guild = bot.get_guild(ticket["guild_id"])
+    topic = get_topic(ticket["guild_id"], ticket["topic_key"])
+    who = f"<@{closer.id}>" if closer else "the bot"
+    await _close_thread(
+        bot, ticket["channel_id"],
+        f"🔒 Ticket closed by {who}. Thank you!",
     )
-    async def pick(self, interaction: discord.Interaction, select: discord.ui.Select):
+    log = discord.Embed(
+        title="Ticket closed",
+        color=discord.Color.red(),
+        timestamp=discord.utils.utcnow(),
+    )
+    log.add_field(name="Ticket", value=f"#{ticket['id']}", inline=True)
+    log.add_field(name="Member", value=f"<@{ticket['user_id']}>", inline=True)
+    log.add_field(name="Topic", value=topic["label"] if topic else ticket["topic_key"], inline=True)
+    log.add_field(name="Closed by", value=who, inline=False)
+    if topic and topic["staff_channel_id"]:
+        channel = await _fetch_channel(bot, topic["staff_channel_id"])
+        if channel:
+            try:
+                await channel.send(embed=log)
+                return
+            except Exception:
+                pass
+    await _send_mod_log(bot, guild, log)
+
+
+async def create_ticket(bot, guild, member, topic: dict, channel):
+    """Open a private thread for a ticket topic. Return (thread, error)."""
+    existing = find_user_open_ticket(guild.id, member.id)
+    if existing:
+        return None, f"You already have an open ticket: <#{existing['channel_id']}>"
+    existing_app = find_user_open_application(guild.id, member.id)
+    if existing_app:
+        return None, f"You already have an open application or ticket: <#{existing_app['channel_id']}>"
+
+    base = channel.parent if isinstance(channel, discord.Thread) else channel
+    if base is None or not hasattr(base, "create_thread"):
+        return None, "This channel cannot hold a private thread."
+
+    name = f"{topic['key']}-{member.display_name}"[:95]
+    thread = None
+    try:
+        thread = await base.create_thread(
+            name=name, type=discord.ChannelType.private_thread, invitable=False
+        )
+    except Exception:
+        try:
+            thread = await base.create_thread(name=name, type=discord.ChannelType.public_thread)
+        except Exception as e:
+            return None, f"The ticket thread could not be created: `{e}`"
+
+    try:
+        await thread.add_user(member)
+    except Exception:
+        pass
+
+    ticket_id = create_ticket_row(guild.id, member.id, topic["key"], thread.id)
+    embed = discord.Embed(
+        title=f"{topic['emoji']} {topic['label']}".strip(),
+        description=(
+            f"{topic['description'] or 'A staff member will help you soon.'}\n\n"
+            f"Write your message below. Staff can see this thread.\n"
+            f"Ticket ID: `#{ticket_id}`"
+        ),
+        color=discord.Color(0x5865F2),
+    )
+    content = member.mention
+    if topic["staff_role_id"]:
+        content += f" <@&{topic['staff_role_id']}>"
+    try:
+        await thread.send(content=content, embed=embed, view=TicketCloseView())
+    except Exception as e:
+        print(f"Could not start ticket #{ticket_id}: {e}")
+        close_ticket_row(ticket_id, 0)
+        return None, f"The ticket could not start: `{e}`"
+
+    log = discord.Embed(
+        title="Ticket opened",
+        color=discord.Color.green(),
+        timestamp=discord.utils.utcnow(),
+    )
+    log.add_field(name="Ticket", value=f"#{ticket_id}", inline=True)
+    log.add_field(name="Member", value=member.mention, inline=True)
+    log.add_field(name="Topic", value=topic["label"], inline=True)
+    log.add_field(name="Thread", value=thread.mention, inline=False)
+    if topic["staff_channel_id"]:
+        staff_channel = await _fetch_channel(bot, topic["staff_channel_id"])
+        if staff_channel:
+            try:
+                await staff_channel.send(embed=log)
+                return thread, None
+            except Exception:
+                pass
+    await _send_mod_log(bot, guild, log)
+    return thread, None
+
+
+async def handle_topic_click(interaction: discord.Interaction, guild_id: int, key: str):
+    topic = get_topic(guild_id, key)
+    if topic is None:
+        return await interaction.response.send_message(
+            "This topic is no longer available.", ephemeral=True
+        )
+    if topic["kind"] == "rank":
+        return await interaction.response.send_message(
+            embed=build_rank_pick_embed(guild_id),
+            view=RankTrackPickView(guild_id),
+            ephemeral=True,
+        )
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    thread, error = await create_ticket(
+        interaction.client, interaction.guild, interaction.user, topic, interaction.channel
+    )
+    if error:
+        return await interaction.followup.send(error, ephemeral=True)
+    await interaction.followup.send(
+        f"Your ticket is open in {thread.mention}.", ephemeral=True
+    )
+
+
+class TicketPanelView(discord.ui.View):
+    """Public panel with one button per topic. Works after a restart."""
+
+    def __init__(self, guild_id: int, topics: list):
+        super().__init__(timeout=None)
+        self.guild_id = guild_id
+        for topic in topics[:MAX_TOPICS]:
+            try:
+                button = discord.ui.Button(
+                    label=topic["label"][:80],
+                    emoji=topic["emoji"] or None,
+                    style=discord.ButtonStyle.primary,
+                    custom_id=f"ticket_topic:{guild_id}:{topic['key']}",
+                )
+            except Exception:
+                button = discord.ui.Button(
+                    label=topic["label"][:80],
+                    style=discord.ButtonStyle.primary,
+                    custom_id=f"ticket_topic:{guild_id}:{topic['key']}",
+                )
+            button.callback = self._make_callback(topic["key"])
+            self.add_item(button)
+
+    def _make_callback(self, key: str):
+        async def callback(interaction: discord.Interaction):
+            await handle_topic_click(interaction, self.guild_id, key)
+        return callback
+
+
+async def post_ticket_panel(bot, guild, channel):
+    """Post the public ticket panel. Return (message, error)."""
+    topics = get_topics(guild.id)
+    if not topics:
+        return None, "No topics exist yet. Add one with `/ticket_add`."
+    view = TicketPanelView(guild.id, topics)
+    try:
+        message = await channel.send(embed=build_ticket_panel_embed(guild), view=view)
+    except discord.Forbidden:
+        return None, f"The bot cannot send messages in {channel.mention}."
+    except Exception as e:
+        return None, f"The panel could not be posted: `{e}`"
+    try:
+        bot.add_view(view)
+    except Exception:
+        pass
+    return message, None
+
+
+# ========== RANK PICKER (from the Developer Ranking topic) ==========
+def build_rank_pick_embed(guild_id: int) -> discord.Embed:
+    embed = discord.Embed(
+        title="📝 Developer Ranking",
+        description=(
+            "Pick a role track below. Then pick one of the three ranks: "
+            "Newbie, Intermediate or Veteran. The bot opens a private thread "
+            "and asks a few questions."
+        ),
+        color=discord.Color.blurple(),
+    )
+    for track in get_tracks(guild_id)[:20]:
+        lines = []
+        for tier in TIER_KEYS:
+            config = get_tier(guild_id, track["track"], tier)
+            role = f"<@&{config['role_id']}>" if config["role_id"] else "*role not set*"
+            lines.append(f"**{config['label']}** - {role}")
+        embed.add_field(
+            name=f"{track['emoji']} {track['label']}".strip(),
+            value="\n".join(lines),
+            inline=False,
+        )
+    return embed
+
+
+class RankTrackPickView(discord.ui.View):
+    def __init__(self, guild_id: int):
+        super().__init__(timeout=300)
+        self.guild_id = guild_id
+        tracks = get_tracks(guild_id)[:25]
+        select = discord.ui.Select(
+            placeholder="Choose the role track",
+            options=[
+                discord.SelectOption(
+                    label=track["label"][:100],
+                    value=track["track"],
+                    description=(track["description"] or "")[:100],
+                )
+                for track in tracks
+            ],
+        )
+        select.callback = self.pick
+        self.track_select = select
+        self.add_item(select)
+
+    async def pick(self, interaction: discord.Interaction):
+        track_key = self.track_select.values[0]
+        await interaction.response.edit_message(
+            embed=build_tier_pick_embed(self.guild_id, track_key),
+            view=RankTierPickView(self.guild_id, track_key),
+        )
+
+
+def build_tier_pick_embed(guild_id: int, track_key: str) -> discord.Embed:
+    track = get_track(guild_id, track_key)
+    embed = discord.Embed(
+        title=f"{track['emoji']} {track['label']} ranks".strip(),
+        description=(
+            "Pick the rank you apply for. The bot opens a private thread and "
+            "asks a few questions. A moderator decides after the interview."
+        ),
+        color=discord.Color.blurple(),
+    )
+    for tier in TIER_KEYS:
+        config = get_tier(guild_id, track_key, tier)
+        role = f"<@&{config['role_id']}>" if config["role_id"] else "*role not set*"
+        embed.add_field(
+            name=f"{config['label']} - {role}",
+            value=(config["criteria"] or "*no description*")[:300],
+            inline=False,
+        )
+    return embed
+
+
+class RankTierPickView(discord.ui.View):
+    def __init__(self, guild_id: int, track_key: str):
+        super().__init__(timeout=300)
+        self.guild_id = guild_id
+        self.track_key = track_key
+        select = discord.ui.Select(
+            placeholder="Choose the rank you apply for",
+            options=[
+                discord.SelectOption(
+                    label=get_tier(guild_id, track_key, tier)["label"][:100],
+                    value=tier,
+                    description=(get_tier(guild_id, track_key, tier)["criteria"] or "")[:100],
+                )
+                for tier in TIER_KEYS
+            ],
+        )
+        select.callback = self.pick
+        self.tier_select = select
+        self.add_item(select)
+
+    async def pick(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         thread, error = await start_application(
             interaction.client, interaction.guild, interaction.user,
-            select.values[0], interaction.channel,
+            self.track_key, self.tier_select.values[0], interaction.channel,
         )
         if error:
             return await interaction.followup.send(error, ephemeral=True)
@@ -963,32 +1599,12 @@ class RankApplyView(discord.ui.View):
         )
 
 
-async def rank_apply_command(interaction: discord.Interaction, tier: str = None):
-    if tier is None:
-        return await interaction.response.send_message(
-            embed=build_apply_embed(interaction.guild.id),
-            view=RankApplyView(),
-            ephemeral=True,
-        )
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    thread, error = await start_application(
-        interaction.client, interaction.guild, interaction.user, tier,
-        interaction.channel,
-    )
-    if error:
-        return await interaction.followup.send(error, ephemeral=True)
-    await interaction.followup.send(
-        f"Your application is in {thread.mention}. Answer the questions there.",
-        ephemeral=True,
-    )
-
-
-# ========== SETUP PANEL ==========
+# ========== RANK SETUP PANEL ==========
 class TierCriteriaModal(discord.ui.Modal, title="Rank details"):
     def __init__(self, panel: "RankSetupView"):
         super().__init__(timeout=600)
         self.panel = panel
-        config = get_tier(panel.guild_id, panel.selected)
+        config = get_tier(panel.guild_id, panel.selected_track, panel.selected_tier)
         self.label_input = discord.ui.TextInput(
             label="Name of the rank",
             default=config["label"],
@@ -1005,7 +1621,7 @@ class TierCriteriaModal(discord.ui.Modal, title="Rank details"):
 
     async def on_submit(self, interaction: discord.Interaction):
         save_tier(
-            self.panel.guild_id, self.panel.selected,
+            self.panel.guild_id, self.panel.selected_track, self.panel.selected_tier,
             label=self.label_input.value.strip(),
             criteria=self.criteria_input.value.strip(),
         )
@@ -1013,24 +1629,62 @@ class TierCriteriaModal(discord.ui.Modal, title="Rank details"):
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
-class RankSetupView(OwnerPanelView):
-    """Staff panel: rank roles, criteria, review channel and the AI mode."""
+class AddTrackModal(discord.ui.Modal, title="Add a role track"):
+    def __init__(self, panel: "RankSetupView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.name_input = discord.ui.TextInput(
+            label="Track name", placeholder="For example: Artist", max_length=80,
+        )
+        self.emoji_input = discord.ui.TextInput(
+            label="Emoji (optional)", default="🎨", max_length=16, required=False,
+        )
+        self.description_input = discord.ui.TextInput(
+            label="Short description (optional)",
+            style=discord.TextStyle.paragraph,
+            max_length=300, required=False,
+        )
+        self.add_item(self.name_input)
+        self.add_item(self.emoji_input)
+        self.add_item(self.description_input)
 
-    panel_title = "🎨 Animator ranks"
+    async def on_submit(self, interaction: discord.Interaction):
+        key, error = add_track(
+            self.panel.guild_id, self.name_input.value,
+            self.description_input.value, self.emoji_input.value or "🎨",
+        )
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.panel.selected_track = key
+        self.panel.selected_tier = TIER_KEYS[0]
+        self.panel.rebuild()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class RankSetupView(OwnerPanelView):
+    """Staff panel: tracks, rank roles, criteria, review channel and the AI mode."""
+
+    panel_title = "🎨 Rank setup"
 
     def __init__(self, author_id: int, guild_id: int, channel_id: int):
         super().__init__(author_id, close_row=4)
         self.guild_id = guild_id
         self.channel_id = channel_id
-        self.selected = TIER_KEYS[0]
+        tracks = get_tracks(guild_id)
+        self.selected_track = tracks[0]["track"]
+        self.selected_tier = TIER_KEYS[0]
 
-        self.tier_select = discord.ui.Select(row=0, options=self.tier_options())
+        self.track_select = discord.ui.Select(row=0, options=self.track_options())
+        self.track_select.callback = self.pick_track
+        self.add_item(self.track_select)
+
+        self.tier_select = discord.ui.Select(row=1, options=self.tier_options())
         self.tier_select.callback = self.pick_tier
         self.add_item(self.tier_select)
 
         self.role_select = discord.ui.RoleSelect(
-            placeholder=f"Role that gives {get_tier(guild_id, self.selected)['label']}",
-            row=1,
+            placeholder=self.role_placeholder(),
+            row=2,
         )
         self.role_select.callback = self.pick_role
         self.add_item(self.role_select)
@@ -1038,34 +1692,51 @@ class RankSetupView(OwnerPanelView):
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Review channel for staff decisions",
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-            row=2,
+            row=3,
         )
         self.channel_select.callback = self.pick_review_channel
         self.add_item(self.channel_select)
 
+    def track_options(self):
+        tracks = get_tracks(self.guild_id)[:25]
+        return [
+            discord.SelectOption(
+                label=track["label"][:100],
+                value=track["track"],
+                description=(track["description"] or "")[:100],
+                default=track["track"] == self.selected_track,
+            )
+            for track in tracks
+        ]
+
     def tier_options(self):
         return [
             discord.SelectOption(
-                label=get_tier(self.guild_id, tier)["label"][:100],
+                label=get_tier(self.guild_id, self.selected_track, tier)["label"][:100],
                 value=tier,
-                default=tier == self.selected,
+                description=(get_tier(self.guild_id, self.selected_track, tier)["criteria"] or "")[:100],
+                default=tier == self.selected_tier,
             )
             for tier in TIER_KEYS
         ]
 
+    def role_placeholder(self):
+        config = get_tier(self.guild_id, self.selected_track, self.selected_tier)
+        return f"Role that gives {config['label']}"[:150]
+
     def rebuild(self):
+        self.track_select.options = self.track_options()
         self.tier_select.options = self.tier_options()
-        self.role_select.placeholder = (
-            f"Role that gives {get_tier(self.guild_id, self.selected)['label']}"[:150]
-        )
+        self.role_select.placeholder = self.role_placeholder()
 
     def panel_embed(self) -> discord.Embed:
-        tiers = all_tiers(self.guild_id)
         lines = []
-        for tier in TIER_KEYS:
-            config = tiers[tier]
-            role = f"<@&{config['role_id']}>" if config["role_id"] else "**not set**"
-            lines.append(f"**{config['label']}** - {role}\n{config['criteria'][:200]}")
+        for track in get_tracks(self.guild_id)[:8]:
+            lines.append(f"**{track['emoji']} {track['label']}**".strip())
+            for tier in TIER_KEYS:
+                config = get_tier(self.guild_id, track["track"], tier)
+                role = f"<@&{config['role_id']}>" if config["role_id"] else "**not set**"
+                lines.append(f"  • {config['label']} - {role}")
 
         review = get_review_channel(self.guild_id)
         mode = effective_mode(self.guild_id)
@@ -1074,7 +1745,7 @@ class RankSetupView(OwnerPanelView):
             mode_text += " (no AI provider is configured)"
         embed = discord.Embed(
             title=self.panel_title,
-            description="\n\n".join(lines),
+            description="\n".join(lines) or "*no tracks*",
             color=discord.Color.gold(),
         )
         embed.add_field(
@@ -1088,34 +1759,27 @@ class RankSetupView(OwnerPanelView):
             inline=False,
         )
         embed.set_footer(
-            text=(
-                "Pick a rank, then its role. Only this moderator can use this panel."
-            )
+            text="Pick a track and a tier, then its role. Members apply from the ticket panel."
         )
         return embed
 
+    async def pick_track(self, interaction: discord.Interaction):
+        self.selected_track = self.track_select.values[0]
+        self.selected_tier = TIER_KEYS[0]
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
     async def pick_tier(self, interaction: discord.Interaction):
-        self.selected = self.tier_select.values[0]
+        self.selected_tier = self.tier_select.values[0]
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     async def pick_role(self, interaction: discord.Interaction):
         role = self.role_select.values[0]
-        if role.is_default():
-            return await interaction.response.send_message(
-                "You cannot use @everyone as a rank role.", ephemeral=True
-            )
-        if role.managed:
-            return await interaction.response.send_message(
-                "That role belongs to an integration, so the bot cannot give it.",
-                ephemeral=True,
-            )
-        if role >= interaction.guild.me.top_role:
-            return await interaction.response.send_message(
-                "My role must be above that role in the server role list.",
-                ephemeral=True,
-            )
-        save_tier(self.guild_id, self.selected, role_id=role.id)
+        error = validate_rank_role(interaction.guild, role)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        save_tier(self.guild_id, self.selected_track, self.selected_tier, role_id=role.id)
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
@@ -1124,11 +1788,11 @@ class RankSetupView(OwnerPanelView):
                           int(self.channel_select.values[0].id))
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
-    @discord.ui.button(label="Edit Rank", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="Edit Tier", style=discord.ButtonStyle.secondary, row=4)
     async def edit_rank(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(TierCriteriaModal(self))
 
-    @discord.ui.button(label="Change Mode", style=discord.ButtonStyle.primary, row=3)
+    @discord.ui.button(label="Change Mode", style=discord.ButtonStyle.primary, row=4)
     async def change_mode(self, interaction: discord.Interaction, button: discord.ui.Button):
         order = [MODE_RECOMMEND, MODE_AUTO, MODE_MANUAL]
         current = order.index(get_mode(self.guild_id))
@@ -1136,7 +1800,223 @@ class RankSetupView(OwnerPanelView):
         set_mode(self.guild_id, new_mode)
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
-    @discord.ui.button(label="Post Apply Panel", style=discord.ButtonStyle.success, row=4)
+    @discord.ui.button(label="Add Track", style=discord.ButtonStyle.success, row=4)
+    async def add_track_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AddTrackModal(self))
+
+
+async def send_rank_setup(interaction: discord.Interaction):
+    view = RankSetupView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
+
+
+# ========== TICKET SETUP PANEL ==========
+class TopicEditModal(discord.ui.Modal, title="Edit topic"):
+    def __init__(self, panel: "TicketSetupView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        topic = get_topic(panel.guild_id, panel.selected) or {
+            "label": "", "emoji": "", "description": "",
+        }
+        self.label_input = discord.ui.TextInput(
+            label="Topic name", default=topic["label"][:80], max_length=80,
+        )
+        self.emoji_input = discord.ui.TextInput(
+            label="Emoji", default=topic["emoji"][:16], max_length=16, required=False,
+        )
+        self.description_input = discord.ui.TextInput(
+            label="Short description",
+            style=discord.TextStyle.paragraph,
+            default=topic["description"][:500],
+            max_length=500, required=False,
+        )
+        self.add_item(self.label_input)
+        self.add_item(self.emoji_input)
+        self.add_item(self.description_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        save_topic(
+            self.panel.guild_id, self.panel.selected,
+            label=self.label_input.value.strip()[:80],
+            emoji=self.emoji_input.value.strip()[:64],
+            description=self.description_input.value.strip()[:500],
+        )
+        self.panel.rebuild()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class TopicAddModal(discord.ui.Modal, title="Add a ticket topic"):
+    def __init__(self, panel: "TicketSetupView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.label_input = discord.ui.TextInput(
+            label="Topic name", placeholder="For example: Appeal a ban", max_length=80,
+        )
+        self.emoji_input = discord.ui.TextInput(
+            label="Emoji (optional)", default="🎟️", max_length=16, required=False,
+        )
+        self.description_input = discord.ui.TextInput(
+            label="Short description (optional)",
+            style=discord.TextStyle.paragraph,
+            max_length=300, required=False,
+        )
+        self.add_item(self.label_input)
+        self.add_item(self.emoji_input)
+        self.add_item(self.description_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        key, error = add_topic(
+            self.panel.guild_id, self.label_input.value,
+            self.description_input.value, self.emoji_input.value or "🎟️", "ticket",
+        )
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+        self.panel.selected = key
+        self.panel.rebuild()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class TicketSetupView(OwnerPanelView):
+    """Staff panel: ticket topics, staff role and staff log channel."""
+
+    panel_title = "🎫 Ticket panel setup"
+
+    def __init__(self, author_id: int, guild_id: int, channel_id: int):
+        super().__init__(author_id, close_row=4)
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.selected = ""
+        topics = get_topics(guild_id)
+        if topics:
+            self.selected = topics[0]["key"]
+
+        self.topic_select = discord.ui.Select(row=0, options=self.topic_options())
+        self.topic_select.callback = self.pick_topic
+        self.add_item(self.topic_select)
+
+        self.role_select = discord.ui.RoleSelect(
+            placeholder=self.role_placeholder(),
+            row=1,
+        )
+        self.role_select.callback = self.pick_role
+        self.add_item(self.role_select)
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Staff log channel for this topic",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            row=2,
+        )
+        self.channel_select.callback = self.pick_channel
+        self.add_item(self.channel_select)
+
+    def topic_options(self):
+        return [
+            discord.SelectOption(
+                label=f"{t['emoji']} {t['label']}".strip()[:100],
+                value=t["key"],
+                description=(t["description"] or "")[:100],
+                default=t["key"] == self.selected,
+            )
+            for t in get_topics(self.guild_id)[:25]
+        ] or [discord.SelectOption(label="No topics yet", value="__none__")]
+
+    def role_placeholder(self):
+        topic = get_topic(self.guild_id, self.selected) if self.selected else None
+        if topic and topic["staff_role_id"]:
+            role = topic["staff_role_id"]
+            return f"Staff role for {topic['label']} (now <@&{role}>)"[:150]
+        return "Staff role to ping in the thread"
+
+    def rebuild(self):
+        self.topic_select.options = self.topic_options()
+        self.role_select.placeholder = self.role_placeholder()
+
+    def panel_embed(self) -> discord.Embed:
+        topics = get_topics(self.guild_id)
+        lines = []
+        for topic in topics[:15]:
+            role = f"<@&{topic['staff_role_id']}>" if topic["staff_role_id"] else "*not set*"
+            channel = f"<#{topic['staff_channel_id']}>" if topic["staff_channel_id"] else "*mod log*"
+            lines.append(
+                f"{topic['emoji']} **{topic['label']}** - {TOPIC_KIND_LABELS[topic['kind']]}\n"
+                f"  Staff role: {role} | Log channel: {channel}\n"
+                f"  {topic['description'][:150]}"
+            )
+        embed = discord.Embed(
+            title=self.panel_title,
+            description="\n\n".join(lines) or "*No topics yet. Add one with `/ticket_add`.*",
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(
+            text="Choose a topic first. Only this moderator can use this panel."
+        )
+        return embed
+
+    async def pick_topic(self, interaction: discord.Interaction):
+        value = self.topic_select.values[0]
+        if value == "__none__":
+            return await interaction.response.send_message(
+                "Add a topic first with `/ticket_add`.", ephemeral=True
+            )
+        self.selected = value
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_role(self, interaction: discord.Interaction):
+        if not self.selected:
+            return await interaction.response.send_message(
+                "Add a topic first with `/ticket_add`.", ephemeral=True
+            )
+        save_topic(self.guild_id, self.selected, staff_role_id=int(self.role_select.values[0].id))
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_channel(self, interaction: discord.Interaction):
+        if not self.selected:
+            return await interaction.response.send_message(
+                "Add a topic first with `/ticket_add`.", ephemeral=True
+            )
+        save_topic(self.guild_id, self.selected, staff_channel_id=int(self.channel_select.values[0].id))
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Edit Topic", style=discord.ButtonStyle.secondary, row=3)
+    async def edit_topic(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.selected:
+            return await interaction.response.send_message(
+                "Add a topic first with `/ticket_add`.", ephemeral=True
+            )
+        await interaction.response.send_modal(TopicEditModal(self))
+
+    @discord.ui.button(label="Add Topic", style=discord.ButtonStyle.success, row=3)
+    async def add_topic_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TopicAddModal(self))
+
+    @discord.ui.button(label="Delete Topic", style=discord.ButtonStyle.danger, row=3)
+    async def delete_topic_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.selected or get_topic(self.guild_id, self.selected) is None:
+            return await interaction.response.send_message(
+                "There is no topic to delete.", ephemeral=True
+            )
+        delete_topic(self.guild_id, self.selected)
+        topics = get_topics(self.guild_id)
+        self.selected = topics[0]["key"] if topics else ""
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Change Kind", style=discord.ButtonStyle.primary, row=3)
+    async def change_kind(self, interaction: discord.Interaction, button: discord.ui.Button):
+        topic = get_topic(self.guild_id, self.selected) if self.selected else None
+        if topic is None:
+            return await interaction.response.send_message(
+                "Pick a topic first.", ephemeral=True
+            )
+        new_kind = "rank" if topic["kind"] == "ticket" else "ticket"
+        save_topic(self.guild_id, self.selected, kind=new_kind)
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Post Panel", style=discord.ButtonStyle.success, row=4)
     async def post_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await _fetch_channel(interaction.client, self.channel_id)
         if channel is None:
@@ -1144,21 +2024,37 @@ class RankSetupView(OwnerPanelView):
                 "That channel is not available.", ephemeral=True
             )
         await interaction.response.defer(ephemeral=True)
-        try:
-            await channel.send(embed=build_apply_embed(self.guild_id), view=RankApplyView())
-        except discord.Forbidden:
-            return await interaction.followup.send(
-                f"The bot cannot send messages in {channel.mention}.", ephemeral=True
-            )
-        except Exception as e:
-            return await interaction.followup.send(
-                f"The panel could not be posted: `{e}`", ephemeral=True
-            )
+        message, error = await post_ticket_panel(interaction.client, interaction.guild, channel)
+        if error:
+            return await interaction.followup.send(error, ephemeral=True)
         await interaction.followup.send(
-            f"Apply panel posted in {channel.mention}.", ephemeral=True
+            f"Ticket panel posted in {channel.mention}.", ephemeral=True
         )
 
 
-async def send_rank_setup(interaction: discord.Interaction):
-    view = RankSetupView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+async def send_ticket_setup(interaction: discord.Interaction):
+    view = TicketSetupView(interaction.user.id, interaction.guild.id, interaction.channel.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
+
+
+# ========== AUTOCOMPLETE ==========
+async def track_autocomplete(interaction: discord.Interaction, current: str):
+    if interaction.guild is None:
+        return []
+    current = current.lower()
+    return [
+        discord.app_commands.Choice(name=f"{t['label']} ({t['track']})"[:100], value=t["track"])
+        for t in get_tracks(interaction.guild.id)
+        if current in t["label"].lower() or current in t["track"].lower()
+    ][:25]
+
+
+async def topic_autocomplete(interaction: discord.Interaction, current: str):
+    if interaction.guild is None:
+        return []
+    current = current.lower()
+    return [
+        discord.app_commands.Choice(name=f"{t['label']} ({t['key']})"[:100], value=t["key"])
+        for t in get_topics(interaction.guild.id)
+        if current in t["label"].lower() or current in t["key"].lower()
+    ][:25]

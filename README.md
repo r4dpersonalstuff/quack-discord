@@ -16,23 +16,40 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
 
 `DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome and goodbye messages need the member join and leave events.
 
-## Animator rank applications
+## Ticket panel and rank applications
 
-The bot gives the ranks **newbie**, **intermediate** and **veteran** to animators by application. A member runs `/rank_apply` (or presses the apply panel) and picks a rank. The bot opens a private thread and asks up to 5 questions. A moderator reviews the answers.
+Moderators post one **ticket panel** with `/ticket_post`. Each button is a topic: **General support**, **Report a scam**, **Developer Ranking**, **Staff/User Report**, and any topic the staff adds. The default topics are added once per server.
 
-Set it up once with `/rank_setup`:
+- A **ticket** topic opens a private thread and pings the topic's staff role. The member and the staff talk there. The ticket owner or a moderator presses **Close ticket** to close the thread.
+- A **rank** topic opens the rank picker. The member picks a role track (Animator, Artist, ...) and one of three tiers: **Newbie**, **Intermediate** and **Veteran**. The bot opens a private thread and asks up to 5 questions. A moderator reviews the answers.
 
-1. Pick a rank and pick its role. The bot's role must be above that role.
-2. Press **Edit Rank** to change the name and what the rank needs.
+Ticket commands (Manage Messages):
+
+- `/ticket_post [channel]` - post the ticket panel.
+- `/ticket_setup` - panel for topics: staff role, log channel, edit, add, delete and change kind.
+- `/ticket_add <name> [description] [emoji] [kind]` - add a topic.
+- `/ticket_remove <topic>` - remove a topic.
+
+Rank commands (Manage Messages):
+
+- `/rank_track_add <name> [description] [emoji]` - add a role track with the three tiers.
+- `/rank_track_remove <track>` - remove a role track.
+- `/rank_tier_set <track> <tier> [role] [label] [criteria]` - change one tier directly.
+- `/rank_setup` - panel for tracks and tiers: pick a track and a tier, pick its role, **Edit Tier**, **Add Track**, the review channel and **Change Mode**.
+
+Tier setup:
+
+1. Pick a track and a tier, then pick its role. The bot's role must be above that role.
+2. Press **Edit Tier** to change the name and what the tier needs.
 3. Pick the review channel. Without it, the review is posted in the application thread. `/set_channel` can also set it.
 4. Press **Change Mode** to pick one of three modes:
-   - **AI recommends, staff decides** (default): the AI asks the questions, then gives a score, a suggested rank and a reason. A moderator presses **Accept** or **Deny**.
+   - **AI recommends, staff decides** (default): the AI asks the questions, then gives a score, a suggested tier and a reason. A moderator presses **Accept** or **Deny**.
    - **AI decides automatically**: the role is given, or the application is declined, with no moderator click. The decision is posted in the review channel.
-5. Press **Post Apply Panel** to put the member panel in a channel.
+   - **No AI, staff decides**: five fixed questions; a moderator decides.
 
 The AI interview needs one AI provider from the table below. Without a provider the bot uses five fixed questions and staff decide.
 
-A deny needs a reason; it is sent to the applicant. Every decision goes to the mod-log channel when one is set. Accepting a rank removes the other two rank roles, so a member holds one animator rank.
+A deny needs a reason; it is sent to the applicant. Every decision goes to the mod-log channel when one is set. Accepting a rank removes the other two tiers of the same track, so a member holds one rank per track.
 
 ## AI chat mode
 

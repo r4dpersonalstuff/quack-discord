@@ -9,6 +9,16 @@ CURRENCY_EMOJI = "🅱️"
 UPDATES = [
     {
         "version": "2026-12-15",
+        "title": "Ticket panel and multi-role ranks",
+        "items": [
+            "**`/rank_apply` is removed.** Members now apply from the **ticket panel** posted by a moderator in its own channel.",
+            "The panel has buttons for each topic, such as **General support**, **Report a scam**, **Developer Ranking** and **Staff/User Report**. Each button opens a **private thread**.",
+            "Ranks now work for more than animators. Each role track has three tiers: **Newbie**, **Intermediate** and **Veteran**.",
+            "New staff commands: `/ticket_setup`, `/ticket_add`, `/ticket_remove`, `/ticket_post`, `/rank_track_add`, `/rank_track_remove` and `/rank_tier_set`.",
+        ],
+    },
+    {
+        "version": "2026-12-15",
         "title": "A full Marketplace guide",
         "items": [
             "The **Marketplace** part of `/guide` is now two full pages: one for members (posting, managing, searching, contacting) and one for staff (setup, review, moderation, expiry).",
@@ -352,18 +362,20 @@ def _page_contents():
             "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
         ),
         (
-            "🎨 Animator ranks",
+            "🎨 Ranks & tickets",
             "**For members**\n"
-            "1. Use **`/rank_apply`** and pick a rank, or pick one in the **Animator ranks** panel.\n"
-            "2. The bot opens a private thread and asks up to **5 questions**: tools, portfolio, best skill, \n"
-            "team or paid work, and why the rank fits you. Answer in your own words.\n"
-            "3. Type `cancel` in the thread to stop an application.\n"
+            "1. Find the **ticket panel** in its channel and pick a topic button.\n"
+            "2. For **General support**, **Report a scam**, **Staff/User Report** and other tickets, the bot \n"
+            "   opens a private thread. You and the staff talk there. Press **Close ticket** when you are done.\n"
+            "3. For **Developer Ranking**, pick a role track (for example Animator or Artist), then pick \n"
+            "   **Newbie**, **Intermediate** or **Veteran**. The bot opens a private thread and asks up to \n"
+            "   **5 questions**. Type `cancel` to stop.\n"
             "4. The staff review your answers. You get a DM when they decide.\n\n"
-            "**The three ranks**\n"
-            "- **Newbie** - starts animating, has at least one finished animation.\n"
-            "- **Intermediate** - animates regularly, uses timing and easing, has a small portfolio.\n"
+            "**The three ranks** - every role track has these tiers:\n"
+            "- **Newbie** - starts learning the skill, has at least one finished piece of work.\n"
+            "- **Intermediate** - works on the skill regularly and shows a small portfolio.\n"
             "- **Veteran** - years of experience, polished portfolio, paid or team projects.\n"
-            "The staff can rename each rank and change what it needs.\n\n"
+            "The staff can add tracks and change the name and needs of each tier.\n\n"
             "**What the AI does**\n"
             "When an AI provider is set, the bot writes the questions from your answers. After the \n"
             "interview it scores the application out of 100, suggests a rank and writes a reason.\n"
@@ -375,11 +387,20 @@ def _page_contents():
             "- **No AI, staff decides** - the fixed questions, and a moderator decides. This mode is also used \n"
             "  when no AI provider is configured.\n\n"
             "**Staff setup**\n"
-            "- `/rank_setup` - pick a rank, then its role; **Edit Rank** changes the name and the needs; \n"
-            "  the channel dropdown sets the review channel; **Change Mode** switches the three modes; \n"
-            "  **Post Apply Panel** posts the public panel.\n"
+            "- `/ticket_post [channel]` - post the ticket panel in a channel. One button appears for each topic.\n"
+            "- `/ticket_setup` - panel for the topics: pick a topic, set its staff role and log channel, \n"
+            "  **Edit Topic**, **Add Topic**, **Delete Topic**, **Change Kind** (ticket or rank application) \n"
+            "  and **Post Panel**.\n"
+            "- `/ticket_add <name> [description] [emoji] [kind]` - add a topic button.\n"
+            "- `/ticket_remove <topic>` - remove a topic button.\n"
+            "- `/rank_setup` - panel for the rank tracks: pick a track and a tier, pick its role; \n"
+            "  **Edit Tier** changes the name and the needs; **Add Track** adds a new role track; \n"
+            "  the channel dropdown sets the review channel; **Change Mode** switches the three modes.\n"
+            "- `/rank_track_add <name> [description] [emoji]` - add a role track with the three tiers.\n"
+            "- `/rank_track_remove <track>` - remove a role track.\n"
+            "- `/rank_tier_set <track> <tier> [role] [label] [criteria]` - change one tier directly.\n"
             "- The bot's role must be above every rank role, and it must be allowed to create private threads.\n"
-            "- Accept adds the new rank and removes the other two, so a member holds one animator rank.\n"
+            "- Accept adds the new tier role and removes the other two tiers of the same track.\n"
             "- The review channel can also be set with `/set_channel`. Without it, the review is posted in \n"
             "  the application thread.\n"
             "- A deny needs a reason, and the reason is sent to the applicant. Every decision goes to the \n"
@@ -417,7 +438,6 @@ def _page_contents():
             "**`/inventory`** — your items and their effects\n"
             "**`/achievements [member]`** — achievements and badge progress of you or another member\n"
             "**`/badge`** — choose the badge on your rank card\n"
-            "**`/rank_apply [tier]`** — apply for an animator rank (newbie, intermediate, veteran)\n"
             "**`/mypost`** — manage your marketplace listings\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings\n"
             "**`/serverinfo`** — server description\n"
@@ -455,7 +475,14 @@ def _page_contents():
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members\n"
             "`/goodbye` — set the goodbye message for members who leave\n"
-            "`/rank_setup` — panel for the animator rank roles, criteria, review channel and AI mode",
+            "`/ticket_post [channel]` — post the ticket panel (support, reports, rank applications)\n"
+            "`/ticket_setup` — panel for the ticket topics, staff roles and log channels\n"
+            "`/ticket_add <name> [description] [emoji] [kind]` — add a ticket topic button\n"
+            "`/ticket_remove <topic>` — remove a ticket topic button\n"
+            "`/rank_setup` — panel for the rank tracks, tier roles, criteria, review channel and AI mode\n"
+            "`/rank_track_add <name> [description] [emoji]` — add a role track with three tiers\n"
+            "`/rank_track_remove <track>` — remove a role track\n"
+            "`/rank_tier_set <track> <tier> [role] [label] [criteria]` — set one tier",
         ),
         (
             "🎯 Trivia events",
