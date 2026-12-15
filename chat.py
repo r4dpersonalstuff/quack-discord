@@ -940,6 +940,41 @@ def _sanitize_text(value, max_len: int = 240) -> str:
     return text
 
 
+_casual_examples_cache = {"mtime": None, "text": ""}
+
+
+def _casual_example_prompt() -> str:
+    """Load the friendly casual chat examples from casual_examples.jsonl."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "casual_examples.jsonl")
+    try:
+        st = os.stat(path)
+        if _casual_examples_cache["mtime"] == st.st_mtime:
+            return _casual_examples_cache["text"]
+        pairs = []
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                user = (obj.get("user") or "").strip()
+                bot = (obj.get("bot") or "").strip()
+                if user and bot:
+                    pairs.append(f"User: {user}\nYou: {bot}")
+        text = ""
+        if pairs:
+            text = ("\n\nTone examples for casual chat (copy the warm, short style and length; "
+                    "do not copy the exact words):\n" + "\n\n".join(pairs))
+        _casual_examples_cache["mtime"] = st.st_mtime
+        _casual_examples_cache["text"] = text
+        return text
+    except Exception:
+        return ""
+
+
 def _clean_ai_format(text: str) -> str:
     """Turn AI HTML tags and markdown tables into plain Discord text."""
     if not text:
@@ -1303,7 +1338,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         )
     msgs.append({"role": "user", "content": prompt})
 
-    system = _ai_system_prompt(message.guild)
+    system = _ai_system_prompt(message.guild) + _casual_example_prompt()
     if getattr(message.channel, "name", None):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
 
