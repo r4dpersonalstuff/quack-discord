@@ -35,6 +35,7 @@ from economy import (
     MAX_WORK_COOLDOWN_MINUTES, MAX_WORK_INCOME, MAX_TRANSFER
 )
 from guide import send_guide
+from actions import get_allowed_users, allow_user, revoke_user
 from panel import OwnerPanelView
 from shop import (
     migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
@@ -1072,6 +1073,48 @@ class SayPanelView(discord.ui.View):
 async def say_custom(interaction: discord.Interaction):
     view = SayPanelView(interaction.user.id, interaction.channel.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
+
+
+@bot.tree.command(name="bot_actions_access", description="Allow or remove a member who can ask the bot to do tasks")
+@staff_only()
+@app_commands.describe(
+    member="Member to allow or remove (leave empty to see the list)",
+    remove="Remove the member's access instead of adding it",
+)
+async def bot_actions_access(
+    interaction: discord.Interaction,
+    member: discord.Member = None,
+    remove: bool = False,
+):
+    guild_id = interaction.guild.id
+    if member is None:
+        ids = get_allowed_users(guild_id)
+        if not ids:
+            return await interaction.response.send_message(
+                "No extra members are allowed yet. Members with Manage Messages can always use these tasks.",
+                ephemeral=True,
+            )
+        lines = [f"- <@{uid}>" for uid in ids]
+        return await interaction.response.send_message(
+            "Allowed members:\n" + "\n".join(lines), ephemeral=True
+        )
+    if member.bot:
+        return await interaction.response.send_message(
+            "Bots cannot use these tasks.", ephemeral=True
+        )
+    if remove:
+        changed = revoke_user(guild_id, member.id)
+        msg = (
+            f"Removed {member.mention} from the allowed list."
+            if changed else f"{member.mention} was not on the allowed list."
+        )
+    else:
+        changed = allow_user(guild_id, member.id)
+        msg = (
+            f"{member.mention} can now ask the bot to do tasks."
+            if changed else f"{member.mention} is already allowed."
+        )
+    await interaction.response.send_message(msg, ephemeral=True)
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")

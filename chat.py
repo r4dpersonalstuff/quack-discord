@@ -24,6 +24,7 @@ import discord
 
 from market import DB_NAME
 import training_data
+from actions import try_handle_action
 
 BOT_NAME = "RaDS"
 COOLDOWN_SECONDS = 3
@@ -1638,6 +1639,10 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                                    "Tanya apa aja. Coba \"kamu bisa apa?\"."), None)
             return True
         return False
+
+    # Moderator tasks in plain language, such as: say "hello" in #general
+    if await try_handle_action(message, text):
+        return True
 
     # Normalize typos for matching (but keep the original for AI context)
     normalized = _normalize_typos(text)
