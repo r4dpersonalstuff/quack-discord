@@ -1125,7 +1125,7 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
         name = label(ch)
         if name is None:
             return None
-        topic = (ch.topic or "").strip().replace("\n", " ")
+        topic = (getattr(ch, "topic", None) or "").strip().replace("\n", " ")
         if len(topic) > 110:
             topic = topic[:110] + "..."
         return f"{name} — {topic}" if topic else name
@@ -1163,7 +1163,10 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
 
 def _ai_system_prompt(guild: discord.Guild) -> str:
     info = get_text_setting(SERVER_INFO_KEY) or guild.description or "(no description set)"
-    directory = _channel_directory(guild)
+    try:
+        directory = _channel_directory(guild)
+    except Exception:
+        directory = ""
     return (
         f"You are {BOT_NAME}, the friendly Discord bot of the server \"{guild.name}\". "
         "Chat casually, like a warm and witty member of the community.\n"
