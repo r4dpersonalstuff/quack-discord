@@ -280,7 +280,8 @@ def _page_contents():
             "The older commands still work and need Manage Messages: `/set_auto_interval <channel> <delay_minutes>`, "
             "`/list_auto_msgs` and `/delete_auto_msg <msg_id>`.\n\n"
             "**Announcements**\n"
-            "- `/say` — open a panel: pick the channel, write the message, choose plain message or embed (with optional title and color), then send\n"
+            "- `/say` — open a panel: pick one or more channels, write the message (up to 2500 characters), "
+            "choose plain message or embed (with optional title and color), then send\n"
             "- `/devlog <version> <title> <changes> <channel>` — formatted update announcement",
         ),
         (
@@ -366,7 +367,7 @@ def _page_contents():
             "`/set_auto_interval <channel> <delay_minutes>` — change a pool's pace\n"
             "`/list_auto_msgs` — list pools, message IDs and intervals\n"
             "`/delete_auto_msg <msg_id>` — delete a pool message\n"
-            "`/say` — panel to send a message as the bot (plain message or embed with optional title and color)\n"
+            "`/say` — panel to send a message as the bot to one or more channels (up to 2500 characters, plain message or embed with optional title and color)\n"
             "`/devlog <version> <title> <changes> <channel>` — post an update announcement\n"
             "`/xp <user> <amount>` — grant XP\n"
             "`/bobux <user> <amount>` — grant Bobux; no self-grants, capped per call (owner can exceed), logged to the mod-log channel\n"
