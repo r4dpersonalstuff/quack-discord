@@ -853,9 +853,9 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
         else:
             headers["authorization"] = f"Bearer {key}"
     if provider == "anthropic":
-        body = {"model": model, "max_tokens": 1000, "system": system, "messages": msgs}
+        body = {"model": model, "max_tokens": 1800, "system": system, "messages": msgs}
     else:
-        body = {"model": model, "max_tokens": 1000,
+        body = {"model": model, "max_tokens": 1800,
                 "messages": [{"role": "system", "content": system}] + msgs}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
@@ -1292,7 +1292,6 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     reply = (await _ai_request(system, msgs, images) or "").strip()
     if not reply:
         return None
-    reply = reply[:1900]
     _history[key] = hist + [("user", msgs[-1]["content"], now), ("assistant", reply, now)]
     return reply
 
@@ -1694,8 +1693,33 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     return True
 
 
+def _split_chat_text(text: str, limit: int = 2000) -> list[str]:
+    """Split a long reply into chunks that each fit in one Discord message."""
+    chunks = []
+    rest = text
+    while len(rest) > limit:
+        cut = rest.rfind("\n", 0, limit + 1)
+        if cut < limit // 2:
+            cut = rest.rfind(" ", 0, limit + 1)
+        if cut < limit // 2:
+            cut = limit
+        chunk = rest[:cut].strip()
+        if chunk:
+            chunks.append(chunk)
+        rest = rest[cut:].lstrip()
+    if rest.strip():
+        chunks.append(rest.strip())
+    return chunks
+
+
 async def _send(message: discord.Message, content, embed):
-    try:
-        await message.reply(content=content, embed=embed, allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException as e:
-        print(f"Failed to reply to message {message.id}: {e}")
+    mentions = discord.AllowedMentions.none()
+    parts = _split_chat_text(content) if isinstance(content, str) and not embed else [content]
+    for index, part in enumerate(parts):
+        try:
+            if index == 0:
+                await message.reply(content=part, embed=embed, allowed_mentions=mentions)
+            else:
+                await message.channel.send(part, allowed_mentions=mentions)
+        except discord.HTTPException as e:
+            print(f"Failed to reply to message {message.id}: {e}")
