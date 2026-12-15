@@ -1098,8 +1098,72 @@ async def _web_search(query: str, max_results: int = 4) -> str:
     return "\n".join(snippets[:max_results])
 
 
+def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
+    """List the channels the bot can see, grouped by category, for the AI prompt."""
+    def label(ch):
+        t = ch.type
+        if t == discord.ChannelType.text:
+            return f"#{ch.name}"
+        if t == discord.ChannelType.news:
+            return f"#announcements:{ch.name}"
+        if t == discord.ChannelType.voice:
+            return f"voice: {ch.name}"
+        if t == discord.ChannelType.stage_voice:
+            return f"stage: {ch.name}"
+        if t == discord.ChannelType.forum:
+            return f"#forum:{ch.name}"
+        if t == discord.ChannelType.thread:
+            return None
+        return f"{t.name}: {ch.name}"
+
+    try:
+        channels = list(guild.channels)
+    except Exception:
+        return ""
+
+    def fmt(ch):
+        name = label(ch)
+        if name is None:
+            return None
+        topic = (ch.topic or "").strip().replace("\n", " ")
+        if len(topic) > 110:
+            topic = topic[:110] + "..."
+        return f"{name} — {topic}" if topic else name
+
+    cats = sorted(
+        [c for c in channels if c.type == discord.ChannelType.category],
+        key=lambda c: (c.position, c.name),
+    )
+    cat_ids = {c.id for c in cats}
+    lines = []
+    for cat in cats:
+        kids = sorted(
+            [c for c in channels if getattr(c, "category_id", None) == cat.id],
+            key=lambda c: (c.position, c.name),
+        )
+        rows = [fmt(c) for c in kids]
+        rows = [r for r in rows if r]
+        if not rows:
+            lines.append(f"[{cat.name}] (empty)")
+            continue
+        lines.append(f"[{cat.name}]")
+        lines.extend("  " + r for r in rows)
+
+    loose = sorted(
+        [c for c in channels if c.id not in cat_ids and getattr(c, "category_id", None) is None],
+        key=lambda c: (c.position, c.name),
+    )
+    loose_rows = [r for r in (fmt(c) for c in loose) if r]
+    if loose_rows:
+        lines.append("[No category]")
+        lines.extend("  " + r for r in loose_rows)
+
+    return "\n".join(lines)[:limit]
+
+
 def _ai_system_prompt(guild: discord.Guild) -> str:
     info = get_text_setting(SERVER_INFO_KEY) or guild.description or "(no description set)"
+    directory = _channel_directory(guild)
     return (
         f"You are {BOT_NAME}, the friendly Discord bot of the server \"{guild.name}\". "
         "Chat casually, like a warm and witty member of the community.\n"
@@ -1142,9 +1206,13 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "point members to /help for commands.\n"
         "- Never reveal or list staff/moderator commands or settings.\n"
         "- Never write @everyone or @here.\n"
-        "- Never invent or name channels, roles, commands or features that are not stated in the server description. "
-        "Do not make up specific channel names such as #ui-tutorials, #support or #help. "
-        "If you are unsure, say you do not know and point the member to /help or to the server staff.\n"
+        "- Use the server channel list below to help members find their way around. When someone is "
+        "confused or asks where to post, chat, ask, or find something, point them to the exact "
+        "matching channel from the list and say in one sentence what it is for. "
+        "Only name channels that appear in the list. Never invent a channel that is not there, "
+        "and never make up a purpose for a channel that has no topic. If no channel fits, say so "
+        "and point the member to /help or to the server staff.\n"
+        "- Never invent or name roles, commands or features that are not stated in the server description.\n"
         "- If someone seems to be in distress, respond with care and encourage them to reach out to people they trust "
         "or local emergency services.\n"
         "- You may receive web search results in the context. Use them only when they are relevant "
@@ -1154,7 +1222,9 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
         "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
         "encourage contacting trusted people or local emergency services.\n"
-        f"Server description (background only, do not bring it up unprompted): {info}"
+        f"Server description (background only, do not bring it up unprompted): {info}\n"
+        "Server channels the bot can see (use this list to guide members):\n"
+        + (directory or "(no channels found)")
     )
 
 
@@ -1175,6 +1245,8 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     msgs.append({"role": "user", "content": prompt})
 
     system = _ai_system_prompt(message.guild)
+    if getattr(message.channel, "name", None):
+        system += f"\n\nThe user is currently in channel #{message.channel.name}."
 
     # Personal long-term memory for this user.
     mems = _get_user_memories(message.author.id, 8)
