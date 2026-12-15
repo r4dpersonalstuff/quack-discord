@@ -8,6 +8,13 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-15",
+        "title": "A full Marketplace guide",
+        "items": [
+            "The **Marketplace** part of `/guide` is now two full pages: one for members (posting, managing, searching, contacting) and one for staff (setup, review, moderation, expiry).",
+        ],
+    },
+    {
         "version": "2026-12-10",
         "title": "Level rewards, blackjack & a fix for big shops",
         "items": [
@@ -155,25 +162,74 @@ def _page_contents():
         ),
         (
             "🛒 Marketplace",
-            "**For members**\n"
-            "1. Press **Open Request** on the marketplace panel — the rest happens in your DMs.\n"
-            "2. Choose the listing type: **Sell Services** or **Buy or Hire**.\n"
-            "3. Choose skills, then **Fill Details Form** for the title, description, rates/budget and portfolio.\n"
-            "4. Type `abort` in the DM (or press Cancel) at any time to stop.\n\n"
-            "Staff review the draft and press **Accept** (published to the Sell Services or Buy or Hire channel, the "
-            "author gets a DM) or **Deny** (a reason is required and sent to the author).\n\n"
-            "**On a live listing** press **Contact Poster** to send the poster a private inquiry through the bot. "
-            "There is a per-listing cooldown, and it fails if the poster has DMs closed.\n\n"
-            "**`/mypost`** — pick a listing from the dropdown, then **Edit** (live listings only), **Renew** (resets the "
-            "expiry clock), **Close** (confirm with *Yes, close it*) or **Back**.\n\n"
-            "**`/market_search [skill] [listing_type] [keyword]`** — browse live listings.\n\n"
-            "**Staff setup**\n"
-            "- `/setup_market` — post the panel in the current channel\n"
-            "- `/set_channel` — review channel, Sell Services channel, Buy or Hire channel, leaderboard channel\n"
-            "- `/market_limits` — posting cooldown (default 24 h), max active posts (default 3), expiry in days (default 14); 0 disables each\n"
-            "- `/settings` — show the current configuration\n"
-            "- `/postremove <post_id>`, `/marketplaceban <user>`, `/marketplaceunban <user>` — moderation\n"
-            "Live listings expire automatically; owners renew them from `/mypost`.",
+            "The marketplace connects members who **sell services** with members who **buy or hire**. Every listing "
+            "goes through staff review before it is published.\n\n"
+            "**Post a listing**\n"
+            "1. Find the marketplace panel in the server and press **Open Request**. The bot sends you a DM, and "
+            "the rest of the steps happen there. Enable *Direct Messages from server members* in your privacy "
+            "settings first, or the bot cannot reach you.\n"
+            "2. Pick the listing type: **Sell Services** (you offer your skills) or **Buy or Hire** (you need help "
+            "for a project).\n"
+            "3. Pick **1 to 3 skills**: Animator, Artist, Builder, Scripting, Sound Composer, UI/UX, VFX, Modeler.\n"
+            "4. Press **Fill Details Form** and fill in the title (up to 100 characters), description (up to 1,000), "
+            "rates or budget (up to 100) and, if you want, portfolio or contact info (up to 200).\n"
+            "5. Send the form. The bot confirms the post ID and sends the listing to staff review.\n\n"
+            "Press **Cancel** or type `abort` in the DM to stop at any time. A DM session expires after 15 minutes.\n\n"
+            "**Review by staff**\n"
+            "- **Accept** publishes the listing in the Sell Services channel or the Buy or Hire channel, and the bot "
+            "sends you a DM.\n"
+            "- **Deny** needs a reason, and the bot sends that reason to you in a DM.\n"
+            "- A listing stays *Pending review* until a moderator decides.\n\n"
+            "**Posting limits** (staff can change them)\n"
+            "- Wait **24 hours** between listings.\n"
+            "- Keep at most **3 pending + live listings** at the same time.\n"
+            "- A live listing **expires after 14 days**. The bot warns you by DM 2 days before, so you can renew it.\n\n"
+            "**`/mypost`** — shows your pending and live listings. Pick one from the dropdown, then:\n"
+            "- **Edit** (live listings only) — change the title, description, rates or portfolio. The public post "
+            "updates at once, and staff get a note about the edit.\n"
+            "- **Renew** — reset the expiry clock for another full period.\n"
+            "- **Close** — confirm with *Yes, close it*. A live post is deleted from the channel. This cannot be undone.\n"
+            "- **Back** — return to the listing list.\n\n"
+            "**Contact a poster** — on a live listing, press **Contact Poster** and write your message. The bot sends "
+            "it to the poster as a private DM. You can contact the same poster again after 30 minutes. This does "
+            "not work if the poster has DMs closed, and you cannot contact your own listing.\n\n"
+            "**`/market_search [skill] [listing_type] [keyword]`** — shows up to 8 live listings, newest first. "
+            "Filter by skill, by type, or search words in the title and description. Only you see the result, and "
+            "each result has a link to jump to the post.\n\n"
+            "**Listing statuses**: Pending review, Live, Denied, Removed, Closed, Expired.",
+        ),
+        (
+            "🛡️ Marketplace — staff",
+            "**Setup** (Administrator)\n"
+            "1. `/set_channel` — set the **Post Review Channel**, the **LFD Channel (Sell Services)** and the "
+            "**FHD Channel (Buy or Hire)**. Give the bot permission to send messages and embeds in all three.\n"
+            "2. `/setup_market` — post the marketplace panel with its **Open Request** button in the current "
+            "channel. The panel keeps working after a restart.\n"
+            "3. `/market_limits [cooldown_hours] [max_active_posts] [expiry_days]` — defaults are 24 hours, "
+            "3 listings and 14 days. Set a value to `0` to disable that limit. Negative values are rejected.\n"
+            "4. `/settings` — show the configured channels, the posting limits and the economy settings.\n\n"
+            "**Review**\n"
+            "Every new draft is posted to the Post Review Channel with **Accept** and **Deny** buttons.\n"
+            "- **Accept** checks the target channel first. If the target channel is not set, the post stays pending "
+            "and the bot tells you to run `/set_channel`. Otherwise the listing is published in the Sell Services "
+            "or Buy or Hire channel and the author gets a DM. If two staff press Accept at the same time, only "
+            "one post is published.\n"
+            "- **Deny** opens a form that needs a reason. The bot marks the post *Denied* and sends the reason to "
+            "the author.\n"
+            "- A reviewed post cannot be reviewed again.\n"
+            "- When an author edits a live listing, the bot posts a copy of the changes in the Post Review "
+            "Channel so staff can check them.\n\n"
+            "**Moderation**\n"
+            "- `/postremove <post_id>` (Manage Messages) — asks for a reason, marks the post *Removed*, deletes "
+            "the public message and sends the reason to the author by DM. If the message cannot be deleted, the "
+            "bot says why.\n"
+            "- `/marketplaceban <user> [reason]` (Manage Roles) — blocks the user from viewing the Sell Services "
+            "and Buy or Hire channels and sends the user a DM with the reason.\n"
+            "- `/marketplaceunban <user>` (Manage Roles) — removes that block and tells the user by DM.\n\n"
+            "**Expiry**\n"
+            "The bot checks live listings at a regular interval. It sends a reminder DM 2 days before a listing "
+            "expires. When the listing expires, the bot deletes the public post and sends the author a DM. "
+            "Authors renew a listing from `/mypost`. Set `expiry_days` to `0` to turn expiry off.",
         ),
         (
             "🧩 Roles, automation & announcements",
