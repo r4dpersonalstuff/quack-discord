@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import discord
 
 from market import DB_NAME
+from achievements import check_achievements, format_unlock
 from economy import (
     CURRENCY_EMOJI, format_coins, get_balance, log_change, grant_item_bonus, get_bonuses
 )
@@ -375,7 +376,7 @@ async def _give_item_role(interaction: discord.Interaction, item: dict) -> str:
     """Give the buyer the role that the item sells. Return a note for the reply."""
     role = interaction.guild.get_role(item["role_id"])
     if role is None:
-        return "The role for this item no longer exists. Ask an admin to fix the item."
+        return "The role for this item no longer exists. Ask a moderator to fix the item."
     try:
         await interaction.user.add_roles(role, reason=f"Bought {item['name']}")
     except discord.Forbidden:
@@ -409,6 +410,8 @@ async def send_buy(interaction: discord.Interaction, item_id: str):
         description += f"\nActive effects: {effects}"
     if item.get("role_id"):
         description += "\n" + await _give_item_role(interaction, item)
+    for achievement in check_achievements(interaction.user.id, interaction.guild.id):
+        description += "\n" + format_unlock(achievement)
     embed = discord.Embed(
         title="Purchase Complete",
         description=description,

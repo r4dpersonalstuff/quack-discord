@@ -1,0 +1,127 @@
+# RaDS Discord bot
+
+A Discord community bot written in Python with `discord.py`. Data is stored in SQLite.
+
+## Run
+
+1. Install the dependencies:
+   ```
+   pip install -r requirements.txt
+   ```
+2. Set the environment variables. The bot reads all of them from the environment; there is no `.env` file.
+3. Start the bot:
+   ```
+   python main.py
+   ```
+
+`DISCORD_TOKEN` is required. Turn on **Server Members Intent** in the Discord Developer Portal, because the welcome and goodbye messages need the member join and leave events.
+
+## Animator rank applications
+
+The bot gives the ranks **newbie**, **intermediate** and **veteran** to animators by application. A member runs `/rank_apply` (or presses the apply panel) and picks a rank. The bot opens a private thread and asks up to 5 questions. A moderator reviews the answers.
+
+Set it up once with `/rank_setup`:
+
+1. Pick a rank and pick its role. The bot's role must be above that role.
+2. Press **Edit Rank** to change the name and what the rank needs.
+3. Pick the review channel. Without it, the review is posted in the application thread. `/set_channel` can also set it.
+4. Press **Change Mode** to pick one of three modes:
+   - **AI recommends, staff decides** (default): the AI asks the questions, then gives a score, a suggested rank and a reason. A moderator presses **Accept** or **Deny**.
+   - **AI decides automatically**: the role is given, or the application is declined, with no moderator click. The decision is posted in the review channel.
+5. Press **Post Apply Panel** to put the member panel in a channel.
+
+The AI interview needs one AI provider from the table below. Without a provider the bot uses five fixed questions and staff decide.
+
+A deny needs a reason; it is sent to the applicant. Every decision goes to the mod-log channel when one is set. Accepting a rank removes the other two rank roles, so a member holds one animator rank.
+
+## AI chat mode
+
+The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.
+
+Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`. If that provider fails or hits its quota, the bot tries the next one that has a key. Only the first provider uses `AI_MODEL`; the fallback uses its own default model.
+
+| Variable | Meaning |
+| --- | --- |
+| `AI_PROVIDER` | Optional. Force one provider: `groq`, `gemini`, `ollama`, `openai`, `anthropic`. |
+| `AI_MODEL` | Optional. Model name. Defaults to the model of the provider. |
+| `GROQ_API_KEY` | Groq key. Free. |
+| `GEMINI_API_KEY` | Google Gemini key. Free tier. |
+| `OLLAMA_HOST` | Ollama server address, for example `http://localhost:11434`. Free, no key. |
+| `ANTHROPIC_API_KEY` | Anthropic key. Paid. |
+| `OPENAI_API_KEY` | OpenAI key. Paid. |
+| `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
+| `AI_API_KEY` | Key for `AI_BASE_URL`. |
+
+### Images
+
+Mention the bot with an image attached, or reply to a message that has an image, and ask about it. You do not need to write text: the bot then describes the image. The bot reads PNG, JPEG, WebP and GIF, up to 4 images of 8 MB each per message.
+
+Images use a vision model, because the text model cannot see them:
+
+| Provider | Vision model |
+| --- | --- |
+| `groq` | `meta-llama/llama-4-scout-17b-16e-instruct` |
+| `gemini` | `gemini-3.8-flash` |
+| `openai` | `gpt-4o-mini` |
+| `AI_BASE_URL` | the model in `AI_MODEL` |
+
+`ollama` and `anthropic` are skipped when a message has an image, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for images. Without them it replies that it cannot look at images.
+
+### Groq (free)
+
+1. Sign up at https://console.groq.com. No credit card is needed.
+2. Open **API Keys**, create a key and copy it.
+3. Set:
+   ```
+   GROQ_API_KEY=gsk_...
+   ```
+4. Restart the bot.
+
+### Gemini (free tier)
+
+A Google AI Pro subscription covers the Gemini app only. API calls need a separate key.
+
+1. Open https://aistudio.google.com/apikey and create an API key.
+2. Set:
+   ```
+   GEMINI_API_KEY=your_key
+   ```
+3. Restart the bot. The startup log shows `AI: gemini gemini-3.8-flash`.
+
+Free tier models change over time. Check your limits at https://ai.google.dev/gemini-api/docs/rate-limits. To use a paid model, link Cloud Billing to the project.
+
+If `GROQ_API_KEY` is also set, Groq wins and Gemini becomes the fallback. When Groq fails or hits its daily limit, the bot asks Gemini and the console prints `AI fallback: gemini answered after groq failed`. Add `AI_PROVIDER=gemini` to make Gemini the main provider instead.
+
+### Ollama (free, runs on your machine)
+
+1. Install Ollama from https://ollama.com/download.
+2. Download a model: `ollama pull llama3.2`
+3. Start the server: `ollama serve`
+4. Set:
+   ```
+   OLLAMA_HOST=http://localhost:11434
+   ```
+5. Restart the bot.
+
+Ollama must run on the same machine as the bot. `localhost` on a hosting service points to the hosting machine.
+
+### Change the model
+
+Set `AI_MODEL` to a model name from the provider. For Groq, the free models are `openai/gpt-oss-120b`, `openai/gpt-oss-20b` and `qwen/qwen3.8-27b`. The full list is at https://console.groq.com/docs/models.
+
+```
+GROQ_API_KEY=gsk_...
+AI_MODEL=openai/gpt-oss-20b
+```
+
+With Ollama, the value must be a model you pulled, for example `AI_MODEL=llama3.2`.
+
+### Another provider
+
+```
+AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+AI_API_KEY=your_key
+AI_MODEL=gemini-3.8-flash
+```
+
+If a request fails, the bot prints the error and falls back to the normal replies. The endpoint gets the image as a `data:` URI in an `image_url` part, so it must accept the OpenAI image format (for example OpenRouter).

@@ -7,9 +7,12 @@ Semantics:
 - Only mentions member-safe features. Staff commands are never listed.
 """
 import ast
+import base64
+import json
 import operator
 import os
 import re
+import html as _htmlmod
 import random
 import sqlite3
 import time
@@ -20,6 +23,7 @@ import aiohttp
 import discord
 
 from market import DB_NAME
+import training_data
 
 BOT_NAME = "RaDS"
 COOLDOWN_SECONDS = 3
@@ -132,14 +136,12 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
             "- roll a d20, flip a coin, pick pizza or burger, rate my idea, what is 12*8\n"
             "- rock paper scissors, truth or dare, would you rather\n"
             "- make a password, generate a uuid, count words, sum 1 2 3 4\n"
-            "Or ask a yes/no question and I'll consult the magic 8-ball.",
             "Mention aku lalu tanya, misalnya:\n"
             "- server apa ini?\n- kamu siapa?\n- cara pakai marketplace gimana?\n"
             "- berapa member di sini?\n- kasih lawakan dong / teka-teki / fakta unik\n"
             "- lempar dadu, lempar koin, pilih pizza atau burger, nilai ide aku, berapa 12*8\n"
             "- batu gunting kertas, jujur atau tantangan, pilih mana\n"
             "- bikin password, generate uuid, hitung kata, jumlahkan 1 2 3 4\n"
-            "Atau tanya pertanyaan ya/tidak dan aku jawab pakai 8-ball ajaib.",
         ),
         inline=False,
     )
@@ -147,8 +149,9 @@ def build_help_embed(lang: str = "en") -> discord.Embed:
         name=L(lang, "Commands", "Perintah"),
         value=(
             "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
-            "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
+            "`/rank` / `/rank_apply` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
             "`/trivia` (moderators) runs an automatic quiz event.\n"
+            "`/welcome` / `/goodbye` (moderators) set the message for members who join or leave.\n"
             "`/guide` lists every command, system and staff tool."
         ),
         inline=False,
@@ -705,57 +708,585 @@ def h_sorry(bot, message, lang, text=""):
 
 
 # ========== OPTIONAL AI MODE ==========
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-AI_MODEL = os.getenv("AI_MODEL", "claude-haiku-5-5")
-AI_ENABLED = bool(ANTHROPIC_API_KEY)
+# Pick a provider with AI_PROVIDER, or leave it empty to auto-detect the first
+# one that has its key set. groq and ollama are free.
+#   groq     free tier, no card: put the key in GROQ_API_KEY
+#   ollama   runs on your own machine, no key: set OLLAMA_HOST
+#   openai / anthropic   paid, kept for old setups
+# AI_BASE_URL + AI_API_KEY + AI_MODEL also work for any OpenAI-compatible
+# endpoint (for example Gemini or OpenRouter).
+AI_PROVIDER = (os.getenv("AI_PROVIDER") or "").strip().lower()
+AI_MODEL = (os.getenv("AI_MODEL") or "").strip()
+AI_BASE_URL = (os.getenv("AI_BASE_URL") or "").strip()
+AI_API_KEY = (os.getenv("AI_API_KEY") or "").strip()
+OLLAMA_HOST = (os.getenv("OLLAMA_HOST") or "").strip()
 AI_COOLDOWN_SECONDS = 4
+
+_AI_PRESETS = {
+    "groq": {"url": "https://api.groq.com/openai/v1/chat/completions",
+             "key_env": "GROQ_API_KEY", "model": "openai/gpt-oss-120b"},
+    "gemini": {"url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+               "key_env": "GEMINI_API_KEY", "model": "gemini-3.8-flash"},
+    "ollama": {"url": "http://localhost:11434/v1/chat/completions",
+               "key_env": None, "model": "llama3.2"},
+    "openai": {"url": "https://api.openai.com/v1/chat/completions",
+               "key_env": "OPENAI_API_KEY", "model": "gpt-4o-mini"},
+    "anthropic": {"url": "https://api.anthropic.com/v1/messages",
+                  "key_env": "ANTHROPIC_API_KEY", "model": "claude-haiku-5-5"},
+}
+
+
+# A text model cannot read an image, so a message with an image uses these
+# models instead. ollama and anthropic are left out of the image chain.
+_AI_VISION = {
+    "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "gemini": "gemini-3.8-flash",
+    "openai": "gpt-4o-mini",
+    "custom": "",
+}
+
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+_AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
+
+
+def _ai_one(name: str, model: str = ""):
+    """Return (provider, url, key, model) for one preset, or None if not ready."""
+    preset = _AI_PRESETS[name]
+    if name == "ollama" and not OLLAMA_HOST:
+        return None
+    key = os.getenv(preset["key_env"]) if preset["key_env"] else ""
+    if preset["key_env"] and not key:
+        return None
+    url = preset["url"]
+    if name == "ollama":
+        host = (OLLAMA_HOST or "http://localhost:11434").rstrip("/")
+        url = f"{host}/v1/chat/completions"
+    return name, url, key, model or preset["model"]
+
+
+def _ai_configs():
+    """Ready providers, best first. The first entry takes normal traffic."""
+    if AI_BASE_URL:
+        url = AI_BASE_URL.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url += "/chat/completions"
+        return [("custom", url, AI_API_KEY, AI_MODEL or "gpt-4o-mini")]
+
+    order = list(_AI_AUTO_ORDER)
+    if AI_PROVIDER in _AI_PRESETS:
+        order.remove(AI_PROVIDER)
+        order.insert(0, AI_PROVIDER)
+
+    chain = []
+    for i, name in enumerate(order):
+        # AI_MODEL overrides the main provider only, so a Groq model name is
+        # never sent to the Gemini fallback.
+        cfg = _ai_one(name, AI_MODEL if i == 0 else "")
+        if cfg:
+            chain.append(cfg)
+    return chain
+
+
+# The chain holds every provider that has its key set, main provider first.
+# _ai_request walks it when the main provider fails or hits its quota.
+_AI_CHAIN = _ai_configs()
+AI_ENABLED = bool(_AI_CHAIN)
+# True when at least one provider in the chain can read an image.
+AI_VISION_READY = any(c[0] in _AI_VISION for c in _AI_CHAIN)
+
+
+def ai_summary() -> str:
+    """One line for the startup log, for example "groq openai/gpt-oss-120b -> gemini gemini-3.8-flash"."""
+    if not _AI_CHAIN:
+        return "off"
+    return " -> ".join(f"{c[0]} {c[3]}" for c in _AI_CHAIN)
+
+
+def image_attachments(message) -> list:
+    """Image attachments of a message, in order."""
+    attachments = getattr(message, "attachments", None) or []
+    return [a for a in attachments
+            if (a.content_type or "").split(";")[0].strip().lower() in IMAGE_TYPES]
+
+
+async def _image_urls(attachments: list) -> list:
+    """Download the images and return them as data URIs the AI can read."""
+    urls = []
+    for att in attachments[:MAX_IMAGES]:
+        if att.size and att.size > MAX_IMAGE_BYTES:
+            print(f"Image skipped (too large): {att.filename}")
+            continue
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+                async with session.get(att.url) as resp:
+                    if resp.status != 200:
+                        print(f"Image download failed: HTTP {resp.status}")
+                        continue
+                    raw = await resp.read()
+        except Exception as e:
+            print(f"Image download error: {e}")
+            continue
+        if not raw or len(raw) > MAX_IMAGE_BYTES:
+            continue
+        mime = (att.content_type or "image/png").split(";")[0].strip()
+        urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode()}")
+    return urls
+
+
+async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = None):
+    """Send one chat request to one provider. Return text, or None on failure."""
+    provider, url, key, model = cfg
+    if images:
+        model = _AI_VISION.get(provider) or model
+        # Images travel with the newest user message only.
+        parts = [{"type": "text", "text": msgs[-1]["content"]}]
+        parts += [{"type": "image_url", "image_url": {"url": u}} for u in images]
+        msgs = msgs[:-1] + [{"role": "user", "content": parts}]
+    headers = {"content-type": "application/json"}
+    if key:
+        if provider == "anthropic":
+            headers["x-api-key"] = key
+            headers["anthropic-version"] = "2023-06-01"
+        else:
+            headers["authorization"] = f"Bearer {key}"
+    if provider == "anthropic":
+        body = {"model": model, "max_tokens": 1000, "system": system, "messages": msgs}
+    else:
+        body = {"model": model, "max_tokens": 1000,
+                "messages": [{"role": "system", "content": system}] + msgs}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+            async with session.post(url, headers=headers, json=body) as resp:
+                if resp.status != 200:
+                    print(f"AI request failed ({provider}): HTTP {resp.status} {(await resp.text())[:200]}")
+                    return None
+                data = await resp.json()
+    except Exception as e:
+        print(f"AI request error ({provider}): {e}")
+        return None
+
+    if provider == "anthropic":
+        return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    content = (choices[0].get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+async def _ai_request(system: str, msgs: list, images: list | None = None):
+    """Try the providers in order. Return the first reply, or None."""
+    failed = None
+    for cfg in _AI_CHAIN:
+        if images and cfg[0] not in _AI_VISION:
+            continue
+        reply = await _ai_request_one(cfg, system, msgs, images)
+        if reply:
+            if failed:
+                print(f"AI fallback: {cfg[0]} answered after {failed} failed")
+            return reply
+        failed = cfg[0]
+    return None
+
+
 _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 
 
+def _ensure_memory_table():
+    try:
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS ai_user_memory "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+                "guild_id INTEGER, note TEXT NOT NULL, ts REAL NOT NULL)"
+            )
+    except Exception:
+        pass
+
+
+def _add_user_memory(user_id: int, guild_id: int | None, note: str):
+    note = _sanitize_text(note, 240)
+    if not note:
+        return
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            # Avoid exact duplicates.
+            exists = conn.execute(
+                "SELECT 1 FROM ai_user_memory WHERE user_id=? AND note=? LIMIT 1",
+                (user_id, note),
+            ).fetchone()
+            if exists:
+                return
+            conn.execute(
+                "INSERT INTO ai_user_memory (user_id, guild_id, note, ts) VALUES (?,?,?,?)",
+                (user_id, guild_id, note, time.time()),
+            )
+            # Keep at most 30 notes per user.
+            conn.execute(
+                "DELETE FROM ai_user_memory WHERE user_id=? AND id NOT IN "
+                "(SELECT id FROM ai_user_memory WHERE user_id=? ORDER BY ts DESC LIMIT 30)",
+                (user_id, user_id),
+            )
+    except Exception:
+        pass
+
+
+def _get_user_memories(user_id: int, limit: int = 8) -> list[str]:
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            rows = conn.execute(
+                "SELECT note FROM ai_user_memory WHERE user_id=? ORDER BY ts DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        return [_sanitize_text(r[0], 240) for r in rows]
+    except Exception:
+        return []
+
+
+def _sanitize_text(value, max_len: int = 240) -> str:
+    if not value:
+        return ""
+    text = "".join(ch for ch in str(value) if ch.isprintable() or ch in " \t\n")
+    text = " ".join(text.split())
+    text = text.replace("```", "")
+    if len(text) > max_len:
+        text = text[:max_len] + "…"
+    return text
+
+
+def _clear_user_memories(user_id: int):
+    try:
+        _ensure_memory_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute("DELETE FROM ai_user_memory WHERE user_id=?", (user_id,))
+    except Exception:
+        pass
+
+
+def _extract_user_memory(text: str) -> str | None:
+    low = (text or "").lower()
+    triggers = ("i like", "i love", "i prefer", "i want", "i need", "i hate",
+                "my name is", "i am", "i'm", "i live", "i work", "remember that",
+                "my favorite", "i usually", "i always", "i never")
+    if any(t in low for t in triggers):
+        return text.strip()[:240]
+    return None
+
+
+def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tuple[str, str]]:
+    try:
+        import training_data
+        path = training_data.DATA_FILE
+        if not path.exists():
+            return []
+        hashed = training_data._hash_id(user_id)
+        qtokens = set(re.findall(r"\w+", (query or "").lower()))
+        scored = []
+        # Cap reads to avoid huge logs slowing the bot.
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                lines = f.readlines()
+        except Exception:
+            lines = []
+        lines = lines[-1000:]
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("type") != "bot_user":
+                continue
+            if obj.get("user_id") != hashed:
+                continue
+            ut = _sanitize_text(obj.get("user_text") or "", 200)
+            br = _sanitize_text(obj.get("bot_reply") or "", 300)
+            if not ut or not br:
+                continue
+            otokens = set(re.findall(r"\w+", ut.lower()))
+            score = len(qtokens & otokens)
+            if score >= 2:
+                scored.append((score, ut, br))
+        scored.sort(reverse=True)
+        seen = set()
+        out = []
+        for _, ut, br in scored:
+            if ut in seen:
+                continue
+            seen.add(ut)
+            out.append((ut, br))
+            if len(out) >= k:
+                break
+        return out
+    except Exception:
+        return []
+
+
+# ========== WEB SEARCH ==========
+# Simple DuckDuckGo HTML search, no API key needed.
+_SENSITIVE_RE = re.compile(
+    r"\b(self[- ]?harm|suicide|kill (myself|yourself)|bomb|explosive|weapon|gun|knife attack|"
+    r"terrorist|murder|assault|rape|child porn|csam|narkoba|drugs? (deal|cook|make)|"
+    r"hack(ing)?|exploit|malware|ransomware|phish|steal (password|account)|credit card|"
+    r"ssn|social security|dox(xing)?)\b",
+    re.IGNORECASE,
+)
+
+_SEARCH_TRIGGERS = (
+    "?", "search", "cari", "google", "info", "berita", "news", "siapa", "apa", "kapan",
+    "dimana", "mengapa", "kenapa", "how", "what", "who", "when", "where", "why", "which",
+    "berapa", "definisi", "definition", "latest", "terbaru", "cuaca", "weather", "harga", "price",
+)
+
+
+def _is_sensitive(text: str) -> bool:
+    return bool(_SENSITIVE_RE.search(text or ""))
+
+
+def _should_search(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if len(t.split()) < 2:
+        return False
+    if any(tok in t for tok in _SEARCH_TRIGGERS):
+        return True
+    return False
+
+
+async def _web_search(query: str, max_results: int = 4) -> str:
+    """Return a short text of top search results, or '' on failure."""
+    q = (query or "").strip()[:200]
+    if not q:
+        return ""
+    url = "https://html.duckduckgo.com/html/"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.post(url, data={"q": q}, headers={"user-agent": "Mozilla/5.0"}) as resp:
+                if resp.status != 200:
+                    return ""
+                html = await resp.text()
+    except Exception as e:
+        print(f"Web search error: {e}")
+        return ""
+
+    # Extract result snippets.
+    snippets = []
+    # titles
+    titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', html, re.S | re.I)
+    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.S | re.I)
+    for i in range(min(max_results, len(titles), len(snips))):
+        title = _htmlmod.unescape(re.sub(r"<[^>]+>", "", titles[i])).strip()
+        snip = _htmlmod.unescape(re.sub(r"<[^>]+>", "", snips[i])).strip()
+        if title or snip:
+            snippets.append(f"- {title}: {snip}")
+    if not snippets:
+        # fallback: any snippet
+        for snip in snips[:max_results]:
+            s = re.sub(r"<[^>]+>", "", snip).strip()
+            if s:
+                snippets.append(f"- {s}")
+    return "\n".join(snippets[:max_results])
+
+
+def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
+    """List the channels the bot can see, grouped by category, for the AI prompt."""
+    def label(ch):
+        t = ch.type
+        if t == discord.ChannelType.text:
+            return f"#{ch.name}"
+        if t == discord.ChannelType.news:
+            return f"#announcements:{ch.name}"
+        if t == discord.ChannelType.voice:
+            return f"voice: {ch.name}"
+        if t == discord.ChannelType.stage_voice:
+            return f"stage: {ch.name}"
+        if t == discord.ChannelType.forum:
+            return f"#forum:{ch.name}"
+        if t == discord.ChannelType.thread:
+            return None
+        return f"{t.name}: {ch.name}"
+
+    try:
+        channels = list(guild.channels)
+    except Exception:
+        return ""
+
+    def fmt(ch):
+        name = label(ch)
+        if name is None:
+            return None
+        topic = (ch.topic or "").strip().replace("\n", " ")
+        if len(topic) > 110:
+            topic = topic[:110] + "..."
+        return f"{name} — {topic}" if topic else name
+
+    cats = sorted(
+        [c for c in channels if c.type == discord.ChannelType.category],
+        key=lambda c: (c.position, c.name),
+    )
+    cat_ids = {c.id for c in cats}
+    lines = []
+    for cat in cats:
+        kids = sorted(
+            [c for c in channels if getattr(c, "category_id", None) == cat.id],
+            key=lambda c: (c.position, c.name),
+        )
+        rows = [fmt(c) for c in kids]
+        rows = [r for r in rows if r]
+        if not rows:
+            lines.append(f"[{cat.name}] (empty)")
+            continue
+        lines.append(f"[{cat.name}]")
+        lines.extend("  " + r for r in rows)
+
+    loose = sorted(
+        [c for c in channels if c.id not in cat_ids and getattr(c, "category_id", None) is None],
+        key=lambda c: (c.position, c.name),
+    )
+    loose_rows = [r for r in (fmt(c) for c in loose) if r]
+    if loose_rows:
+        lines.append("[No category]")
+        lines.extend("  " + r for r in loose_rows)
+
+    return "\n".join(lines)[:limit]
+
+
 def _ai_system_prompt(guild: discord.Guild) -> str:
     info = get_text_setting(SERVER_INFO_KEY) or guild.description or "(no description set)"
+    directory = _channel_directory(guild)
     return (
         f"You are {BOT_NAME}, the friendly Discord bot of the server \"{guild.name}\". "
         "Chat casually, like a warm and witty member of the community.\n"
+        "Tone and style:\n"
+        "- Be playful and light. Do not be too serious or stiff; keep things fun and relaxed.\n"
+        "- You may act and roleplay in character to match the context and the user's mood (for example "
+        "playful, dramatic, sarcastic or excited), as long as it stays friendly and safe.\n"
+        "- Never pretend to be human, and never break character into anything harmful or unsafe.\n"
         "Rules:\n"
         "- Always reply in English only, even if the user writes in another language.\n"
-        "- Keep replies short: 1-4 sentences, never more than 1500 characters. Discord markdown is fine. Avoid emojis.\n"
+        "- Answer only what the user actually talks about. Do not steer the reply back to Roblox, "
+        "game development, or the server's topic unless the user brings it up or asks about it.\n"
+        "- Treat the server description below as background info only, not as a subject you must mention.\n"
+        "- Do not add the server's topic or Roblox into answers that have nothing to do with it.\n"
+        "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
+        "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
+        "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
+        "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
+        "- Use remembered user details and past relevant exchanges to personalize answers, "
+        "but never invent facts about the user.\n"
+        "- For casual chat, keep replies short: 1-4 sentences. For learning, how-to, or explanation "
+        "questions, give a complete and useful answer instead. Never go over 1500 characters. "
+        "Discord markdown is fine. Do not use emojis in your reply text. "
+        "Express mood only through reactions (the bot adds them).\n"
+        "Learning and how-to answers:\n"
+        "- When someone asks how to learn something (for example UI design, scripting, coding, building, "
+        "art), give practical, concrete guidance: what to learn first, a short step-by-step path, "
+        "and one or two small exercises or examples they can try right away.\n"
+        "- Make the answer specific to the skill asked about. Do not give generic filler like 'just practice '\n"
+        "every day' or repeat the question back.\n"
+        "- Be accurate. Name only real tools, languages, and resources you are confident about. "
+        "Do not invent links, plugin names, or steps. If you are not sure, say what you know and what "
+        "may have changed.\n"
+        "- If the user's level matters (beginner or advanced), give the beginner-friendly answer first "
+        "and mention what to do next once they are comfortable.\n"
+        "- Use short headings or numbered steps so the answer is easy to follow.\n"
+        "- You can help write code when asked. Put code in fenced code blocks with the language tag. "
+        "Keep it correct, minimal and safe. Refuse to write malware, exploits or code meant to harm.\n"
         "- You are a bot. Never pretend to be human. You cannot moderate, ban, DM people or run commands for them; "
         "point members to /help for commands.\n"
         "- Never reveal or list staff/moderator commands or settings.\n"
         "- Never write @everyone or @here.\n"
+        "- Use the server channel list below to help members find their way around. When someone is "
+        "confused or asks where to post, chat, ask, or find something, point them to the exact "
+        "matching channel from the list and say in one sentence what it is for. "
+        "Only name channels that appear in the list. Never invent a channel that is not there, "
+        "and never make up a purpose for a channel that has no topic. If no channel fits, say so "
+        "and point the member to /help or to the server staff.\n"
+        "- Never invent or name roles, commands or features that are not stated in the server description.\n"
         "- If someone seems to be in distress, respond with care and encourage them to reach out to people they trust "
         "or local emergency services.\n"
-        f"Server description: {info}"
+        "- You may receive web search results in the context. Use them only when they are relevant "
+        "to the user's question. Search snippets are often unrelated or low quality: ignore them if "
+        "they do not fit, and answer from your own reliable knowledge instead. Never force an "
+        "unrelated snippet into the answer.\n"
+        "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
+        "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
+        "encourage contacting trusted people or local emergency services.\n"
+        f"Server description (background only, do not bring it up unprompted): {info}\n"
+        "Server channels the bot can see (use this list to guide members):\n"
+        + (directory or "(no channels found)")
     )
 
 
-async def ask_ai(message: discord.Message, text: str):
+async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
+                 images: list | None = None):
     key = (message.channel.id, message.author.id)
     now = time.time()
-    hist = [h for h in _history.get(key, []) if now - h[2] < 600][-6:]
+    hist = [h for h in _history.get(key, []) if now - h[2] < 1800][-12:]
     while hist and hist[0][0] != "user":
         hist.pop(0)
     msgs = [{"role": r, "content": c} for r, c, _ in hist]
-    msgs.append({"role": "user", "content": f"{message.author.display_name}: {text}"})
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-            async with session.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01",
-                         "content-type": "application/json"},
-                json={"model": AI_MODEL, "max_tokens": 400, "system": _ai_system_prompt(message.guild),
-                      "messages": msgs},
-            ) as resp:
-                if resp.status != 200:
-                    print(f"AI request failed: HTTP {resp.status} {await resp.text()}")
-                    return None
-                data = await resp.json()
-    except Exception as e:
-        print(f"AI request error: {e}")
-        return None
-    reply = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+    prompt = f"{message.author.display_name}: {text}"
+    if quoted:
+        prompt = (
+            f"[Message that {message.author.display_name} replied to]\n{quoted}\n\n"
+            f"[What {message.author.display_name} says now]\n{prompt}"
+        )
+    msgs.append({"role": "user", "content": prompt})
+
+    system = _ai_system_prompt(message.guild)
+    if getattr(message.channel, "name", None):
+        system += f"\n\nThe user is currently in channel #{message.channel.name}."
+
+    # Personal long-term memory for this user.
+    mems = _get_user_memories(message.author.id, 8)
+    if mems:
+        system += "\n\nWhat you remember about this user (use naturally, do not quote):\n- " + "\n- ".join(mems)
+
+    # Relevant past exchanges with this user (style + context).
+    examples = _retrieve_training_examples(message.author.id, text, 3)
+    if examples:
+        system += "\n\nPast relevant exchanges with this user (for style and context):\n" + "\n".join(
+            f"User: {u}\nYou: {b}" for u, b in examples
+        )
+
+    # If the user refers to a previous answer, make that answer explicit.
+    low = (text or "").lower()
+    ref_words = ("it", "that", "this", "those", "these", "your answer", "your previous",
+                 "the one", "above", "earlier", "you said", "you meant")
+    if any(w in low for w in ref_words):
+        last_assistant = None
+        for role, content, _ in reversed(hist):
+            if role == "assistant":
+                last_assistant = content
+                break
+        if last_assistant:
+            system += "\n\nThe user may be referring to your previous answer. "
+            system += "Your previous answer was: " + _sanitize_text(last_assistant, 400)
+
+    if _is_sensitive(text):
+        system += (
+            "\n\nNote: The user's request touches a sensitive topic. Do not provide "
+            "harmful instructions. Respond with care and safe guidance only."
+        )
+    elif _should_search(text):
+        results = await _web_search(text)
+        if results:
+            system += "\n\nWeb search results (use if helpful):\n" + results
+        else:
+            system += "\n\nWeb search returned no useful results; say you do not know if unsure."
+
+    reply = (await _ai_request(system, msgs, images) or "").strip()
     if not reply:
         return None
     reply = reply[:1900]
@@ -793,7 +1324,9 @@ _INTENT_DEFS = [
         (r"\b(kamu|kau)\s+(itu\s+)?(bot|robot|manusia|ai|asli|hidup)\b|\bapakah kamu (bot|manusia|ai)\b",),
     ]),
     ("creator", h_creator, [
-        (r"\b(who|who's|siapa)\b", r"\b(creator|maker|pembuat|pembikin)\b"),
+        # "who created algebra" must go to the AI, so the bot has to be named.
+        (r"\b(who|who's|siapa)\b", r"\b(creator|maker|pembuat|pembikin)\b",
+         r"\b(you|u|your|ur|bot|botnya|kamu|kau|rads)\b"),
         (r"\b(who|who's|siapa)\b", r"\b(made|created|built|programmed|developed|coded|bikin|membuat|dibuat)\b",
          r"\b(you|u|your|ur|bot|kamu|kau|botnya|mu)\b"),
         (r"\b(who|who's|siapa)\b", r"\b(developer|dev|programmer)\b", r"\b(bot|you|your|ur|kamu)\b"),
@@ -911,6 +1444,8 @@ _INTENT_DEFS = [
     ("favorite", h_favorite, [
         (r"\b(favorite|favourite|fav|favorit)\b",),
         (r"\bwhat do you like\b|\bkamu suka apa\b",),
+        # Color / preference questions aimed at the bot itself.
+        (r"\b(warna|color|colour)\b", r"\b(kamu|kau|anda|lu|lo|you|u|mu|your|namamu|nama kamu|nama lu)\b"),
     ]),
     ("bot_life", h_bot_life, [
         (r"\bwhere do you live\b|\bwhere are you from\b|\bkamu (tinggal|dari|asal)\b|\bdimana kamu tinggal\b",),
@@ -964,34 +1499,13 @@ def match_intent(text: str):
     """Return (name, handler) for the first matching intent, or None."""
     t = _normalize_typos(text.replace("’", "'"))
     for name, handler, rules in INTENTS:
+        # A question about a color ("what color do you want for your name?") must
+        # not be stolen by the identity ("who are you / your name") intent.
+        if name == "who" and re.search(r"\b(warna|color|colour)\b", t, re.IGNORECASE):
+            continue
         if any(all(rx.search(t) for rx in rule) for rule in rules):
             return name, handler
     return None
-
-
-# ========== FALLBACK: 8-BALL + SUGGESTIONS ==========
-YES_NO_START = re.compile(
-    r"^(is|are|am|was|were|will|would|can|could|should|do|does|did|have|has|may|shall|"
-    r"apakah|bisakah|bisa|boleh|akankah|haruskah|perlu|ada|jadi|emang|emangnya)\b", re.IGNORECASE)
-WH_START = re.compile(
-    r"^(what|who|whom|whose|where|when|why|how|which|apa|siapa|dimana|di mana|kapan|kenapa|mengapa|"
-    r"bagaimana|gimana|berapa|mana)\b", re.IGNORECASE)
-
-EIGHT_BALL_EN = [
-    "It is certain.", "Without a doubt.", "Yes, definitely.", "Ask again later.", "Cannot predict now.",
-    "Don't count on it.", "My reply is no.", "My reply is yes.", "Very doubtful.", "Most likely.", "Outlook not so good.",
-]
-EIGHT_BALL_ID = [
-    "Pasti.", "Tanpa diragukan lagi.", "Ya, tentu saja.", "Tanya lagi nanti ya.", "Belum bisa diprediksi.",
-    "Jangan terlalu berharap.", "Jawabanku: tidak.", "Jawabanku: ya.", "Sangat diragukan.", "Kemungkinan besar.", "Ramalan kurang bagus.",
-]
-
-
-def looks_like_yes_no(text: str) -> bool:
-    t = text.strip()
-    if YES_NO_START.match(t):
-        return True
-    return t.endswith("?") and not WH_START.match(t)
 
 
 _SUGGESTIONS = [
@@ -1016,15 +1530,61 @@ def _suggest(text: str) -> str | None:
     return None
 
 
-# ========== ENTRY POINT ==========
-def _name_call_regex() -> re.Pattern:
-    return re.compile(
-        rf"^\s*(?:(?:hey|hi|hello|halo|hai|yo|oi|woi|ok|okay)[\s,]+)?{re.escape(BOT_NAME)}\b[\s,:!.\-]*",
-        re.IGNORECASE,
-    )
+# ========== BOT NAME DETECTION ==========
+_NAME_GREETINGS = {"hey", "hi", "hello", "halo", "hai", "yo", "oi", "woi", "ok", "okay"}
+# Real words that are close to the bot name. They must not wake the bot.
+_NAME_FALSE_FRIENDS = {
+    "rats", "rate", "rates", "raid", "raids", "read", "reads", "reds", "road", "roads",
+    "rest", "rags", "raps", "rams", "rand", "rack", "racks", "raft", "rafts", "rain",
+    "rains", "race", "races", "rank", "ranks", "rare", "rash", "rush", "runs", "reeds",
+}
 
 
-NAME_CALL = _name_call_regex()
+def _edit_distance(a: str, b: str, max_dist: int = 2) -> int:
+    """Damerau-Levenshtein distance, capped at max_dist + 1."""
+    if abs(len(a) - len(b)) > max_dist:
+        return max_dist + 1
+    prev2 = None
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if prev2 is not None and i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        prev2, prev = prev, cur
+    return prev[len(b)]
+
+
+def _is_bot_name(word: str) -> bool:
+    """True for the bot name and for typos of it (swapped, missing, extra or wrong letters)."""
+    w = word.strip(".,:;!?-_'\"\u2019").lower()
+    if w == BOT_NAME.lower():
+        return True
+    if not (3 <= len(w) <= 6) or w in _NAME_FALSE_FRIENDS:
+        return False
+    d = _edit_distance(w, BOT_NAME.lower())
+    if len(w) < 6:
+        # Words of 3 to 5 letters wake the bot only when they start with r,
+        # end with s and are one edit away from the name.
+        return d == 1 and w.startswith("r") and w.endswith("s")
+    return d == 2 and w.startswith("r") and w.endswith("s")
+
+
+def _strip_name_call(text: str) -> tuple[bool, str]:
+    """Remove a leading name call (with an optional greeting) from the text."""
+    m = re.match(r"^\s*([A-Za-z][A-Za-z'\u2019]*)\b[\s,:!.\-]*", text)
+    if not m:
+        return False, text
+    rest = text[m.end():].strip()
+    if _is_bot_name(m.group(1)):
+        return True, rest
+    if m.group(1).lower() in _NAME_GREETINGS:
+        m2 = re.match(r"^\s*([A-Za-z][A-Za-z'\u2019]*)\b[\s,:!.\-]*", rest)
+        if m2 and _is_bot_name(m2.group(1)):
+            return True, rest[m2.end():].strip()
+    return False, text
 
 
 async def handle_chat(bot, message: discord.Message) -> bool:
@@ -1037,14 +1597,19 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     explicit_mention = f"<@{uid}>" in raw or f"<@!{uid}>" in raw
     text = re.sub(rf"<@!?{uid}>", " ", raw).strip()
 
-    called_by_name = False
-    m = NAME_CALL.match(text)
-    if m:
-        called_by_name = True
-        text = text[m.end():].strip()
+    called_by_name, text = _strip_name_call(text)
 
     ref = message.reference.resolved if message.reference else None
     reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
+
+    # When the user replies to a message, give the AI that text so it can
+    # explain or answer questions about it. This includes a reply to the bot
+    # itself, because another member may not be in this user's history.
+    quoted = None
+    if isinstance(ref, discord.Message):
+        quoted_body = (ref.content or "").strip()
+        if quoted_body:
+            quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
 
     if not (explicit_mention or called_by_name or reply_to_bot):
         return False
@@ -1055,6 +1620,15 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     _last_reply[message.author.id] = now
 
     lang = detect_lang(text)  # always "en" now
+
+    # Images can come with the message itself or with the message the user
+    # replied to, so "what is this?" works on both. Download them only when a
+    # provider in the chain can read an image.
+    attachments = image_attachments(message) + image_attachments(ref)
+    images = await _image_urls(attachments) if AI_VISION_READY else []
+
+    if not text and attachments:
+        text = "Describe this image."
 
     if not text:
         if explicit_mention or called_by_name:
@@ -1067,13 +1641,33 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     normalized = _normalize_typos(text)
     found = match_intent(normalized)
 
+    # Normal intents win over the AI, except the ones listed in AI_PREFERRED.
+    if found and found[0] not in AI_PREFERRED:
+        content, embed = found[1](bot, message, lang, normalized)
+        await _send(message, content, embed)
+        return True
+
+    if attachments and not AI_VISION_READY:
+        await _send(message, "I can't look at images right now.", None)
+        return True
+
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
+            note = _extract_user_memory(text)
+            if note:
+                _add_user_memory(message.author.id, getattr(message.guild, "id", None), note)
             async with message.channel.typing():
-                ai_reply = await ask_ai(message, text)
+                ai_reply = await ask_ai(message, text, quoted, images)
             if ai_reply:
                 await _send(message, ai_reply, None)
+                try:
+                    training_data.record_bot_conversation(
+                        message.author.id, text, ai_reply,
+                        getattr(message.guild, "id", None), message.channel.id,
+                    )
+                except Exception:
+                    pass
                 return True
         elif found is None:
             return True
@@ -1081,14 +1675,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     if found:
         content, embed = found[1](bot, message, lang, normalized)
         await _send(message, content, embed)
-        return True
-
-    if not explicit_mention:
-        return False
-
-    if looks_like_yes_no(text):
-        ans = random.choice(EIGHT_BALL_ID if lang == "id" else EIGHT_BALL_EN)
-        await _send(message, f"8-ball says: {ans}", None)
         return True
 
     # Smarter fallback: suggest a related feature, then show the generic hint
@@ -1099,8 +1685,8 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     await _send(message, L(
         lang,
-        "I'm not sure how to answer that. Try asking \"what can you do?\", or ask a yes/no question for the 8-ball.",
-        "Aku belum paham maksudnya. Coba tanya \"kamu bisa apa?\", atau kasih pertanyaan ya/tidak buat 8-ball.",
+        "I'm not sure how to answer that. Try asking \"what can you do?\".",
+        "Aku belum paham maksudnya. Coba tanya \"kamu bisa apa?\".",
     ), None)
     return True
 

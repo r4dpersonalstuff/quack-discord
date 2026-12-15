@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import discord
 
 from market import DB_NAME
+from achievements import check_achievements, format_unlock
 
 # ========== CONFIG ==========
 CURRENCY_NAME = "Bobux"
@@ -505,6 +506,8 @@ async def send_daily(interaction: discord.Interaction):
     )
     if milestone:
         description += f"\n🎉 **{streak}-day streak milestone:** +{format_coins(milestone)} extra!"
+    for achievement in check_achievements(interaction.user.id, interaction.guild.id):
+        description += "\n" + format_unlock(achievement)
     embed = discord.Embed(
         title="Daily Reward Claimed",
         description=description,
@@ -521,12 +524,15 @@ async def send_work(interaction: discord.Interaction):
         )
 
     balance = get_balance(interaction.user.id, interaction.guild.id)
+    description = (
+        f"You earned **{format_coins(earned)}**.\n"
+        f"New balance: **{format_coins(balance)}**"
+    )
+    for achievement in check_achievements(interaction.user.id, interaction.guild.id):
+        description += "\n" + format_unlock(achievement)
     embed = discord.Embed(
         title="Work Complete",
-        description=(
-            f"You earned **{format_coins(earned)}**.\n"
-            f"New balance: **{format_coins(balance)}**"
-        ),
+        description=description,
         color=discord.Color.green()
     )
     await interaction.response.send_message(embed=embed)
@@ -553,12 +559,21 @@ async def send_pay(interaction: discord.Interaction, target: discord.Member, amo
 
     sender_balance = get_balance(interaction.user.id, interaction.guild.id)
     target_balance = get_balance(target.id, interaction.guild.id)
+    unlocked_lines = [
+        format_unlock(achievement)
+        for achievement in check_achievements(interaction.user.id, interaction.guild.id)
+    ]
+    unlocked_lines += [
+        format_unlock(achievement, target.mention)
+        for achievement in check_achievements(target.id, interaction.guild.id)
+    ]
     embed = discord.Embed(
         title="Payment Sent",
         description=(
             f"You paid **{format_coins(amount)}** to {target.mention}.\n"
             f"Your balance: **{format_coins(sender_balance)}**\n"
             f"{target.mention}'s balance: **{format_coins(target_balance)}**"
+            + ("\n" + "\n".join(unlocked_lines) if unlocked_lines else "")
         ),
         color=discord.Color.blue()
     )

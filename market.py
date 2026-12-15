@@ -4,6 +4,8 @@ import re
 from datetime import datetime, timedelta
 import discord
 
+from panel import OwnerPanelView
+
 
 def resolve_db_path() -> str:
     """Tentukan lokasi database yang bisa dipakai di produksi maupun lokal.
@@ -49,7 +51,138 @@ def set_setting(key: str, value: int):
         conn.commit()
 
 
+def get_text_setting(key: str, default: str = "") -> str:
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS config_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = conn.execute("SELECT value FROM config_settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_text_setting(key: str, value: str):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS config_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "INSERT INTO config_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        conn.commit()
+
+
 # ========== UI ==========
+MARKET_PANEL_TITLE = "RaDS MARKETPLACE"
+MARKET_PANEL_DESCRIPTION = (
+    "🛠️ **Sell Services** — offer your skills\n"
+    "🔎 **Buy or Hire** — find a designer or developer\n\n"
+    "Press **Open Request** below. The form opens in your DMs."
+)
+MARKET_PANEL_FOOTER = "Posting is free"
+
+LISTING_TYPES = ["Sell Services", "Buy or Hire"]
+LISTING_TYPE_LABELS = {
+    "Sell Services": "🛠️ Sell Services",
+    "Buy or Hire": "🔎 Buy or Hire",
+}
+LISTING_TYPE_DESCRIPTIONS = {
+    "Sell Services": "Offer your skills to potential clients",
+    "Buy or Hire": "Hire designers or developers for your project",
+}
+# Kunci setelan tetap, jadi nama tipe di database tidak berubah walau labelnya diedit.
+LISTING_TYPE_SETTING_SUFFIX = {"Sell Services": "SELL", "Buy or Hire": "BUY"}
+
+MARKET_SKILL_DEFAULTS = (
+    ("Animator", "2D/3D Animation, Rigging, Motion Graphics"),
+    ("Artist", "Concept Art, Pixel Art, Textures, 2D Sprites"),
+    ("Builder", "Level Design, World Building, Map Environment"),
+    ("Scripting", "Gameplay Programming, Systems, Luau"),
+    ("Sound Composer", "Music Production, SFX, Audio Design"),
+    ("UI/UX", "User Interface, Layout Design, HUD Systems"),
+    ("VFX", "Particle Systems, Shaders, Visual Effects"),
+    ("Modeler", "3D Asset Modeling, Texturing, Sculpting"),
+)
+MARKET_SKILLS_KEY = "MARKET_SKILLS_TEXT"
+MAX_MARKET_SKILLS = 25
+
+
+def market_panel_text(key: str) -> str:
+    defaults = {
+        "MARKET_PANEL_TITLE": MARKET_PANEL_TITLE,
+        "MARKET_PANEL_DESCRIPTION": MARKET_PANEL_DESCRIPTION,
+        "MARKET_PANEL_FOOTER": MARKET_PANEL_FOOTER,
+    }
+    return get_text_setting(key, defaults.get(key, ""))
+
+
+def market_panel_embed() -> discord.Embed:
+    embed = discord.Embed(
+        title=market_panel_text("MARKET_PANEL_TITLE"),
+        description=market_panel_text("MARKET_PANEL_DESCRIPTION"),
+        color=discord.Color.blue(),
+    )
+    embed.set_footer(text=market_panel_text("MARKET_PANEL_FOOTER"))
+    return embed
+
+
+def listing_type_label(listing_type: str) -> str:
+    suffix = LISTING_TYPE_SETTING_SUFFIX.get(listing_type)
+    if not suffix:
+        return LISTING_TYPE_LABELS.get(listing_type, listing_type)
+    return get_text_setting(f"MARKET_TYPE_LABEL_{suffix}", LISTING_TYPE_LABELS[listing_type])
+
+
+def listing_type_description(listing_type: str) -> str:
+    suffix = LISTING_TYPE_SETTING_SUFFIX.get(listing_type)
+    if not suffix:
+        return LISTING_TYPE_DESCRIPTIONS.get(listing_type, "")
+    return get_text_setting(f"MARKET_TYPE_DESC_{suffix}", LISTING_TYPE_DESCRIPTIONS[listing_type])
+
+
+def listing_type_options() -> list[discord.SelectOption]:
+    return [
+        discord.SelectOption(
+            label=listing_type_label(listing_type)[:100],
+            description=listing_type_description(listing_type)[:100] or None,
+            value=listing_type,
+        )
+        for listing_type in LISTING_TYPES
+    ]
+
+
+def parse_skill_lines(raw: str) -> list[tuple[str, str]]:
+    """Baca satu baris "Nama | deskripsi" per skill."""
+    pairs = []
+    for line in raw.splitlines():
+        name, _, desc = line.partition("|")
+        name = name.strip()
+        if not name:
+            continue
+        pairs.append((name[:100], desc.strip()[:100]))
+    return pairs
+
+
+def market_skill_pairs() -> list[tuple[str, str]]:
+    pairs = parse_skill_lines(get_text_setting(MARKET_SKILLS_KEY, ""))[:MAX_MARKET_SKILLS]
+    return pairs or list(MARKET_SKILL_DEFAULTS)
+
+
+def market_skill_names() -> list[str]:
+    return [name for name, _ in market_skill_pairs()]
+
+
+def market_skills_text() -> str:
+    return "\n".join(f"{name} | {desc}" if desc else name for name, desc in market_skill_pairs())
+
+
+def reset_market_panel_settings():
+    set_text_setting("MARKET_PANEL_TITLE", MARKET_PANEL_TITLE)
+    set_text_setting("MARKET_PANEL_DESCRIPTION", MARKET_PANEL_DESCRIPTION)
+    set_text_setting("MARKET_PANEL_FOOTER", MARKET_PANEL_FOOTER)
+    for listing_type, suffix in LISTING_TYPE_SETTING_SUFFIX.items():
+        set_text_setting(f"MARKET_TYPE_LABEL_{suffix}", LISTING_TYPE_LABELS[listing_type])
+        set_text_setting(f"MARKET_TYPE_DESC_{suffix}", LISTING_TYPE_DESCRIPTIONS[listing_type])
+    set_text_setting(MARKET_SKILLS_KEY, "")
+
+
 class CancelButton(discord.ui.Button):
     def __init__(self):
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
@@ -64,10 +197,10 @@ class CancelButton(discord.ui.Button):
 
 
 class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
-    title_input = discord.ui.TextInput(label="Title / Headline", placeholder="e.g., 3D Modeler for Hire / Need Developer", required=True, max_length=100)
+    title_input = discord.ui.TextInput(label="Title", placeholder="3D modeler for hire", required=True, max_length=100)
     desc_input = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, placeholder="Describe your services, project scope, requirements...", required=True, max_length=1000)
-    rates_input = discord.ui.TextInput(label="Rates / Budget", placeholder="e.g., $500/project, $30/hr, or Negotiable", required=True, max_length=100)
-    portfolio_input = discord.ui.TextInput(label="Portfolio / Contact Info", placeholder="ArtStation, GitHub, Drive link, preferred contact", required=False, max_length=200)
+    rates_input = discord.ui.TextInput(label="Budget or rate", placeholder="$500 per project, $30 per hour, or negotiable", required=True, max_length=100)
+    portfolio_input = discord.ui.TextInput(label="Portfolio or contact link", placeholder="ArtStation, GitHub, Drive link", required=False, max_length=200)
 
     def __init__(self, listing_type: str, selected_skills: list[str]):
         super().__init__()
@@ -107,9 +240,9 @@ class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
             embed.add_field(name="Post ID", value=f"`#{post_id}`", inline=True)
             embed.add_field(name="Author", value=f"<@{interaction.user.id}>", inline=True)
             embed.add_field(name="Type", value=self.listing_type, inline=True)
-            embed.add_field(name="Skills / Role", value=skills_str, inline=False)
-            embed.add_field(name="Rates / Budget", value=self.rates_input.value, inline=True)
-            embed.add_field(name="Portfolio / Contact", value=self.portfolio_input.value or "N/A", inline=True)
+            embed.add_field(name="Role", value=skills_str, inline=False)
+            embed.add_field(name="Budget", value=self.rates_input.value, inline=True)
+            embed.add_field(name="🔗 Portfolio", value=self.portfolio_input.value or "N/A", inline=True)
 
             target_id = get_setting("LFD_CHANNEL_ID") if self.listing_type == "Sell Services" else get_setting("FHD_CHANNEL_ID")
             target_mention = f"<#{target_id}>" if target_id else "Not Configured"
@@ -120,17 +253,10 @@ class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
 class MarketSkillSelect(discord.ui.Select):
     def __init__(self, listing_type: str):
         self.listing_type = listing_type
-        profs = [
-            ("Animator", "2D/3D Animation, Rigging, Motion Graphics"),
-            ("Artist", "Concept Art, Pixel Art, Textures, 2D Sprites"),
-            ("Builder", "Level Design, World Building, Map Environment"),
-            ("Scripting", "Gameplay Programming, Systems, Luau"),
-            ("Sound Composer", "Music Production, SFX, Audio Design"),
-            ("UI/UX", "User Interface, Layout Design, HUD Systems"),
-            ("VFX", "Particle Systems, Shaders, Visual Effects"),
-            ("Modeler", "3D Asset Modeling, Texturing, Sculpting")
+        options = [
+            discord.SelectOption(label=name, description=desc or None, value=name)
+            for name, desc in market_skill_pairs()
         ]
-        options = [discord.SelectOption(label=name, description=desc, value=name) for name, desc in profs]
         super().__init__(placeholder="Pick up to 3 skills", min_values=1, max_values=3, options=options)
 
     async def callback(self, interaction: discord.Interaction):
@@ -192,11 +318,12 @@ class MarketFillDetailsView(MarketFlowView):
 
 class MarketTypeSelect(discord.ui.Select):
     def __init__(self):
-        options = [
-            discord.SelectOption(label="Sell Services", description="Offer your skills to potential clients"),
-            discord.SelectOption(label="Buy or Hire", description="Hire designers or developers for your project")
-        ]
-        super().__init__(placeholder="Select listing type", min_values=1, max_values=1, options=options)
+        super().__init__(
+            placeholder="Select listing type",
+            min_values=1,
+            max_values=1,
+            options=listing_type_options(),
+        )
 
     async def callback(self, interaction: discord.Interaction):
         embed = discord.Embed(
@@ -490,8 +617,7 @@ DEFAULT_MAX_ACTIVE_POSTS = 3
 DEFAULT_EXPIRY_DAYS = 14
 EXPIRY_WARNING_DAYS = 2
 
-MARKET_SKILLS = ["Animator", "Artist", "Builder", "Scripting", "Sound Composer", "UI/UX", "VFX", "Modeler"]
-LISTING_TYPES = ["Sell Services", "Buy or Hire"]
+MARKET_SKILLS = [name for name, _ in MARKET_SKILL_DEFAULTS]
 STATUS_LABELS = {
     "PENDING": "Pending review",
     "ACCEPTED": "Live",
@@ -573,17 +699,17 @@ def get_target_channel_id(listing_type: str) -> int:
 
 def build_published_embed(post_id, listing_type, title, desc, skills, rates, portfolio, author_id):
     p_embed = discord.Embed(
-        title=f"[{listing_type.upper()}] {title}",
+        title=f"{listing_type_label(listing_type)} — {title}",
         description=desc,
         color=discord.Color.green() if listing_type == "Sell Services" else discord.Color.blue(),
         timestamp=discord.utils.utcnow()
     )
     p_embed.add_field(name="Poster", value=f"<@{author_id}>", inline=True)
-    p_embed.add_field(name="Skills / Role", value=skills, inline=True)
-    p_embed.add_field(name="Rates / Budget", value=rates, inline=True)
+    p_embed.add_field(name="Role", value=skills, inline=True)
+    p_embed.add_field(name="Budget", value=rates, inline=True)
     if portfolio and portfolio != "N/A":
-        p_embed.add_field(name="Portfolio / Contact", value=portfolio, inline=False)
-    p_embed.set_footer(text=f"RaDS Marketplace - Post ID: #{post_id} - Safe & Secure Transactions")
+        p_embed.add_field(name="🔗 Portfolio", value=portfolio, inline=False)
+    p_embed.set_footer(text=f"Post ID: #{post_id}")
     return p_embed
 
 
@@ -720,10 +846,10 @@ class EditListingModal(discord.ui.Modal, title="Edit Your Listing"):
     def __init__(self, post_id: int, title: str, description: str, rates: str, portfolio: str):
         super().__init__()
         self.post_id = post_id
-        self.title_input = discord.ui.TextInput(label="Title / Headline", default=title, required=True, max_length=100)
+        self.title_input = discord.ui.TextInput(label="Title", default=title, required=True, max_length=100)
         self.desc_input = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, default=description, required=True, max_length=1000)
-        self.rates_input = discord.ui.TextInput(label="Rates / Budget", default=rates, required=True, max_length=100)
-        self.portfolio_input = discord.ui.TextInput(label="Portfolio / Contact Info", default="" if portfolio == "N/A" else portfolio, required=False, max_length=200)
+        self.rates_input = discord.ui.TextInput(label="Budget or rate", default=rates, required=True, max_length=100)
+        self.portfolio_input = discord.ui.TextInput(label="Portfolio or contact link", default="" if portfolio == "N/A" else portfolio, required=False, max_length=200)
         for item in (self.title_input, self.desc_input, self.rates_input, self.portfolio_input):
             self.add_item(item)
 
@@ -1043,3 +1169,167 @@ class ContactPosterView(discord.ui.View):
         if cooldown_msg:
             return await interaction.response.send_message(cooldown_msg, ephemeral=True)
         await interaction.response.send_modal(ContactPosterModal(post_id))
+
+
+# ========== SETUP PANEL ==========
+class MarketPanelTextModal(discord.ui.Modal, title="Marketplace panel text"):
+    def __init__(self, panel: "MarketSetupPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.title_field = discord.ui.TextInput(
+            label="Panel title",
+            default=market_panel_text("MARKET_PANEL_TITLE")[:256],
+            required=True,
+            max_length=256,
+        )
+        self.description_field = discord.ui.TextInput(
+            label="Panel description",
+            style=discord.TextStyle.paragraph,
+            default=market_panel_text("MARKET_PANEL_DESCRIPTION")[:2000],
+            required=True,
+            max_length=2000,
+        )
+        self.footer_field = discord.ui.TextInput(
+            label="Panel footer",
+            default=market_panel_text("MARKET_PANEL_FOOTER")[:200],
+            required=False,
+            max_length=200,
+        )
+        self.add_item(self.title_field)
+        self.add_item(self.description_field)
+        self.add_item(self.footer_field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        set_text_setting("MARKET_PANEL_TITLE", self.title_field.value.strip())
+        set_text_setting("MARKET_PANEL_DESCRIPTION", self.description_field.value.strip())
+        set_text_setting("MARKET_PANEL_FOOTER", self.footer_field.value.strip())
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class MarketListingTypesModal(discord.ui.Modal, title="Marketplace listing types"):
+    def __init__(self, panel: "MarketSetupPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.fields = []
+        for listing_type in LISTING_TYPES:
+            suffix = LISTING_TYPE_SETTING_SUFFIX[listing_type]
+            label_field = discord.ui.TextInput(
+                label=f"{listing_type} label",
+                default=listing_type_label(listing_type)[:100],
+                required=True,
+                max_length=100,
+            )
+            desc_field = discord.ui.TextInput(
+                label=f"{listing_type} description",
+                default=listing_type_description(listing_type)[:100],
+                required=True,
+                max_length=100,
+            )
+            self.fields.append((suffix, label_field, desc_field))
+            self.add_item(label_field)
+            self.add_item(desc_field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        for suffix, label_field, desc_field in self.fields:
+            set_text_setting(f"MARKET_TYPE_LABEL_{suffix}", label_field.value.strip())
+            set_text_setting(f"MARKET_TYPE_DESC_{suffix}", desc_field.value.strip())
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class MarketSkillsModal(discord.ui.Modal, title="Marketplace survey skills"):
+    def __init__(self, panel: "MarketSetupPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.skills_field = discord.ui.TextInput(
+            label="Skills, one per line: Name | short description",
+            style=discord.TextStyle.paragraph,
+            default=market_skills_text()[:2000],
+            placeholder="Animator | 2D/3D Animation, Rigging\nArtist | Concept Art, Pixel Art",
+            required=True,
+            max_length=2000,
+        )
+        self.add_item(self.skills_field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        pairs = parse_skill_lines(self.skills_field.value)
+        if not pairs:
+            return await interaction.response.send_message(
+                "Add at least one skill, one per line as `Name | description`.", ephemeral=True
+            )
+        if len(pairs) > MAX_MARKET_SKILLS:
+            return await interaction.response.send_message(
+                f"Use at most {MAX_MARKET_SKILLS} skills; the survey shows {MAX_MARKET_SKILLS} at most.",
+                ephemeral=True,
+            )
+        set_text_setting(MARKET_SKILLS_KEY, "\n".join(f"{name} | {desc}" if desc else name for name, desc in pairs))
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class MarketSetupPanelView(OwnerPanelView):
+    """Langkah-langkah untuk mengatur panel marketplace dan isi surveinya."""
+
+    panel_title = "🛒 Marketplace setup"
+
+    def __init__(self, author_id: int):
+        super().__init__(author_id, close_row=1)
+
+    def panel_embed(self) -> discord.Embed:
+        description = market_panel_text("MARKET_PANEL_DESCRIPTION")
+        if len(description) > 600:
+            description = description[:600] + "..."
+        skills = market_skill_pairs()
+        lines = [
+            "**Step 1 - Panel text**",
+            f"Title: **{market_panel_text('MARKET_PANEL_TITLE')}**",
+            description,
+            "",
+            "**Step 2 - Listing types in the survey**",
+        ]
+        for listing_type in LISTING_TYPES:
+            lines.append(
+                f"- {listing_type_label(listing_type)} — {listing_type_description(listing_type)}"
+            )
+        lines += [
+            "",
+            f"**Step 3 - Skills in the survey** ({len(skills)}/{MAX_MARKET_SKILLS})",
+            ", ".join(name for name, _ in skills),
+            "",
+            "**Step 4** - press **Post Panel** to post the panel in this channel with the **Open Request** button.",
+        ]
+        embed = discord.Embed(
+            title=self.panel_title,
+            description="\n".join(lines),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    @discord.ui.button(label="1. Panel Text", style=discord.ButtonStyle.primary, row=0)
+    async def edit_panel_text(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(MarketPanelTextModal(self))
+
+    @discord.ui.button(label="2. Listing Types", style=discord.ButtonStyle.primary, row=0)
+    async def edit_listing_types(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(MarketListingTypesModal(self))
+
+    @discord.ui.button(label="3. Skills", style=discord.ButtonStyle.primary, row=0)
+    async def edit_skills(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(MarketSkillsModal(self))
+
+    @discord.ui.button(label="Preview", style=discord.ButtonStyle.secondary, row=1)
+    async def preview_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message(
+            embed=market_panel_embed(), view=OpenMarketRequestView(), ephemeral=True
+        )
+
+    @discord.ui.button(label="Post Panel", style=discord.ButtonStyle.success, row=1)
+    async def post_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.channel.send(embed=market_panel_embed(), view=OpenMarketRequestView())
+        await interaction.response.send_message(
+            f"Marketplace panel posted in {interaction.channel.mention}.", ephemeral=True
+        )
+
+    @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary, row=1)
+    async def reset_defaults(self, interaction: discord.Interaction, button: discord.ui.Button):
+        reset_market_panel_settings()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
