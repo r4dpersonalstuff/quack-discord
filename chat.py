@@ -51,31 +51,6 @@ def set_text_setting(key: str, value: str):
         conn.commit()
 
 
-SERVER_INFO_KEY = "SERVER_INFO_TEXT"
-
-
-class ServerInfoModal(discord.ui.Modal, title="Set Server Info"):
-    info = discord.ui.TextInput(
-        label="Server description",
-        style=discord.TextStyle.paragraph,
-        placeholder="What is this server about? Shown when members ask the bot or use /serverinfo.",
-        required=True,
-        max_length=2000,
-    )
-
-    def __init__(self, current: str = ""):
-        super().__init__()
-        if current:
-            self.info.default = current
-
-    async def on_submit(self, interaction: discord.Interaction):
-        set_text_setting(SERVER_INFO_KEY, self.info.value.strip())
-        await interaction.response.send_message(
-            "Server info saved. Members will see it when they ask the bot or use /serverinfo.",
-            ephemeral=False,
-        )
-
-
 # ========== LANGUAGE ==========
 # English-only mode. The bot still *understands* Indonesian input
 # (see the bilingual regexes in _INTENT_DEFS), but it always replies in English.
@@ -114,12 +89,12 @@ def _normalize_typos(text: str) -> str:
 # ========== RESPONSE BUILDERS ==========
 
 def build_server_text(guild: discord.Guild) -> str:
-    custom = get_text_setting(SERVER_INFO_KEY)
-    if custom:
-        return custom
     if guild.description:
         return guild.description
-    return f"**{guild.name}** is a community server. Ask the staff if you want to know more."
+    return ("Roblox Developer School is a discord server for people to learn, show, or sell their skills. "
+            "This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, "
+            "Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event "
+            "challenges that hosted every months. Making the server active and fun!")
 
 
 def build_help_embed(lang: str = "en") -> discord.Embed:
@@ -1189,13 +1164,12 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
 
 
 def _ai_system_prompt(guild: discord.Guild) -> str:
-    info = get_text_setting(SERVER_INFO_KEY) or guild.description or "(no description set)"
     try:
         directory = _channel_directory(guild)
     except Exception:
         directory = ""
     return (
-        f"You are {BOT_NAME}, the friendly Discord bot of the server \"{guild.name}\". "
+        f"You are {BOT_NAME}, the friendly Discord bot of the server \"Roblox Developer School\". "
         "Chat casually, like a warm and witty member of the community.\n"
         "Tone and style:\n"
         "- Be playful and light. Do not be too serious or stiff; keep things fun and relaxed.\n"
@@ -1252,7 +1226,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
         "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
         "encourage contacting trusted people or local emergency services.\n"
-        f"Server description (background only, do not bring it up unprompted): {info}\n"
+        "Server description (background only, do not bring it up unprompted): Roblox Developer School is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!\n"
         "Server channels the bot can see (use this list to guide members):\n"
         + (directory or "(no channels found)")
     )
