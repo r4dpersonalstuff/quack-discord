@@ -984,22 +984,45 @@ def _extract_user_memory(text: str) -> str | None:
     return None
 
 
-def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tuple[str, str]]:
+# Cache for training.jsonl to avoid re-reading the whole file on every AI call.
+_training_lines_cache = {"mtime": None, "lines": []}
+
+
+def _load_training_lines() -> list[str]:
     try:
         import training_data
         path = training_data.DATA_FILE
         if not path.exists():
             return []
+        st = path.stat()
+        if _training_lines_cache["mtime"] == st.st_mtime:
+            return _training_lines_cache["lines"]
+        with path.open("r", encoding="utf-8") as f:
+            lines = f.readlines()
+        # Keep only the most recent lines to bound memory/time.
+        lines = lines[-2000:]
+        _training_lines_cache["mtime"] = st.st_mtime
+        _training_lines_cache["lines"] = lines
+        return lines
+    except Exception:
+        return []
+
+
+def _tokenize(text: str) -> set[str]:
+    toks = set(re.findall(r"\w+", (text or "").lower()))
+    # Drop very short tokens (noise like "i", "a", "is").
+    return {t for t in toks if len(t) >= 3}
+
+
+def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tuple[str, str]]:
+    try:
+        import training_data
         hashed = training_data._hash_id(user_id)
-        qtokens = set(re.findall(r"\w+", (query or "").lower()))
+        qtokens = _tokenize(query)
+        if not qtokens:
+            return []
+        lines = _load_training_lines()
         scored = []
-        # Cap reads to avoid huge logs slowing the bot.
-        try:
-            with path.open("r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except Exception:
-            lines = []
-        lines = lines[-1000:]
         for line in lines:
             if not line.strip():
                 continue
@@ -1015,9 +1038,12 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 3) -> list[tu
             br = _sanitize_text(obj.get("bot_reply") or "", 300)
             if not ut or not br:
                 continue
-            otokens = set(re.findall(r"\w+", ut.lower()))
-            score = len(qtokens & otokens)
-            if score >= 2:
+            utokens = _tokenize(ut)
+            btokens = _tokenize(br)
+            # Weight question overlap more than answer overlap.
+            score = len(qtokens & utokens) * 2 + len(qtokens & btokens)
+            # Adaptive threshold: prefer >=2, but keep >=1 matches as fallback.
+            if score >= 2 or (score >= 1 and not scored):
                 scored.append((score, ut, br))
         scored.sort(reverse=True)
         seen = set()
@@ -1258,11 +1284,12 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         system += "\n\nWhat you remember about this user (use naturally, do not quote):\n- " + "\n- ".join(mems)
 
     # Relevant past exchanges with this user (style + context).
-    examples = _retrieve_training_examples(message.author.id, text, 3)
+    examples = _retrieve_training_examples(message.author.id, text, 4)
     if examples:
-        system += "\n\nPast relevant exchanges with this user (for style and context):\n" + "\n".join(
+        system += ("\n\nPast relevant exchanges with this user (use for tone/style and factual context; "
+                   "do not repeat verbatim, adapt to the new question):\n" + "\n".join(
             f"User: {u}\nYou: {b}" for u, b in examples
-        )
+        ))
 
     # If the user refers to a previous answer, make that answer explicit.
     low = (text or "").lower()
