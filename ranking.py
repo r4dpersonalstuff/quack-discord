@@ -17,6 +17,7 @@ and can be changed with the ticket commands.
 
 Without an AI provider the bot always uses the fixed questions.
 """
+import io
 import json
 import re
 import sqlite3
@@ -24,6 +25,7 @@ from datetime import datetime
 
 import discord
 
+import audit
 from panel import OwnerPanelView
 from market import DB_NAME
 from economy import get_guild_setting, set_guild_setting, MOD_LOG_CHANNEL_KEY
@@ -220,6 +222,18 @@ def migrate_ranking_db(cursor):
     )
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_ticket_user ON ticket_threads (guild_id, user_id, status)"
+    )
+    cursor.execute('''CREATE TABLE IF NOT EXISTS ticket_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id INTEGER NOT NULL,
+        channel_id INTEGER NOT NULL,
+        author_id INTEGER NOT NULL,
+        author_name TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ticket_messages_ticket ON ticket_messages (ticket_id, id)"
     )
 
 
@@ -625,6 +639,72 @@ def close_ticket_row(ticket_id: int, closed_by: int):
         conn.commit()
 
 
+def add_ticket_message(ticket_id: int, channel_id: int, author_id: int,
+                       author_name: str, content: str, created_at: str = None):
+    """Save one message for a ticket transcript."""
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "INSERT INTO ticket_messages "
+            "(ticket_id, channel_id, author_id, author_name, content, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (ticket_id, channel_id, author_id, author_name, content[:4000],
+             created_at or datetime.now().isoformat()),
+        )
+        conn.commit()
+
+
+def record_ticket_message(message: discord.Message) -> bool:
+    """Save a message sent in an open ticket thread. Return True when saved."""
+    if message.guild is None or message.author.bot:
+        return False
+    ticket = find_open_ticket_by_channel(message.channel.id)
+    if ticket is None:
+        return False
+    content = (message.content or "").strip()
+    attachments = [attachment.url for attachment in getattr(message, "attachments", [])]
+    if attachments:
+        note = "[attachments] " + " ".join(attachments)
+        content = f"{content}\n{note}".strip()
+    if not content:
+        return False
+    add_ticket_message(
+        ticket["id"], message.channel.id, message.author.id,
+        getattr(message.author, "display_name", str(message.author)), content,
+    )
+    return True
+
+
+def get_ticket_messages(ticket_id: int) -> list:
+    with sqlite3.connect(DB_NAME) as conn:
+        rows = conn.execute(
+            "SELECT author_id, author_name, content, created_at FROM ticket_messages "
+            "WHERE ticket_id = ? ORDER BY id",
+            (ticket_id,),
+        ).fetchall()
+    return rows
+
+
+def build_ticket_transcript(ticket: dict, topic, closer, guild=None) -> str:
+    """Build a plain-text transcript of a ticket for the log channel."""
+    topic_label = topic["label"] if topic else ticket["topic_key"]
+    who = f"{closer.display_name} ({closer.id})" if closer else "the bot"
+    header = [
+        f"RaDS ticket transcript #{ticket['id']}",
+        f"Server: {guild.name if guild else ticket['guild_id']}",
+        f"Member: <@{ticket['user_id']}> ({ticket['user_id']})",
+        f"Topic: {topic_label}",
+        f"Channel: {ticket['channel_id']}",
+        f"Closed by: {who}",
+        "-" * 60,
+    ]
+    lines = []
+    for author_id, author_name, content, created_at in get_ticket_messages(ticket["id"]):
+        lines.append(f"[{created_at}] {author_name} ({author_id}): {content}")
+    if not lines:
+        lines.append("No messages were recorded in this ticket.")
+    return "\n".join(header + lines) + "\n"
+
+
 # ========== SMALL HELPERS ==========
 async def _fetch_channel(bot, channel_id: int):
     if not channel_id:
@@ -664,17 +744,8 @@ def validate_rank_role(guild, role) -> str | None:
     return None
 
 
-async def _send_mod_log(bot, guild, embed: discord.Embed):
-    if guild is None:
-        return
-    channel_id = get_guild_setting(guild.id, MOD_LOG_CHANNEL_KEY)
-    channel = await _fetch_channel(bot, channel_id) if channel_id else None
-    if channel is None:
-        return
-    try:
-        await channel.send(embed=embed)
-    except Exception as e:
-        print(f"Rank/ticket log failed in {guild.id}: {e}")
+async def _send_mod_log(bot, guild, embed: discord.Embed, file=None, channel_id=None):
+    return await audit.send_mod_log(bot, guild, embed, file=file, channel_id=channel_id)
 
 
 def _parse_verdict(text: str) -> dict | None:
@@ -1321,9 +1392,15 @@ class TicketCloseView(discord.ui.View):
 
 
 async def close_ticket(bot, ticket: dict, closer):
-    close_ticket_row(ticket["id"], closer.id if closer else 0)
     guild = bot.get_guild(ticket["guild_id"])
     topic = get_topic(ticket["guild_id"], ticket["topic_key"])
+    transcript_bytes = build_ticket_transcript(ticket, topic, closer, guild).encode("utf-8")
+    transcript_name = f"ticket-{ticket['id']}-transcript.txt"
+
+    def transcript_file():
+        return discord.File(io.BytesIO(transcript_bytes), filename=transcript_name)
+
+    close_ticket_row(ticket["id"], closer.id if closer else 0)
     who = f"<@{closer.id}>" if closer else "the bot"
     await _close_thread(
         bot, ticket["channel_id"],
@@ -1338,15 +1415,18 @@ async def close_ticket(bot, ticket: dict, closer):
     log.add_field(name="Member", value=f"<@{ticket['user_id']}>", inline=True)
     log.add_field(name="Topic", value=topic["label"] if topic else ticket["topic_key"], inline=True)
     log.add_field(name="Closed by", value=who, inline=False)
-    if topic and topic["staff_channel_id"]:
-        channel = await _fetch_channel(bot, topic["staff_channel_id"])
-        if channel:
-            try:
-                await channel.send(embed=log)
-                return
-            except Exception:
-                pass
-    await _send_mod_log(bot, guild, log)
+    log.add_field(name="Transcript", value="See the attached `.txt` file.", inline=False)
+    log_channel_id = topic["staff_channel_id"] if topic else 0
+    sent = await _send_mod_log(bot, guild, log, file=transcript_file(), channel_id=log_channel_id)
+    if not sent and log_channel_id:
+        await _send_mod_log(bot, guild, log, file=transcript_file())
+
+
+def save_ticket_system_message(ticket_id: int, channel_id: int, bot_user, content: str):
+    """Add a system line (the opening embed text) to the ticket transcript."""
+    author_id = bot_user.id if bot_user else 0
+    author_name = f"{bot_user.name} (bot)" if bot_user else "RaDS (bot)"
+    add_ticket_message(ticket_id, channel_id, author_id, author_name, content)
 
 
 async def create_ticket(bot, guild, member, topic: dict, channel):
@@ -1388,6 +1468,10 @@ async def create_ticket(bot, guild, member, topic: dict, channel):
             f"Ticket ID: `#{ticket_id}`"
         ),
         color=discord.Color(0x5865F2),
+    )
+    save_ticket_system_message(
+        ticket_id, thread.id, getattr(bot, "user", None),
+        f"Ticket opened by {member.display_name} ({member.id}). Topic: {topic['label']}.",
     )
     content = member.mention
     if topic["staff_role_id"]:
@@ -1625,6 +1709,13 @@ class TierCriteriaModal(discord.ui.Modal, title="Rank details"):
             label=self.label_input.value.strip(),
             criteria=self.criteria_input.value.strip(),
         )
+        await audit.log_interaction(
+            interaction, "Rank tier updated",
+            [("Track", self.panel.selected_track),
+             ("Tier", self.panel.selected_tier),
+             ("Label", self.label_input.value.strip()),
+             ("Requirements", self.criteria_input.value.strip())],
+        )
         self.panel.rebuild()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -1657,6 +1748,11 @@ class AddTrackModal(discord.ui.Modal, title="Add a role track"):
             return await interaction.response.send_message(error, ephemeral=True)
         self.panel.selected_track = key
         self.panel.selected_tier = TIER_KEYS[0]
+        await audit.log_interaction(
+            interaction, "Rank track added",
+            [("Track", key), ("Name", self.name_input.value.strip()),
+             ("Description", self.description_input.value.strip())],
+        )
         self.panel.rebuild()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -1780,12 +1876,21 @@ class RankSetupView(OwnerPanelView):
         if error:
             return await interaction.response.send_message(error, ephemeral=True)
         save_tier(self.guild_id, self.selected_track, self.selected_tier, role_id=role.id)
+        await audit.log_interaction(
+            interaction, "Rank tier role changed",
+            [("Track", self.selected_track), ("Tier", self.selected_tier),
+             ("Role", role.mention)],
+        )
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     async def pick_review_channel(self, interaction: discord.Interaction):
-        set_guild_setting(self.guild_id, RANK_REVIEW_CHANNEL_KEY,
-                          int(self.channel_select.values[0].id))
+        channel_id = int(self.channel_select.values[0].id)
+        set_guild_setting(self.guild_id, RANK_REVIEW_CHANNEL_KEY, channel_id)
+        await audit.log_interaction(
+            interaction, "Rank review channel changed",
+            [("Channel", f"<#{channel_id}>")],
+        )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Edit Tier", style=discord.ButtonStyle.secondary, row=4)
@@ -1798,6 +1903,10 @@ class RankSetupView(OwnerPanelView):
         current = order.index(get_mode(self.guild_id))
         new_mode = order[(current + 1) % len(order)]
         set_mode(self.guild_id, new_mode)
+        await audit.log_interaction(
+            interaction, "Rank application mode changed",
+            [("Mode", MODE_LABELS.get(new_mode, str(new_mode)))],
+        )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Add Track", style=discord.ButtonStyle.success, row=4)
@@ -1841,6 +1950,12 @@ class TopicEditModal(discord.ui.Modal, title="Edit topic"):
             emoji=self.emoji_input.value.strip()[:64],
             description=self.description_input.value.strip()[:500],
         )
+        await audit.log_interaction(
+            interaction, "Ticket topic updated",
+            [("Topic", f"`{self.panel.selected}`"),
+             ("Name", self.label_input.value.strip()),
+             ("Description", self.description_input.value.strip())],
+        )
         self.panel.rebuild()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -1872,6 +1987,11 @@ class TopicAddModal(discord.ui.Modal, title="Add a ticket topic"):
         if error:
             return await interaction.response.send_message(error, ephemeral=True)
         self.panel.selected = key
+        await audit.log_interaction(
+            interaction, "Ticket topic added",
+            [("Topic", f"`{key}`"), ("Name", self.label_input.value.strip()),
+             ("Description", self.description_input.value.strip())],
+        )
         self.panel.rebuild()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -1967,7 +2087,12 @@ class TicketSetupView(OwnerPanelView):
             return await interaction.response.send_message(
                 "Add a topic first with `/ticket_add`.", ephemeral=True
             )
-        save_topic(self.guild_id, self.selected, staff_role_id=int(self.role_select.values[0].id))
+        role_id = int(self.role_select.values[0].id)
+        save_topic(self.guild_id, self.selected, staff_role_id=role_id)
+        await audit.log_interaction(
+            interaction, "Ticket topic staff role changed",
+            [("Topic", f"`{self.selected}`"), ("Staff role", f"<@&{role_id}>")],
+        )
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
@@ -1976,7 +2101,12 @@ class TicketSetupView(OwnerPanelView):
             return await interaction.response.send_message(
                 "Add a topic first with `/ticket_add`.", ephemeral=True
             )
-        save_topic(self.guild_id, self.selected, staff_channel_id=int(self.channel_select.values[0].id))
+        channel_id = int(self.channel_select.values[0].id)
+        save_topic(self.guild_id, self.selected, staff_channel_id=channel_id)
+        await audit.log_interaction(
+            interaction, "Ticket topic log channel changed",
+            [("Topic", f"`{self.selected}`"), ("Log channel", f"<#{channel_id}>")],
+        )
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
@@ -1998,7 +2128,11 @@ class TicketSetupView(OwnerPanelView):
             return await interaction.response.send_message(
                 "There is no topic to delete.", ephemeral=True
             )
+        deleted = self.selected
         delete_topic(self.guild_id, self.selected)
+        await audit.log_interaction(
+            interaction, "Ticket topic deleted", [("Topic", f"`{deleted}`")],
+        )
         topics = get_topics(self.guild_id)
         self.selected = topics[0]["key"] if topics else ""
         self.rebuild()
@@ -2013,6 +2147,10 @@ class TicketSetupView(OwnerPanelView):
             )
         new_kind = "rank" if topic["kind"] == "ticket" else "ticket"
         save_topic(self.guild_id, self.selected, kind=new_kind)
+        await audit.log_interaction(
+            interaction, "Ticket topic kind changed",
+            [("Topic", f"`{self.selected}`"), ("Kind", TOPIC_KIND_LABELS.get(new_kind, new_kind))],
+        )
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 

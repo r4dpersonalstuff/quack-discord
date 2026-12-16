@@ -41,7 +41,7 @@ Tier setup:
 
 1. Pick a track and a tier, then pick its role. The bot's role must be above that role.
 2. Press **Edit Tier** to change the name and what the tier needs.
-3. Pick the review channel. Without it, the review is posted in the application thread. `/set_channel` can also set it.
+3. Pick the review channel. Without it, the review is posted in the application thread. `/settings` > **Channel Settings** can also set it.
 4. Press **Change Mode** to pick one of three modes:
    - **AI recommends, staff decides** (default): the AI asks the questions, then gives a score, a suggested tier and a reason. A moderator presses **Accept** or **Deny**.
    - **AI decides automatically**: the role is given, or the application is declined, with no moderator click. The decision is posted in the review channel.

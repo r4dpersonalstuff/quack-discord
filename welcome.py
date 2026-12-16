@@ -14,6 +14,7 @@ import time
 
 import discord
 
+import audit
 from market import DB_NAME
 
 MAX_MESSAGE_LENGTH = 1500
@@ -186,6 +187,11 @@ class MessageModal(discord.ui.Modal):
             )
         self.panel.message = content
         self.panel.save(interaction.guild.id)
+        await audit.log_interaction(
+            interaction, f"{self.panel.spec['log']} message changed",
+            [("Channel", f"<#{self.panel.channel_id}>" if self.panel.channel_id else "Not set"),
+             ("Message", content[:500])],
+        )
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
@@ -250,6 +256,10 @@ class MessagePanelView(discord.ui.View):
     async def pick_channel(self, interaction: discord.Interaction):
         self.channel_id = int(self.channel_select.values[0].id)
         self.save(interaction.guild.id)
+        await audit.log_interaction(
+            interaction, f"{self.spec['log']} channel changed",
+            [("Channel", f"<#{self.channel_id}>")],
+        )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Edit Message", style=discord.ButtonStyle.secondary, row=1)
@@ -264,6 +274,11 @@ class MessagePanelView(discord.ui.View):
             )
         self.enabled = not self.enabled
         self.save(interaction.guild.id)
+        await audit.log_interaction(
+            interaction, f"{self.spec['log']} messages toggled",
+            [("Channel", f"<#{self.channel_id}>" if self.channel_id else "Not set"),
+             ("Status", "On" if self.enabled else "Off")],
+        )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Send Test", style=discord.ButtonStyle.success, row=1)

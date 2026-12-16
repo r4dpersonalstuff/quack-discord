@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import discord
 
+import audit
 from market import DB_NAME
 from achievements import check_achievements, format_unlock
 from economy import (
@@ -657,6 +658,14 @@ class SetItemView(discord.ui.View):
                 f"An item named **{self.name}** already exists.", ephemeral=True
             )
 
+        await audit.log_interaction(
+            interaction, "Shop item created",
+            [("Item", f"**{self.name}** (`{item_id}`)"),
+             ("Price", format_coins(self.price)),
+             ("Effects", self.effects_list()),
+             ("Role sold", self.role_text())],
+            color=discord.Color.green(),
+        )
         done = discord.Embed(
             title="Item created",
             description=(
@@ -935,6 +944,11 @@ class ManageItemView(discord.ui.View):
         error = update_shop_item(self.item["id"], **fields)
         if error:
             return await interaction.response.send_message(error, ephemeral=True)
+        await audit.log_interaction(
+            interaction, "Shop item updated",
+            [("Item", f"**{fields['name']}** (`{self.item['id']}`)"),
+             ("Changed", ", ".join(f"{key}={value}" for key, value in changes.items()) or "details")],
+        )
         self.confirm_remove = False
         await self._refresh(interaction)
 
@@ -970,10 +984,17 @@ class ManageItemView(discord.ui.View):
                 embed=self.panel_embed(), view=self
             )
 
-        if not delete_shop_item(self.item["id"]):
+        removed_name = self.item["name"]
+        removed_id = self.item["id"]
+        if not delete_shop_item(removed_id):
             return await interaction.response.send_message(
                 "That item is already gone.", ephemeral=True
             )
+        await audit.log_interaction(
+            interaction, "Shop item removed",
+            [("Item", f"**{removed_name}** (`{removed_id}`)")],
+            color=discord.Color.red(),
+        )
         self.item = None
         self.confirm_remove = False
         button.label = "Remove Item"

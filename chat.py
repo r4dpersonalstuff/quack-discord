@@ -98,39 +98,15 @@ def build_server_text(guild: discord.Guild) -> str:
 
 
 def build_help_embed(lang: str = "en") -> discord.Embed:
+    """Short card that points to /help, the single source of bot information."""
     embed = discord.Embed(
-        title=L(lang, "What I can do", "Yang bisa kulakukan"),
+        title="Help",
+        description=(
+            "Run **`/help`** to see every command, feature and panel.\n"
+            "You can also mention me and ask questions, for example "
+            "`what is this server?`, `tell me a joke` or `roll a d20`."
+        ),
         color=discord.Color.blue(),
-    )
-    embed.add_field(
-        name=L(lang, "Talk to me", "Ngobrol denganku"),
-        value=L(
-            lang,
-            "Mention me and ask things like:\n"
-            "- what is this server?\n- who are you?\n- how do I use the marketplace?\n"
-            "- how many members are here?\n- tell me a joke / a riddle / a fun fact\n"
-            "- roll a d20, flip a coin, pick pizza or burger, rate my idea, what is 12*8\n"
-            "- rock paper scissors, truth or dare, would you rather\n"
-            "- make a password, generate a uuid, count words, sum 1 2 3 4\n"
-            "Mention aku lalu tanya, misalnya:\n"
-            "- server apa ini?\n- kamu siapa?\n- cara pakai marketplace gimana?\n"
-            "- berapa member di sini?\n- kasih lawakan dong / teka-teki / fakta unik\n"
-            "- lempar dadu, lempar koin, pilih pizza atau burger, nilai ide aku, berapa 12*8\n"
-            "- batu gunting kertas, jujur atau tantangan, pilih mana\n"
-            "- bikin password, generate uuid, hitung kata, jumlahkan 1 2 3 4\n"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name=L(lang, "Commands", "Perintah"),
-        value=(
-            "`/balance` / `/daily` / `/work` / `/pay` / `/leaderboard` / `/shop` / `/buy` / `/inventory`\n"
-            "`/rank` / `/roll` / `/coinflip` / `/rate` / `/serverinfo` / `/mypost` / `/market_search`\n"
-            "`/trivia` (moderators) runs an automatic quiz event.\n"
-            "`/welcome` / `/goodbye` (moderators) set the message for members who join or leave.\n"
-            "`/guide` lists every command, system and staff tool."
-        ),
-        inline=False,
     )
     return embed
 
@@ -157,17 +133,14 @@ def h_server_info(bot, message, lang, text=""):
 
 def h_who(bot, message, lang, text=""):
     g = message.guild.name
-    return L(
-        lang,
-        f"I'm {BOT_NAME}, the bot of {g}. I can chat, roll dice, rate things, run the marketplace and more. "
-        "Ask me \"what can you do?\" to see everything.",
-        f"Aku {BOT_NAME}, bot-nya {g}. Aku bisa ngobrol, lempar dadu, kasih rating, ngurus marketplace, dan lainnya. "
-        "Tanya aja \"kamu bisa apa?\" buat lihat semuanya.",
+    return (
+        f"I'm {BOT_NAME}, the bot of {g}. I can chat, roll dice, rate things, "
+        "run the marketplace and more. Run `/help` to see everything."
     ), None
 
 
 def h_help(bot, message, lang, text=""):
-    return None, build_help_embed(lang)
+    return "Run `/help` to see every command, feature and panel.", None
 
 
 def h_market(bot, message, lang, text=""):
@@ -1726,8 +1699,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     if not text:
         if explicit_mention or called_by_name:
-            await _send(message, L(lang, "Ask me anything. Try \"what can you do?\".",
-                                   "Tanya apa aja. Coba \"kamu bisa apa?\"."), None)
+            await _send(message, "Ask me anything. Run `/help` to see every command and feature.", None)
             return True
         return False
 
@@ -1781,11 +1753,11 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         await _send(message, suggestion, None)
         return True
 
-    await _send(message, L(
-        lang,
-        "I'm not sure how to answer that. Try asking \"what can you do?\".",
-        "Aku belum paham maksudnya. Coba tanya \"kamu bisa apa?\".",
-    ), None)
+    await _send(
+        message,
+        "I'm not sure how to answer that. Run `/help` to see every command and feature.",
+        None,
+    )
     return True
 
 
