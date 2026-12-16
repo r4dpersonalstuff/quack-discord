@@ -13,7 +13,7 @@ VIEW_TIMEOUT_SECONDS = 60
 
 CHOICES = ("rock", "paper", "scissors")
 CHOICE_EMOJI = {"rock": "✊", "paper": "✋", "scissors": "✌️"}
-CHOICE_NAME = {"rock": "Batu", "paper": "Paper", "scissors": "Gunting"}
+CHOICE_NAME = {"rock": "Rock", "paper": "Paper", "scissors": "Scissors"}
 
 # rock beats scissors, paper beats rock, scissors beats paper.
 BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
@@ -51,22 +51,22 @@ class RpsView(discord.ui.View):
 
         if self.outcome == "win":
             add_balance(self.guild_id, self.author_id, self.bet * 2, "rps_win", self.author_id)
-            result_line = f"Kamu menang! +{format_coins(self.bet)}"
+            result_line = f"You win! +{format_coins(self.bet)}"
         elif self.outcome == "tie":
             add_balance(self.guild_id, self.author_id, self.bet, "rps_tie", self.author_id)
-            result_line = "Seri. Taruhan dikembalikan."
+            result_line = "It's a tie. Your bet is refunded."
         else:
-            result_line = f"Kamu kalah! -{format_coins(self.bet)}"
+            result_line = f"You lose! -{format_coins(self.bet)}"
 
         balance = get_balance(self.author_id, self.guild_id)
         self._disable()
 
         text = (
             "✊ 1, 2, 3...\n\n"
-            f"Kamu: {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}\n"
+            f"You: {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}\n"
             f"Bot: {CHOICE_EMOJI[self.bot_choice]} {CHOICE_NAME[self.bot_choice]}\n"
             f"{result_line}\n"
-            f"Saldo baru: **{format_coins(balance)}**"
+            f"New balance: **{format_coins(balance)}**"
         )
         await interaction.response.edit_message(content=text, view=self)
 
@@ -74,7 +74,7 @@ class RpsView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "Ronde ini milik member lain. Jalankan `/rps` untuk mulai sendiri.",
+            "This round belongs to another member. Run `/rps` to start your own.",
             ephemeral=True,
         )
         return False
@@ -88,8 +88,8 @@ class RpsView(discord.ui.View):
         balance = get_balance(self.author_id, self.guild_id)
         text = (
             "✊ 1, 2, 3...\n\n"
-            "Waktu habis. Taruhan dikembalikan.\n"
-            f"Saldo baru: **{format_coins(balance)}**"
+            "Time is up. Your bet is refunded.\n"
+            f"New balance: **{format_coins(balance)}**"
         )
         if self.message is None:
             return
@@ -98,7 +98,7 @@ class RpsView(discord.ui.View):
         except discord.HTTPException as e:
             print(f"Failed to update the timed out rps message: {e}")
 
-    @discord.ui.button(label="🪨 Batu", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="🪨 Rock", style=discord.ButtonStyle.danger)
     async def rock(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "rock")
 
@@ -106,7 +106,7 @@ class RpsView(discord.ui.View):
     async def paper(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "paper")
 
-    @discord.ui.button(label="✂️ Gunting", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="✂️ Scissors", style=discord.ButtonStyle.success)
     async def scissors(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "scissors")
 
@@ -114,11 +114,11 @@ class RpsView(discord.ui.View):
 async def send_rps(interaction: discord.Interaction, bet: int):
     if bet < MIN_BET:
         return await interaction.response.send_message(
-            f"Taruhan minimum adalah **{format_coins(MIN_BET)}**."
+            f"The minimum bet is **{format_coins(MIN_BET)}**."
         )
     if bet > MAX_BET:
         return await interaction.response.send_message(
-            f"Taruhan maksimum adalah **{format_coins(MAX_BET)}**."
+            f"The maximum bet is **{format_coins(MAX_BET)}**."
         )
 
     if not debit_balance(
@@ -126,7 +126,7 @@ async def send_rps(interaction: discord.Interaction, bet: int):
     ):
         balance = get_balance(interaction.user.id, interaction.guild.id)
         return await interaction.response.send_message(
-            f"Kamu tidak punya cukup {CURRENCY_NAME}. Saldo kamu **{format_coins(balance)}**."
+            f"You don't have enough {CURRENCY_NAME}. Your balance is **{format_coins(balance)}**."
         )
 
     view = RpsView(interaction.user.id, interaction.guild.id, bet)
