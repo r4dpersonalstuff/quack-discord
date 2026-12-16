@@ -117,7 +117,7 @@ def _page_contents():
             "**Setup**\n"
             "- `/settings` — one panel for all setup. Open **Channel Settings** to set the Post Review Channel, "
             "the LFD Channel (Sell Services), the FHD Channel (Buy or Hire), the Leaderboard Channel, the Shop Channel, "
-            "the Mod Log Channel, the Trivia Reminder Channel and the Rank Application Review Channel. "
+            "the Mod Log Channel, the Honeypot Channel, the Trivia Reminder Channel and the Rank Application Review Channel. "
             "Pick **Clear Setting** to clear a channel lock.\n"
             "- `/setup_market` — a private panel with four steps: **1. Panel Text**, **2. Listing Types**, "
             "**3. Skills** (one per line as `Name | short description`, up to 25), and **4. Post Panel**. "

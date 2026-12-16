@@ -25,7 +25,7 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, BOBUX_CAP_KEY,
+    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, HONEYPOT_CHANNEL_KEY, BOBUX_CAP_KEY,
     BOBUX_CAP_DEFAULT, get_guild_setting, set_guild_setting,
     update_work_config, format_work_config, format_bobux_cap, enforce_command_channel,
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI,
@@ -338,6 +338,39 @@ def award_message_xp(user_id: int, guild_id: int):
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
+
+    # --- HONEYPOT ---
+    # Pesan apa pun di channel honeypot = spammer; ban otomatis.
+    if message.guild:
+        try:
+            honeypot_id = get_guild_setting(message.guild.id, HONEYPOT_CHANNEL_KEY)
+        except Exception:
+            honeypot_id = 0
+        if honeypot_id and message.channel.id == honeypot_id:
+            member = message.author
+            if isinstance(member, discord.Member) and not (
+                member.guild_permissions.administrator or member.guild_permissions.manage_guild
+            ):
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    pass
+                try:
+                    await message.guild.ban(member, reason="Posted in honeypot channel")
+                except discord.HTTPException as e:
+                    print(f"Honeypot ban failed for {member.id}: {e}")
+                else:
+                    mod_log_id = get_guild_setting(message.guild.id, MOD_LOG_CHANNEL_KEY)
+                    if mod_log_id:
+                        ch = message.guild.get_channel(mod_log_id)
+                        if ch:
+                            try:
+                                await ch.send(
+                                    f"🍯 Honeypot ban: {member} ({member.id}) posted in <#{honeypot_id}>."
+                                )
+                            except discord.HTTPException:
+                                pass
+            return
 
     try:
         training_data.record_user_message(
@@ -2309,6 +2342,7 @@ SETTING_TARGETS = (
     {"key": LEADERBOARD_CHANNEL_KEY, "label": "Leaderboard Channel", "guild_scoped": True},
     {"key": SHOP_CHANNEL_KEY, "label": "Shop Channel", "guild_scoped": True},
     {"key": MOD_LOG_CHANNEL_KEY, "label": "Mod Log Channel", "guild_scoped": True},
+    {"key": HONEYPOT_CHANNEL_KEY, "label": "Honeypot Channel", "guild_scoped": True},
     {"key": TRIVIA_REMINDER_CHANNEL_KEY, "label": "Trivia Reminder Channel", "guild_scoped": True},
     {"key": RANK_REVIEW_CHANNEL_KEY, "label": "Rank Application Review Channel", "guild_scoped": True},
 )
@@ -2344,6 +2378,8 @@ def channel_settings_summary(guild_id: int) -> str:
         f"Channels: {status(SHOP_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
         "Mod Log Channel (full moderator audit log)\n"
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
+        "Honeypot Channel (auto-ban spammers)\n"
+        f"Channels: {status(HONEYPOT_CHANNEL_KEY, 'Not Set (disabled)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
         f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
         "Rank Application Review Channel (/rank_setup)\n"
