@@ -59,8 +59,16 @@ def migrate_economy_db(cursor):
         last_daily TEXT,
         daily_streak INTEGER NOT NULL DEFAULT 0,
         last_work TEXT,
+        work_pending INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, guild_id)
     )''')
+    # Older databases may not have the pending work reward column yet.
+    try:
+        cols = [r[1] for r in cursor.execute("PRAGMA table_info(economy)").fetchall()]
+        if "work_pending" not in cols:
+            cursor.execute("ALTER TABLE economy ADD COLUMN work_pending INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
     cursor.execute('''CREATE TABLE IF NOT EXISTS economy_settings (
         guild_id INTEGER NOT NULL,
         key TEXT NOT NULL,
@@ -421,7 +429,13 @@ def update_work_config(guild_id: int, cooldown_minutes: int = None,
 
 
 def work_shift(user_id: int, guild_id: int):
-    """Return (earned, None) on success or (None, ready_at) while on cooldown."""
+    """Start a work shift.
+
+    Return (payout, next_reward, ready_at, first_time) on success, or
+    (None, None, ready_at, False) while on cooldown. The payout is the reward
+    earned during the previous shift; next_reward is the reward for this shift,
+    which will be paid out the next time the member works.
+    """
     cooldown_minutes, work_min, work_max = get_work_config(guild_id)
     _, work_multiplier, _ = get_bonuses(user_id, guild_id)
     now = _now()
@@ -430,35 +444,46 @@ def work_shift(user_id: int, guild_id: int):
         conn.execute("BEGIN IMMEDIATE")
         cursor = conn.cursor()
         _ensure_account(cursor, user_id, guild_id)
-        last_work = cursor.execute(
-            "SELECT last_work FROM economy WHERE user_id = ? AND guild_id = ?",
+        row = cursor.execute(
+            "SELECT last_work, work_pending FROM economy WHERE user_id = ? AND guild_id = ?",
             (user_id, guild_id)
-        ).fetchone()[0]
+        ).fetchone()
+        last_work, pending = row[0], (row[1] or 0)
 
         last_shift = _parse_timestamp(last_work)
+        first_time = last_shift is None
         if last_shift:
             ready_at = last_shift + timedelta(minutes=cooldown_minutes)
             if ready_at > now:
                 conn.rollback()
-                return None, ready_at
+                return None, None, ready_at, False
 
-        earned = max(1, round(random.randint(work_min, work_max) * work_multiplier)) if work_max > 0 else 0
+        payout = 0 if first_time else int(pending or 0)
+        next_reward = max(1, round(random.randint(work_min, work_max) * work_multiplier)) if work_max > 0 else 0
+
+        if payout > 0:
+            cursor.execute(
+                "UPDATE economy SET balance = balance + ? WHERE user_id = ? AND guild_id = ?",
+                (payout, user_id, guild_id)
+            )
+            balance_after = cursor.execute(
+                "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
+            ).fetchone()[0]
+            log_change(cursor, guild_id, user_id, payout, "work", user_id, balance_after)
+
         cursor.execute(
-            "UPDATE economy SET balance = balance + ?, last_work = ? "
+            "UPDATE economy SET last_work = ?, work_pending = ? "
             "WHERE user_id = ? AND guild_id = ?",
-            (earned, str(int(now.timestamp())), user_id, guild_id)
+            (str(int(now.timestamp())), next_reward, user_id, guild_id)
         )
-        balance_after = cursor.execute(
-            "SELECT balance FROM economy WHERE user_id = ? AND guild_id = ?", (user_id, guild_id)
-        ).fetchone()[0]
-        log_change(cursor, guild_id, user_id, earned, "work", user_id, balance_after)
         conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
-    return earned, None
+    ready_at = now + timedelta(minutes=cooldown_minutes)
+    return payout, next_reward, ready_at, first_time
 
 
 # ========== UI ==========
@@ -517,21 +542,31 @@ async def send_daily(interaction: discord.Interaction):
 
 
 async def send_work(interaction: discord.Interaction):
-    earned, ready_at = work_shift(interaction.user.id, interaction.guild.id)
-    if earned is None:
+    payout, next_reward, ready_at, first_time = work_shift(interaction.user.id, interaction.guild.id)
+    if payout is None and next_reward is None:
         return await interaction.response.send_message(
             f"You are still tired. You can work again <t:{int(ready_at.timestamp())}:R>."
         )
 
-    balance = get_balance(interaction.user.id, interaction.guild.id)
-    description = (
-        f"You earned **{format_coins(earned)}**.\n"
-        f"New balance: **{format_coins(balance)}**"
-    )
-    for achievement in check_achievements(interaction.user.id, interaction.guild.id):
-        description += "\n" + format_unlock(achievement)
+    name = discord.utils.escape_markdown(interaction.user.display_name)
+    cooldown_minutes, _, _ = get_work_config(interaction.guild.id)
+    if cooldown_minutes == 1:
+        time_text = "1 minute"
+    else:
+        time_text = f"{cooldown_minutes} minutes"
+    if first_time:
+        description = (
+            f"{name}, you started working. Come back in **{time_text}** "
+            f"to claim your paycheck of {format_coins(next_reward)}."
+        )
+    else:
+        description = (
+            f"{name}, you started working again. You gain {format_coins(payout)} from your last work. "
+            f"Come back in **{time_text}** to claim your paycheck of "
+            f"{format_coins(next_reward)} to work again."
+        )
     embed = discord.Embed(
-        title="Work Complete",
+        title="Work",
         description=description,
         color=discord.Color.green()
     )
