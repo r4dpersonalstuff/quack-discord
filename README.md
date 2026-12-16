@@ -85,6 +85,12 @@ Images use a vision model, because the text model cannot see them:
 
 `ollama` and `anthropic` are skipped when a message has an image, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for images. Without them it replies that it cannot look at images.
 
+### Videos
+
+Mention the bot with a video attached, or reply to a message that has a video, and ask about it. You do not need to write text: the bot then describes the video. The bot reads common video formats (MP4, WebM, MOV, MKV, AVI, MPEG, M4V), up to 2 videos of 20 MB each per message. It extracts a few frames from each video and sends them to the vision model, so it works with the same providers as images.
+
+Video processing needs `ffmpeg`. The bot bundles it through the `imageio-ffmpeg` package listed in `requirements.txt`; if it is missing it replies that it cannot read videos. `ollama` and `anthropic` are skipped when a message has a video, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for videos.
+
 ### Groq (free)
 
 1. Sign up at https://console.groq.com. No credit card is needed.
