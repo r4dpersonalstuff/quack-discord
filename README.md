@@ -61,7 +61,8 @@ Set one provider. If you set more than one, the bot uses the first one in this o
 | --- | --- |
 | `AI_PROVIDER` | Optional. Force one provider: `groq`, `gemini`, `ollama`, `openai`, `anthropic`. |
 | `AI_MODEL` | Optional. Model name. Defaults to the model of the provider. |
-| `GROQ_API_KEY` | Groq key. Free. |
+| `GROQ_API_KEY` | Groq key. Free. You can put several keys separated by commas, or use `GROQ_API_KEY_2` for a second key. |
+| `GROQ_API_KEY_2` | Optional second Groq key. Used when the first key runs out of quota. |
 | `GEMINI_API_KEY` | Google Gemini key. Free tier. |
 | `OLLAMA_HOST` | Ollama server address, for example `http://localhost:11434`. Free, no key. |
 | `ANTHROPIC_API_KEY` | Anthropic key. Paid. |
@@ -92,6 +93,7 @@ Images use a vision model, because the text model cannot see them:
    ```
    GROQ_API_KEY=gsk_...
    ```
+   For a second key that is used when the first runs out of quota, set `GROQ_API_KEY_2=gsk_...` (or put both keys in `GROQ_API_KEY` separated by commas).
 4. Restart the bot.
 
 ### Gemini (free tier)
