@@ -2483,11 +2483,24 @@ class ChannelSettingsPanelView(OwnerPanelView):
     async def assign_channel(self, interaction: discord.Interaction):
         spec = self.current_spec()
         channel_id = int(self.channel_select.values[0].id)
+        old_hp_channel_id = 0
+        old_hp_msg_id = 0
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            old_hp_channel_id = get_guild_setting(self.guild_id, HONEYPOT_CHANNEL_KEY)
+            old_hp_msg_id = get_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY)
         if spec["guild_scoped"]:
             set_guild_setting(self.guild_id, spec["key"], channel_id)
         else:
             set_setting(spec["key"], channel_id)
         if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            if old_hp_msg_id:
+                old_hp_channel = interaction.guild.get_channel(old_hp_channel_id) if interaction.guild else None
+                if old_hp_channel is not None:
+                    try:
+                        old_hp_msg = await old_hp_channel.fetch_message(old_hp_msg_id)
+                        await old_hp_msg.delete()
+                    except (discord.HTTPException, discord.NotFound):
+                        pass
             hp_channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
             if hp_channel is not None:
                 hp_count = get_guild_setting(self.guild_id, HONEYPOT_BAN_COUNT_KEY)
@@ -2524,6 +2537,18 @@ class ChannelSettingsPanelView(OwnerPanelView):
                 "This setting needs a channel. Pick a guild-scoped setting to clear one.",
                 ephemeral=True
             )
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            old_msg_id = get_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY)
+            old_channel_id = get_guild_setting(self.guild_id, HONEYPOT_CHANNEL_KEY)
+            if old_msg_id and old_channel_id:
+                old_channel = interaction.guild.get_channel(old_channel_id) if interaction.guild else None
+                if old_channel is not None:
+                    try:
+                        old_msg = await old_channel.fetch_message(old_msg_id)
+                        await old_msg.delete()
+                    except (discord.HTTPException, discord.NotFound):
+                        pass
+            set_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY, 0)
         set_guild_setting(self.guild_id, spec["key"], 0)
         await log_setting_change(
             interaction, "Server setting cleared", [(spec["label"], "Cleared")]
