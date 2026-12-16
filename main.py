@@ -36,7 +36,10 @@ from economy import (
     MAX_WORK_COOLDOWN_MINUTES, MAX_WORK_INCOME, MAX_TRANSFER
 )
 from guide import send_help
-from actions import get_allowed_users, allow_user, revoke_user
+from actions import (
+    get_allowed_users, allow_user, revoke_user,
+    get_event_reference, set_event_reference, clear_event_reference,
+)
 import audit
 from panel import OwnerPanelView
 from shop import (
@@ -52,6 +55,7 @@ from level_rewards import (
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
+from rps import send_rps, MIN_BET as RPS_MIN_BET, MAX_BET as RPS_MAX_BET
 from welcome import (
     migrate_welcome_db, send_welcome, send_welcome_panel, send_goodbye, send_goodbye_panel
 )
@@ -1182,6 +1186,42 @@ async def bot_actions_access(
     await interaction.response.send_message(msg, ephemeral=True)
 
 
+@bot.tree.command(name="event_reference", description="View, set or clear the reference format for event announcements")
+@staff_only()
+@app_commands.describe(text="Reference text to save (leave empty to view; type 'clear' to clear)")
+async def event_reference_command(interaction: discord.Interaction, text: str = None):
+    guild_id = interaction.guild.id
+    if text is None or not text.strip():
+        ref = get_event_reference(guild_id)
+        if not ref:
+            return await interaction.response.send_message(
+                "No reference format is set yet. Use `/event_reference <text>` to save one.",
+                ephemeral=True,
+            )
+        preview = ref if len(ref) <= 1900 else ref[:1900] + "..."
+        return await interaction.response.send_message(
+            f"Current reference format:\n\n{preview}", ephemeral=True
+        )
+    if text.strip().lower() == "clear":
+        clear_event_reference(guild_id)
+        await audit.log_interaction(
+            interaction, "Event reference cleared",
+            [("Guild", str(guild_id))],
+        )
+        return await interaction.response.send_message(
+            "Event reference format cleared.", ephemeral=True
+        )
+    set_event_reference(guild_id, text.strip())
+    await audit.log_interaction(
+        interaction, "Event reference set",
+        [("Guild", str(guild_id)), ("Length", str(len(text.strip())))],
+    )
+    await interaction.response.send_message(
+        "Saved the event reference format. The bot will follow it when hosting events.",
+        ephemeral=True,
+    )
+
+
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
 @staff_only()
 async def devlog_command(interaction: discord.Interaction, version: str, title: str, changes: str, channel: discord.TextChannel):
@@ -1753,6 +1793,15 @@ async def ticket_post_command(interaction: discord.Interaction, channel: discord
 )
 async def blackjack_command(interaction: discord.Interaction, bet: int):
     await send_blackjack(interaction, bet)
+
+
+@bot.tree.command(name="rps", description="Play rock-paper-scissors against the bot with Bobux")
+@app_commands.guild_only()
+@discord.app_commands.describe(
+    bet=f"Bobux to bet ({RPS_MIN_BET:,} - {RPS_MAX_BET:,})"
+)
+async def rps_command(interaction: discord.Interaction, bet: int):
+    await send_rps(interaction, bet)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")

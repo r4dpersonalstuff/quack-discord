@@ -106,6 +106,68 @@ def _read_quoted(text: str):
     return text[1:end], text[end + 1:].strip()
 
 
+# ========== EVENT REFERENCE ==========
+_EVENT_REF_KEY = "event_announcement_reference:{}"
+
+
+def get_event_reference(guild_id: int) -> str:
+    if not guild_id:
+        return ""
+    try:
+        _ensure_table()
+        with sqlite3.connect(DB_NAME) as conn:
+            row = conn.execute(
+                "SELECT value FROM config_settings WHERE key = ?",
+                (_EVENT_REF_KEY.format(guild_id),),
+            ).fetchone()
+        return row[0] if row else ""
+    except Exception:
+        return ""
+
+
+def set_event_reference(guild_id: int, text: str) -> bool:
+    if not guild_id:
+        return False
+    _ensure_table()
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "INSERT INTO config_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_EVENT_REF_KEY.format(guild_id), text),
+        )
+        conn.commit()
+    return True
+
+
+def clear_event_reference(guild_id: int) -> bool:
+    if not guild_id:
+        return False
+    _ensure_table()
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "DELETE FROM config_settings WHERE key = ?",
+            (_EVENT_REF_KEY.format(guild_id),),
+        )
+        conn.commit()
+    return True
+
+
+def parse_host(text: str):
+    """Detect a request to host an event. Return a dict or None."""
+    m = re.search(r"\bhost(?:ing)?\b\s*(.+)", text, re.I | re.S)
+    if not m:
+        return None
+    rest = m.group(1).strip()
+    if not rest:
+        return None
+    # Require either a channel reference or an explicit "here".
+    refs = _CHANNEL_RE.findall(rest)
+    low = rest.lower()
+    if not refs and not re.search(r"\b(here|this channel|channel ini)\b", low):
+        return None
+    return {"instruction": rest, "refs": refs}
+
+
 def parse_action(text: str):
     """Parse a natural-language task. Return a dict, or None if it is not a task."""
     m = re.match(r"^\s*([A-Za-z]+)\b\s*(.*)$", text, re.S)
@@ -188,10 +250,10 @@ async def _resolve_channels(message: discord.Message, refs) -> tuple[list, list[
                     channel = None
         else:
             for ch in message.guild.channels:
-                if isinstance(ch, (discord.TextChannel, discord.NewsChannel)) and ch.name.lower() == name.lower():
+                if isinstance(ch, (discord.TextChannel, discord.TextChannel)) and ch.name.lower() == name.lower():
                     channel = ch
                     break
-        if channel is None or not isinstance(channel, (discord.TextChannel, discord.NewsChannel)):
+        if channel is None or not isinstance(channel, (discord.TextChannel, discord.TextChannel)):
             missing.append(f"#{name}" if name else f"<#{cid}>")
             continue
         if channel not in channels:
@@ -201,6 +263,12 @@ async def _resolve_channels(message: discord.Message, refs) -> tuple[list, list[
 
 async def try_handle_action(message: discord.Message, text: str) -> bool:
     """Run a natural-language moderator task. Return True if the message was handled."""
+    # Host an event announcement.
+    if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
+        parsed_host = parse_host(text)
+        if parsed_host is not None:
+            return await _handle_host(message, parsed_host)
+
     action = parse_action(text)
     if action is None:
         return False
@@ -246,6 +314,86 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
     if sent:
         kind = "embed" if action["kind"] == "embed" else "message"
         notes.append(f"Sent the {kind} to {', '.join(sent)}.")
+    if failed:
+        notes.append("Failed in: " + "; ".join(failed))
+    if missing:
+        notes.append("Channel not found: " + ", ".join(missing))
+    await message.reply(
+        "\n".join(notes) or "Nothing was sent.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return True
+
+
+async def _handle_host(message: discord.Message, parsed: dict) -> bool:
+    """Post an event announcement (optionally AI-formatted) to one or more channels."""
+    channels, missing = await _resolve_channels(message, parsed["refs"])
+    if not channels:
+        channels = [message.channel]
+
+    instruction = parsed["instruction"]
+    guild_id = getattr(message.guild, "id", None)
+    reference = get_event_reference(guild_id)
+
+    announcement = None
+    used_ai = False
+    try:
+        import chat
+        if getattr(chat, "AI_ENABLED", False):
+            system = (
+                "You format Discord event announcements. Output only the announcement "
+                "text in Discord markdown. Be clear and engaging."
+            )
+            user_prompt = "Moderator instructions: " + instruction
+            if reference:
+                user_prompt += "\n\nReference format to follow:\n" + reference
+            user_prompt += (
+                "\n\nWrite the announcement now. Include a title line, theme, goal, "
+                "rules, how to participate, and a deadline if mentioned."
+            )
+            msgs = [{"role": "user", "content": user_prompt}]
+            announcement = await chat._ai_request(system, msgs)
+            if announcement:
+                announcement = announcement.strip()
+                used_ai = True
+    except Exception as e:
+        print(f"Host AI failed: {e}")
+
+    if not announcement:
+        announcement = instruction
+
+    sent = []
+    failed = []
+    for channel in channels:
+        try:
+            if not used_ai:
+                title = "Event Announcement"
+                desc = announcement
+            else:
+                lines = announcement.split("\n", 1)
+                title = lines[0].strip().lstrip("#").strip() if lines and len(lines[0]) <= 120 else "Event Announcement"
+                if not title:
+                    title = "Event Announcement"
+                desc = lines[1].strip() if len(lines) > 1 else ""
+                if not desc:
+                    desc = announcement
+            embed = discord.Embed(
+                title=title[:256],
+                description=desc[:4000] if desc else None,
+                color=0x5865F2,
+                timestamp=discord.utils.utcnow(),
+            )
+            embed.set_footer(text=f"Hosted by {message.author.display_name}")
+            await channel.send(embed=embed)
+            sent.append(channel.mention)
+        except discord.Forbidden:
+            failed.append(f"{channel.mention} (no permission)")
+        except discord.HTTPException as e:
+            failed.append(f"{channel.mention} (`{e}`)")
+
+    notes = []
+    if sent:
+        notes.append(f"Hosted the event in {', '.join(sent)}.")
     if failed:
         notes.append("Failed in: " + "; ".join(failed))
     if missing:
