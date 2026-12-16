@@ -25,7 +25,7 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, HONEYPOT_CHANNEL_KEY, BOBUX_CAP_KEY,
+    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, HONEYPOT_CHANNEL_KEY, HONEYPOT_BAN_COUNT_KEY, HONEYPOT_MESSAGE_KEY, BOBUX_CAP_KEY,
     BOBUX_CAP_DEFAULT, get_guild_setting, set_guild_setting,
     update_work_config, format_work_config, format_bobux_cap, enforce_command_channel,
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI,
@@ -360,6 +360,25 @@ async def on_message(message: discord.Message):
                 except discord.HTTPException as e:
                     print(f"Honeypot ban failed for {member.id}: {e}")
                 else:
+                    new_count = get_guild_setting(message.guild.id, HONEYPOT_BAN_COUNT_KEY) + 1
+                    set_guild_setting(message.guild.id, HONEYPOT_BAN_COUNT_KEY, new_count)
+                    honeypot_channel = message.channel
+                    stored_msg_id = get_guild_setting(message.guild.id, HONEYPOT_MESSAGE_KEY)
+                    if stored_msg_id and honeypot_channel:
+                        try:
+                            stored_msg = await honeypot_channel.fetch_message(stored_msg_id)
+                            updated_embed = discord.Embed(
+                                description=(
+                                    "# 🚨 DO NOT POST IN THIS CHANNEL 🚨\n"
+                                    "**This is a monitored spam-trap channel.**\n"
+                                    "Any message sent here triggers an automatic **BAN**.\n"
+                                    f"**bans triggered:** {new_count}"
+                                ),
+                                color=discord.Color.red(),
+                            )
+                            await stored_msg.edit(embed=updated_embed)
+                        except (discord.HTTPException, discord.NotFound):
+                            pass
                     mod_log_id = get_guild_setting(message.guild.id, MOD_LOG_CHANNEL_KEY)
                     if mod_log_id:
                         ch = message.guild.get_channel(mod_log_id)
@@ -2468,6 +2487,24 @@ class ChannelSettingsPanelView(OwnerPanelView):
             set_guild_setting(self.guild_id, spec["key"], channel_id)
         else:
             set_setting(spec["key"], channel_id)
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            hp_channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
+            if hp_channel is not None:
+                hp_count = get_guild_setting(self.guild_id, HONEYPOT_BAN_COUNT_KEY)
+                hp_embed = discord.Embed(
+                    description=(
+                        "# 🚨 DO NOT POST IN THIS CHANNEL 🚨\n"
+                        "**This is a monitored spam-trap channel.**\n"
+                        "Any message sent here triggers an automatic **BAN**.\n"
+                        f"**bans triggered:** {hp_count}"
+                    ),
+                    color=discord.Color.red(),
+                )
+                try:
+                    hp_msg = await hp_channel.send(embed=hp_embed)
+                    set_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY, hp_msg.id)
+                except discord.HTTPException:
+                    pass
         await log_setting_change(
             interaction, "Server setting changed",
             [(spec["label"], f"Set to <#{channel_id}>")]
