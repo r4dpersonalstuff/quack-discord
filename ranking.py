@@ -93,9 +93,10 @@ MAX_QUESTIONS = 5
 MAX_ANSWER_LENGTH = 1500
 AI_PASS_SCORE = 60
 
-# Interview media: download images and videos so they can be sent with the log.
+# Interview media: download images, videos and audio so they can be sent with the log.
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".oga", ".m4a", ".flac", ".aac", ".wma", ".opus"}
 MAX_ATTACHMENT_BYTES = 24 * 1024 * 1024  # 24 MiB per file
 MAX_FILES_PER_DISCORD_MESSAGE = 10
 
@@ -395,11 +396,15 @@ def _attachment_kind(filename: str, content_type: str = "") -> str:
         return "image"
     if content_type.startswith("video/"):
         return "video"
+    if content_type.startswith("audio/"):
+        return "audio"
     ext = os.path.splitext(filename or "")[1].lower()
     if ext in IMAGE_EXTENSIONS:
         return "image"
     if ext in VIDEO_EXTENSIONS:
         return "video"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
     return "file"
 
 
@@ -435,8 +440,8 @@ async def save_interview_attachments(app_id: int, guild_id: int, attachments) ->
             "url": url,
             "downloaded": False,
         }
-        if kind == "file":
-            meta["note"] = "not downloaded (only images and videos are saved)"
+        if kind not in ("image", "video", "audio"):
+            meta["note"] = "not downloaded (only images, videos and audio are saved)"
             saved.append(meta)
             continue
         if size and size > MAX_ATTACHMENT_BYTES:
@@ -472,12 +477,12 @@ async def save_interview_attachments(app_id: int, guild_id: int, attachments) ->
 
 
 def get_media_attachments(app: dict) -> list:
-    """Unique downloaded image/video attachments of one application."""
+    """Unique downloaded image/video/audio attachments of one application."""
     media = []
     seen = set()
     for entry in load_transcript(app):
         for item in entry.get("attachments") or []:
-            if item.get("kind") not in ("image", "video"):
+            if item.get("kind") not in ("image", "video", "audio"):
                 continue
             if not item.get("downloaded"):
                 continue
@@ -567,7 +572,7 @@ def format_interview_log(app: dict, guild=None) -> str:
         for item in media:
             lines.append(f"- {item['kind'].upper()}: {item['filename']}")
     else:
-        lines.append("No images or videos were downloaded.")
+        lines.append("No images, videos or audio were downloaded.")
     lines.append(divider)
     return "\n".join(lines)
 
@@ -1219,7 +1224,7 @@ def build_review_embed(guild, app: dict) -> discord.Embed:
             names.append(f"and {len(media) - 12} more")
         media_value = "\n".join(names)
     else:
-        media_value = "No images or videos were submitted."
+        media_value = "No images, videos or audio were submitted."
     embed.add_field(
         name=f"Attachments ({len(media)})", value=media_value[:1024], inline=False
     )
