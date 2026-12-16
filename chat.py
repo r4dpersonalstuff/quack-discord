@@ -33,16 +33,27 @@ _last_reply: dict[int, float] = {}
 
 # ========== TEXT SETTINGS ==========
 
+_CONFIG_TABLE_READY = False
+
+
+def _ensure_config_table(conn):
+    global _CONFIG_TABLE_READY
+    if _CONFIG_TABLE_READY:
+        return
+    conn.execute("CREATE TABLE IF NOT EXISTS config_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    _CONFIG_TABLE_READY = True
+
+
 def get_text_setting(key: str, default: str = "") -> str:
     with sqlite3.connect(DB_NAME) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS config_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        _ensure_config_table(conn)
         row = conn.execute("SELECT value FROM config_settings WHERE key = ?", (key,)).fetchone()
     return row[0] if row else default
 
 
 def set_text_setting(key: str, value: str):
     with sqlite3.connect(DB_NAME) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS config_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        _ensure_config_table(conn)
         conn.execute(
             "INSERT INTO config_settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -701,8 +712,29 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
 
 
+def _groq_keys():
+    """Groq keys in order: GROQ_API_KEY may hold several comma-separated keys,
+    plus an optional GROQ_API_KEY_2."""
+    keys = []
+    raw = os.getenv("GROQ_API_KEY") or ""
+    for part in raw.replace("\n", ",").split(","):
+        k = part.strip()
+        if k:
+            keys.append(k)
+    extra = (os.getenv("GROQ_API_KEY_2") or "").strip()
+    if extra:
+        keys.append(extra)
+    out = []
+    seen = set()
+    for k in keys:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
 def _ai_one(name: str, model: str = ""):
-    """Return (provider, url, key, model) for one preset, or None if not ready."""
+    """Return (provider, url, key, model, label) for one preset, or None if not ready."""
     preset = _AI_PRESETS[name]
     if name == "ollama" and not OLLAMA_HOST:
         return None
@@ -713,7 +745,7 @@ def _ai_one(name: str, model: str = ""):
     if name == "ollama":
         host = (OLLAMA_HOST or "http://localhost:11434").rstrip("/")
         url = f"{host}/v1/chat/completions"
-    return name, url, key, model or preset["model"]
+    return name, url, key, model or preset["model"], name
 
 
 def _ai_configs():
@@ -733,6 +765,17 @@ def _ai_configs():
     for i, name in enumerate(order):
         # AI_MODEL overrides the main provider only, so a Groq model name is
         # never sent to the Gemini fallback.
+        if name == "groq":
+            keys = _groq_keys()
+            if not keys:
+                continue
+            for j, key in enumerate(keys):
+                model = AI_MODEL if (i == 0 and j == 0) else ""
+                cfg = ("groq", "https://api.groq.com/openai/v1/chat/completions",
+                       key, model or _AI_PRESETS["groq"]["model"],
+                       "groq" if j == 0 else f"groq{j + 1}")
+                chain.append(cfg)
+            continue
         cfg = _ai_one(name, AI_MODEL if i == 0 else "")
         if cfg:
             chain.append(cfg)
@@ -751,7 +794,7 @@ def ai_summary() -> str:
     """One line for the startup log, for example "groq openai/gpt-oss-120b -> gemini gemini-3.8-flash"."""
     if not _AI_CHAIN:
         return "off"
-    return " -> ".join(f"{c[0]} {c[3]}" for c in _AI_CHAIN)
+    return " -> ".join(f"{(c[4] if len(c) > 4 else c[0])} {c[3]}" for c in _AI_CHAIN)
 
 
 def image_attachments(message) -> list:
@@ -787,7 +830,7 @@ async def _image_urls(attachments: list) -> list:
 
 async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = None):
     """Send one chat request to one provider. Return text, or None on failure."""
-    provider, url, key, model = cfg
+    provider, url, key, model = cfg[:4]
     if images:
         model = _AI_VISION.get(provider) or model
         # Images travel with the newest user message only.
@@ -839,9 +882,10 @@ async def _ai_request(system: str, msgs: list, images: list | None = None):
         reply = await _ai_request_one(cfg, system, msgs, images)
         if reply:
             if failed:
-                print(f"AI fallback: {cfg[0]} answered after {failed} failed")
+                label = cfg[4] if len(cfg) > 4 else cfg[0]
+                print(f"AI fallback: {label} answered after {failed} failed")
             return reply
-        failed = cfg[0]
+        failed = cfg[4] if len(cfg) > 4 else cfg[0]
     return None
 
 
@@ -849,7 +893,13 @@ _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
 
 
+_MEMORY_TABLE_READY = False
+
+
 def _ensure_memory_table():
+    global _MEMORY_TABLE_READY
+    if _MEMORY_TABLE_READY:
+        return
     try:
         with sqlite3.connect(DB_NAME) as conn:
             conn.execute(
@@ -857,6 +907,7 @@ def _ensure_memory_table():
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
                 "guild_id INTEGER, note TEXT NOT NULL, ts REAL NOT NULL)"
             )
+        _MEMORY_TABLE_READY = True
     except Exception:
         pass
 
@@ -1576,23 +1627,24 @@ def match_intent(text: str):
 
 
 _SUGGESTIONS = [
-    (r"\b(market|sell|buy|jual|beli|hire|hiring|listing)\b",
+    (re.compile(r"\b(market|sell|buy|jual|beli|hire|hiring|listing)\b", re.IGNORECASE),
      "I have a marketplace. Type 'how do I use the marketplace' or try /market_search."),
-    (r"\b(role|peran)\b",
+    (re.compile(r"\b(role|peran)\b", re.IGNORECASE),
      "There's a role picker panel in the server. Look for the dropdown."),
-    (r"\b(server|guild|community|komunitas)\b",
+    (re.compile(r"\b(server|guild|community|komunitas)\b", re.IGNORECASE),
      "Ask me 'what is this server?' or use /serverinfo."),
-    (r"\b(command|perintah|help|bantu|fitur)\b",
+    (re.compile(r"\b(command|perintah|help|bantu|fitur)\b", re.IGNORECASE),
      "Try /help to see the command list."),
-    (r"\b(game|play|main)\b",
+    (re.compile(r"\b(game|play|main)\b", re.IGNORECASE),
      "I can play rock paper scissors, truth or dare, and would you rather. Just ask."),
 ]
+
 
 
 def _suggest(text: str) -> str | None:
     t = text.lower()
     for pattern, suggestion in _SUGGESTIONS:
-        if re.search(pattern, t):
+        if pattern.search(t):
             return suggestion
     return None
 
