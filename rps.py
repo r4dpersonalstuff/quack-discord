@@ -1,4 +1,5 @@
 """Rock-paper-scissors: a member bets Bobux against the bot."""
+import asyncio
 import random
 
 import discord
@@ -17,6 +18,13 @@ CHOICE_NAME = {"rock": "Rock", "paper": "Paper", "scissors": "Scissors"}
 
 # rock beats scissors, paper beats rock, scissors beats paper.
 BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
+
+# Reason text for each winning pair (winner, loser).
+REASONS = {
+    ("paper", "rock"): "paper covers rock",
+    ("rock", "scissors"): "rock destroy scissors",
+    ("scissors", "paper"): "scissors cut paper",
+}
 
 
 class RpsView(discord.ui.View):
@@ -51,24 +59,45 @@ class RpsView(discord.ui.View):
 
         if self.outcome == "win":
             add_balance(self.guild_id, self.author_id, self.bet * 2, "rps_win", self.author_id)
-            result_line = f"You win! +{format_coins(self.bet)}"
         elif self.outcome == "tie":
             add_balance(self.guild_id, self.author_id, self.bet, "rps_tie", self.author_id)
-            result_line = "It's a tie. Your bet is refunded."
-        else:
-            result_line = f"You lose! -{format_coins(self.bet)}"
+        # A loss pays nothing: the bet was already debited.
 
-        balance = get_balance(self.author_id, self.guild_id)
         self._disable()
+        try:
+            await interaction.response.edit_message(view=self)
+        except discord.HTTPException as e:
+            print(f"Failed to disable rps buttons: {e}")
 
-        text = (
-            "✊ 1, 2, 3...\n\n"
-            f"You: {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}\n"
-            f"Bot: {CHOICE_EMOJI[self.bot_choice]} {CHOICE_NAME[self.bot_choice]}\n"
-            f"{result_line}\n"
-            f"New balance: **{format_coins(balance)}**"
+        user_mention = f"<@{self.author_id}>"
+        plays_text = (
+            f"✊ {user_mention} plays {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}, "
+            f"RaDS plays {CHOICE_EMOJI[self.bot_choice]} {CHOICE_NAME[self.bot_choice]}."
         )
-        await interaction.response.edit_message(content=text, view=self)
+
+        new_message = None
+        try:
+            new_message = await interaction.followup.send(plays_text)
+        except discord.HTTPException as e:
+            print(f"Failed to send the rps plays message: {e}")
+
+        # Let the plays show briefly before the result is revealed.
+        await asyncio.sleep(1.5)
+
+        if self.outcome == "win":
+            reason = REASONS[(self.player_choice, self.bot_choice)]
+            result_text = f"{reason}, {user_mention} won {format_coins(self.bet)} 🅱️."
+        elif self.outcome == "lose":
+            reason = REASONS[(self.bot_choice, self.player_choice)]
+            result_text = f"{reason}, {user_mention} lose {format_coins(self.bet)} 🅱️."
+        else:
+            result_text = f"✊ {user_mention}, it's a draw. You get back your bet"
+
+        if new_message is not None:
+            try:
+                await new_message.edit(content=result_text)
+            except discord.HTTPException as e:
+                print(f"Failed to update the rps result message: {e}")
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.author_id:
@@ -83,14 +112,9 @@ class RpsView(discord.ui.View):
         self._disable()
         if self.outcome is not None:
             return
-        # Tidak ada pilihan: kembalikan taruhan.
+        # No choice made: refund the bet.
         add_balance(self.guild_id, self.author_id, self.bet, "rps_timeout", self.author_id)
-        balance = get_balance(self.author_id, self.guild_id)
-        text = (
-            "✊ 1, 2, 3...\n\n"
-            "Time is up. Your bet is refunded.\n"
-            f"New balance: **{format_coins(balance)}**"
-        )
+        text = "✊ Time is up. Your bet is refunded."
         if self.message is None:
             return
         try:
