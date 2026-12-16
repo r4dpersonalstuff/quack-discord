@@ -35,6 +35,7 @@ class RpsView(discord.ui.View):
         self.author_id = author_id
         self.guild_id = guild_id
         self.bet = bet
+        self.author_name = None
         self.player_choice = None
         self.bot_choice = None
         self.outcome = None  # "win", "lose", or "tie"
@@ -69,9 +70,9 @@ class RpsView(discord.ui.View):
         except discord.HTTPException as e:
             print(f"Failed to disable rps buttons: {e}")
 
-        user_mention = f"<@{self.author_id}>"
+        user_name = self.author_name or f"<@{self.author_id}>"
         plays_text = (
-            f"✊ {user_mention} plays {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}, "
+            f"✊ {user_name} plays {CHOICE_EMOJI[self.player_choice]} {CHOICE_NAME[self.player_choice]}, "
             f"RaDS plays {CHOICE_EMOJI[self.bot_choice]} {CHOICE_NAME[self.bot_choice]}."
         )
 
@@ -86,12 +87,12 @@ class RpsView(discord.ui.View):
 
         if self.outcome == "win":
             reason = REASONS[(self.player_choice, self.bot_choice)]
-            result_text = f"{reason}, {user_mention} won {format_coins(self.bet)} 🅱️."
+            result_text = f"{reason}, {user_name} won {self.bet:,} 🅱️."
         elif self.outcome == "lose":
             reason = REASONS[(self.bot_choice, self.player_choice)]
-            result_text = f"{reason}, {user_mention} lose {format_coins(self.bet)} 🅱️."
+            result_text = f"{reason}, {user_name} lose {self.bet:,} 🅱️."
         else:
-            result_text = f"✊ {user_mention}, it's a draw. You get back your bet"
+            result_text = f"✊ {user_name}, it's a draw. You get back your bet"
 
         if new_message is not None:
             try:
@@ -154,6 +155,7 @@ async def send_rps(interaction: discord.Interaction, bet: int):
         )
 
     view = RpsView(interaction.user.id, interaction.guild.id, bet)
+    view.author_name = interaction.user.display_name
     await interaction.response.send_message(content="✊ 1, 2, 3...", view=view)
     try:
         view.message = await interaction.original_response()
