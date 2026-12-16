@@ -123,15 +123,15 @@ class RpsView(discord.ui.View):
         except discord.HTTPException as e:
             print(f"Failed to update the timed out rps message: {e}")
 
-    @discord.ui.button(label="🪨 Rock", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="🪨", style=discord.ButtonStyle.danger)
     async def rock(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "rock")
 
-    @discord.ui.button(label="📄 Paper", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="📄", style=discord.ButtonStyle.primary)
     async def paper(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "paper")
 
-    @discord.ui.button(label="✂️ Scissors", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="✂️", style=discord.ButtonStyle.success)
     async def scissors(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._play(interaction, "scissors")
 
