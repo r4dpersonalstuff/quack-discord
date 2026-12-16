@@ -36,7 +36,7 @@ def actor_text(actor) -> str:
     return str(actor)
 
 
-async def _resolve_log_channel(bot, guild, channel_id=None):
+async def resolve_log_channel(bot, guild, channel_id=None):
     if guild is None:
         return None
     channel_id = channel_id or _mod_log_channel_id(guild.id)
@@ -51,13 +51,22 @@ async def _resolve_log_channel(bot, guild, channel_id=None):
     return channel
 
 
-async def send_mod_log(bot, guild, embed: discord.Embed, file=None, channel_id=None):
-    """Send an audit embed (and optional transcript file) to the mod-log channel."""
-    channel = await _resolve_log_channel(bot, guild, channel_id)
+# Backwards-compatible private alias.
+_resolve_log_channel = resolve_log_channel
+
+
+async def send_mod_log(bot, guild, embed: discord.Embed, file=None, files=None, channel_id=None):
+    """Send an audit embed (and optional files) to the mod-log channel."""
+    channel = await resolve_log_channel(bot, guild, channel_id)
     if channel is None:
         return False
     try:
-        await channel.send(embed=embed, file=file)
+        kwargs = {"embed": embed}
+        if files:
+            kwargs["files"] = files
+        elif file is not None:
+            kwargs["file"] = file
+        await channel.send(**kwargs)
         return True
     except Exception as e:
         print(f"Failed to send to the mod-log channel in {getattr(guild, 'id', '?')}: {e}")

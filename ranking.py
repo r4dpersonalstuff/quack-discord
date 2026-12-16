@@ -19,6 +19,7 @@ Without an AI provider the bot always uses the fixed questions.
 """
 import io
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime
@@ -91,6 +92,12 @@ DEFAULT_TOPICS = (
 MAX_QUESTIONS = 5
 MAX_ANSWER_LENGTH = 1500
 AI_PASS_SCORE = 60
+
+# Interview media: download images and videos so they can be sent with the log.
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
+MAX_ATTACHMENT_BYTES = 24 * 1024 * 1024  # 24 MiB per file
+MAX_FILES_PER_DISCORD_MESSAGE = 10
 
 DEFAULT_QUESTIONS = (
     "Which tools do you use for this skill, and for how long?",
@@ -324,13 +331,49 @@ def load_transcript(app: dict) -> list:
     return [entry for entry in data if isinstance(entry, dict)]
 
 
-def add_transcript(app_id: int, role: str, text: str):
+def add_transcript(app_id: int, role: str, text: str, attachments: list = None):
     app = get_application(app_id)
     if app is None:
         return
     transcript = load_transcript(app)
-    transcript.append({"role": role, "text": text})
+    entry = {
+        "role": role,
+        "text": text,
+        "at": datetime.now().isoformat(timespec="seconds"),
+    }
+    if attachments:
+        entry["attachments"] = attachments
+    transcript.append(entry)
     set_application(app_id, transcript=json.dumps(transcript, ensure_ascii=False))
+
+
+def add_attachments_to_last_user(app_id: int, attachments: list):
+    """Add more uploaded files to the previous applicant answer."""
+    if not attachments:
+        return
+    app = get_application(app_id)
+    if app is None:
+        return
+    transcript = load_transcript(app)
+    for entry in reversed(transcript):
+        if entry.get("role") == "user":
+            entry.setdefault("attachments", []).extend(attachments)
+            set_application(app_id, transcript=json.dumps(transcript, ensure_ascii=False))
+            return
+
+
+def _entry_text(entry: dict) -> str:
+    """Plain text for one transcript entry, including its attachments."""
+    text = (entry.get("text") or "").strip()
+    attachments = entry.get("attachments") or []
+    if attachments:
+        names = ", ".join(
+            f"{item.get('kind', 'file')}: {item.get('filename', 'file')}"
+            for item in attachments
+        )
+        note = f"[Attachments: {names}]"
+        text = f"{text}\n{note}".strip()
+    return text
 
 
 def answer_count(transcript: list) -> int:
@@ -341,9 +384,192 @@ def format_transcript(transcript: list, limit: int = 2400) -> str:
     lines = []
     for entry in transcript:
         who = "Applicant" if entry.get("role") == "user" else "Interviewer"
-        lines.append(f"**{who}:** {entry.get('text', '')}")
+        lines.append(f"**{who}:** {_entry_text(entry)}")
     text = "\n".join(lines)
     return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def _attachment_kind(filename: str, content_type: str = "") -> str:
+    content_type = (content_type or "").lower()
+    if content_type.startswith("image/"):
+        return "image"
+    if content_type.startswith("video/"):
+        return "video"
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    return "file"
+
+
+def _safe_filename(filename: str) -> str:
+    name = os.path.basename(filename or "file")
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "file"
+    return name[:100]
+
+
+def _attachment_dir(guild_id: int, app_id: int) -> str:
+    base = os.path.join(os.path.dirname(os.path.abspath(DB_NAME)), "rank_attachments")
+    return os.path.join(base, str(guild_id), str(app_id))
+
+
+async def save_interview_attachments(app_id: int, guild_id: int, attachments) -> list:
+    """Download image and video attachments for an interview. Never raises."""
+    saved = []
+    if not attachments:
+        return saved
+    directory = _attachment_dir(guild_id, app_id)
+
+    for index, attachment in enumerate(attachments, start=1):
+        filename = _safe_filename(getattr(attachment, "filename", "file"))
+        content_type = (getattr(attachment, "content_type", "") or "").lower()
+        url = getattr(attachment, "url", "") or ""
+        size = getattr(attachment, "size", 0) or 0
+        kind = _attachment_kind(filename, content_type)
+        meta = {
+            "filename": filename,
+            "content_type": content_type,
+            "size": int(size) if isinstance(size, (int, float)) else 0,
+            "kind": kind,
+            "url": url,
+            "downloaded": False,
+        }
+        if kind == "file":
+            meta["note"] = "not downloaded (only images and videos are saved)"
+            saved.append(meta)
+            continue
+        if size and size > MAX_ATTACHMENT_BYTES:
+            meta["note"] = "not downloaded (file is too large)"
+            saved.append(meta)
+            continue
+
+        try:
+            if hasattr(attachment, "read"):
+                data = await attachment.read()
+            elif url:
+                import aiohttp
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(url) as response:
+                        response.raise_for_status()
+                        data = await response.read()
+            else:
+                raise ValueError("attachment has no readable data")
+            if len(data) > MAX_ATTACHMENT_BYTES:
+                meta["note"] = "not downloaded (file is too large)"
+                saved.append(meta)
+                continue
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, f"{index:02d}_{filename}")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            meta["path"] = path
+            meta["downloaded"] = True
+        except Exception as e:
+            meta["note"] = f"download failed: {e}"
+        saved.append(meta)
+    return saved
+
+
+def get_media_attachments(app: dict) -> list:
+    """Unique downloaded image/video attachments of one application."""
+    media = []
+    seen = set()
+    for entry in load_transcript(app):
+        for item in entry.get("attachments") or []:
+            if item.get("kind") not in ("image", "video"):
+                continue
+            if not item.get("downloaded"):
+                continue
+            path = item.get("path") or ""
+            if not path or not os.path.isfile(path):
+                continue
+            key = os.path.abspath(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            if os.path.getsize(path) > MAX_ATTACHMENT_BYTES:
+                continue
+            media.append({
+                "path": path,
+                "filename": _safe_filename(item.get("filename", os.path.basename(path))),
+                "kind": item.get("kind"),
+            })
+    return media
+
+
+def format_interview_log(app: dict, guild=None) -> str:
+    """Build a clean, readable plain-text log of one rank interview."""
+    track = get_track(app["guild_id"], app["track"])
+    tier = get_tier(app["guild_id"], app["track"], app["tier"])
+    transcript = load_transcript(app)
+    divider = "=" * 64
+    thin = "-" * 64
+
+    def when(value):
+        if not value:
+            return "-"
+        return str(value).replace("T", " ")[:19]
+
+    lines = [
+        divider,
+        f"RaDS RANK INTERVIEW LOG  |  Application #{app['id']}",
+        divider,
+        f"Server       : {guild.name if guild else app['guild_id']}",
+        f"Applicant    : <@{app['user_id']}> ({app['user_id']})",
+        f"Track        : {track['emoji']} {track['label']}".strip(),
+        f"Rank applied : {tier['label']}",
+        f"Mode         : {MODE_LABELS.get(app['mode'], app['mode'])}",
+        f"Status       : {STATUS_LABELS.get(app['status'], app['status'])}",
+        f"Opened       : {when(app.get('created_at'))}",
+    ]
+    if app.get("ai_score") is not None:
+        lines.append(
+            f"AI review    : {str(app.get('ai_verdict') or '').upper()} | "
+            f"{app['ai_score']}/100 | suggested "
+            f"{_tier_label(app['guild_id'], app['track'], app.get('ai_tier'))}"
+        )
+        if app.get("ai_reason"):
+            lines.append(f"AI reason    : {app['ai_reason']}")
+    if app.get("reviewer_id"):
+        lines.append(f"Decided by   : <@{app['reviewer_id']}>")
+    elif app.get("decided_at"):
+        lines.append("Decided by   : AI (automatic)")
+    if app.get("decided_at"):
+        lines.append(f"Decided at   : {when(app.get('decided_at'))}")
+    if app.get("decision_reason"):
+        lines.append(f"Decision note: {app['decision_reason']}")
+    lines.extend([thin, "INTERVIEW TRANSCRIPT", thin])
+
+    if not transcript:
+        lines.append("No messages were recorded.")
+    for number, entry in enumerate(transcript, start=1):
+        who = "Applicant" if entry.get("role") == "user" else "Interviewer"
+        stamp = when(entry.get("at"))
+        text = (entry.get("text") or "").strip()
+        lines.append(f"[{number:02d}] {who}  |  {stamp}")
+        if text:
+            lines.extend(f"    {line}" for line in text.splitlines() or [""])
+        for item in entry.get("attachments") or []:
+            status = "downloaded" if item.get("downloaded") else item.get("note", "link only")
+            lines.append(
+                f"    - {item.get('kind', 'file').upper()}: {item.get('filename', 'file')} ({status})"
+            )
+            if item.get("url"):
+                lines.append(f"      {item['url']}")
+        if not text and not entry.get("attachments"):
+            lines.append("    (empty message)")
+        lines.append("")
+
+    media = get_media_attachments(app)
+    lines.extend([thin, f"DOWNLOADED MEDIA: {len(media)} file(s)", thin])
+    if media:
+        for item in media:
+            lines.append(f"- {item['kind'].upper()}: {item['filename']}")
+    else:
+        lines.append("No images or videos were downloaded.")
+    lines.append(divider)
+    return "\n".join(lines)
 
 
 # ========== RANK TRACKS ==========
@@ -799,7 +1025,7 @@ async def _ai_question(app: dict) -> str | None:
     tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = load_transcript(app)
     msgs = [
-        {"role": entry["role"], "content": entry.get("text", "")}
+        {"role": entry["role"], "content": _entry_text(entry)}
         for entry in transcript[-12:]
         if entry.get("role") in ("user", "assistant")
     ]
@@ -948,6 +1174,9 @@ async def finish_interview(bot, app_id: int):
 def build_review_embed(guild, app: dict) -> discord.Embed:
     track = get_track(app["guild_id"], app["track"])
     tier = get_tier(app["guild_id"], app["track"], app["tier"])
+    transcript = load_transcript(app)
+    media = get_media_attachments(app)
+    track_label = f"{track['emoji']} {track['label']}".strip()
     accepted = app["status"] == "ACCEPTED"
     color = (
         discord.Color.green() if accepted
@@ -956,47 +1185,117 @@ def build_review_embed(guild, app: dict) -> discord.Embed:
     )
     embed = discord.Embed(
         title=f"Rank application #{app['id']}",
+        description=(
+            f"<@{app['user_id']}> applied for **{tier['label']}** in **{track_label}**."
+        ),
         color=color,
         timestamp=discord.utils.utcnow(),
     )
-    embed.add_field(name="Applicant", value=f"<@{app['user_id']}>", inline=True)
-    embed.add_field(
-        name="Track",
-        value=f"{track['emoji']} {track['label']}".strip(),
-        inline=True,
-    )
-    embed.add_field(name="Rank applied for", value=tier["label"], inline=True)
-    embed.add_field(
-        name="Interview", value=f"in <#{app['channel_id']}>", inline=True
-    )
+    embed.add_field(name="Status", value=STATUS_LABELS.get(app["status"], app["status"]), inline=True)
+    embed.add_field(name="Interview", value=f"<#{app['channel_id']}>", inline=True)
+    embed.add_field(name="Messages", value=str(len(transcript)), inline=True)
+
     if app["ai_score"] is not None:
-        embed.add_field(
-            name="AI suggestion",
-            value=(
-                f"**{app['ai_verdict'].title()}** - score **{app['ai_score']}/100**\n"
-                f"Rank suggested: **{_tier_label(app['guild_id'], app['track'], app['ai_tier'])}**\n"
-                f"{app['ai_reason'] or '*no reason*'}"
-            ),
-            inline=False,
+        ai_value = (
+            f"**{str(app['ai_verdict'] or '').upper()}** · **{app['ai_score']}/100**\n"
+            f"Suggested rank: **{_tier_label(app['guild_id'], app['track'], app['ai_tier'])}**"
         )
+        if app.get("ai_reason"):
+            ai_value += f"\n{app['ai_reason']}"
     else:
-        embed.add_field(
-            name="AI suggestion",
-            value="Not available. Decide from the interview.",
-            inline=False,
-        )
+        ai_value = "Not available. Decide from the interview."
+    embed.add_field(name="AI review", value=ai_value, inline=False)
 
-    transcript = format_transcript(load_transcript(app))
-    chunks = [transcript[i:i + 1000] for i in range(0, len(transcript), 1000)] or ["*empty*"]
-    for index, chunk in enumerate(chunks[:3], start=1):
-        name = "Interview" if index == 1 else f"Interview (part {index})"
-        embed.add_field(name=name, value=chunk, inline=False)
+    if app.get("reviewer_id") or app.get("decided_at"):
+        who = f"<@{app['reviewer_id']}>" if app.get("reviewer_id") else "AI (automatic)"
+        decision = f"**{STATUS_LABELS.get(app['status'], app['status'])}** by {who}"
+        if app.get("decision_reason"):
+            decision += f"\n{app['decision_reason']}"
+        embed.add_field(name="Decision", value=decision, inline=False)
 
+    if media:
+        names = [f"{item['kind']} · `{item['filename']}`" for item in media[:12]]
+        if len(media) > 12:
+            names.append(f"and {len(media) - 12} more")
+        media_value = "\n".join(names)
+    else:
+        media_value = "No images or videos were submitted."
     embed.add_field(
-        name="Status", value=STATUS_LABELS.get(app["status"], app["status"]), inline=False
+        name=f"Attachments ({len(media)})", value=media_value[:1024], inline=False
     )
-    embed.set_footer(text="A moderator with Manage Messages can decide.")
+    embed.add_field(
+        name="Transcript",
+        value=f"Attached as `interview-{app['id']}-transcript.txt` ({len(transcript)} messages).",
+        inline=False,
+    )
+    embed.set_footer(text="Manage Messages: Accept or Deny. Full log and media are attached.")
     return embed
+
+
+def _interview_log_specs(app: dict, guild=None, include_transcript: bool = True) -> list:
+    """Files to send with an interview log: transcript first, then media."""
+    specs = []
+    if include_transcript:
+        text = format_interview_log(app, guild)
+        specs.append(("bytes", f"interview-{app['id']}-transcript.txt", text.encode("utf-8")))
+    used = set()
+    for item in get_media_attachments(app):
+        name = item["filename"]
+        base, ext = os.path.splitext(name)
+        counter = 2
+        while name.lower() in used:
+            name = f"{base}_{counter}{ext}"
+            counter += 1
+        used.add(name.lower())
+        specs.append(("path", item["path"], name))
+    return specs
+
+
+def _make_discord_file(spec):
+    kind, first, second = spec
+    if kind == "bytes":
+        return discord.File(io.BytesIO(second), filename=first)
+    return discord.File(first, filename=second)
+
+
+async def _send_log_batches(channel, embed, app: dict, guild=None, view=None):
+    """Send the log embed with the transcript and every downloaded media file."""
+    specs = _interview_log_specs(app, guild)
+    batches = [
+        specs[i:i + MAX_FILES_PER_DISCORD_MESSAGE]
+        for i in range(0, len(specs), MAX_FILES_PER_DISCORD_MESSAGE)
+    ] or [[]]
+    first_message = None
+    try:
+        for index, batch in enumerate(batches):
+            files = [_make_discord_file(spec) for spec in batch]
+            kwargs = {"files": files} if files else {}
+            if index == 0:
+                first_message = await channel.send(embed=embed, view=view, **kwargs)
+            else:
+                await channel.send(**kwargs)
+        return first_message
+    except Exception as e:
+        print(f"Could not send every rank log file for #{app['id']}: {e}")
+        if first_message is not None:
+            return first_message
+        # Keep the review available even if a media file was rejected by Discord.
+        transcript = _interview_log_specs(app, guild)[:1]
+        files = [_make_discord_file(spec) for spec in transcript]
+        return await channel.send(embed=embed, view=view, files=files)
+
+
+async def _send_application_log(bot, guild, embed, app: dict, channel_id=None):
+    """Send one application log with transcript and media to a log channel."""
+    channel = await audit.resolve_log_channel(bot, guild, channel_id)
+    if channel is None:
+        return False
+    try:
+        await _send_log_batches(channel, embed, app, guild)
+        return True
+    except Exception as e:
+        print(f"Rank application log failed in {getattr(guild, 'id', '?')}: {e}")
+        return False
 
 
 async def post_review(bot, app_id: int):
@@ -1022,9 +1321,11 @@ async def post_review(bot, app_id: int):
         return
 
     try:
-        message = await channel.send(embed=embed, view=RankReviewView())
+        message = await _send_log_batches(channel, embed, app, guild, view=RankReviewView())
     except Exception as e:
         print(f"Could not post rank application #{app_id}: {e}")
+        return
+    if message is None:
         return
     set_application(app_id, review_channel_id=channel.id, review_message_id=message.id)
 
@@ -1132,7 +1433,8 @@ async def handle_rank_message(bot, message) -> bool:
         return False
 
     text = (message.content or "").strip()
-    if not text:
+    raw_attachments = list(getattr(message, "attachments", []) or [])
+    if not text and not raw_attachments:
         return False
     if text.lower() in ("cancel", "stop", "batal", "quit"):
         set_application(app["id"], status="CANCELLED")
@@ -1142,7 +1444,43 @@ async def handle_rank_message(bot, message) -> bool:
         )
         return True
 
-    add_transcript(app["id"], "user", text[:MAX_ANSWER_LENGTH])
+    attachments = []
+    if raw_attachments:
+        try:
+            attachments = await save_interview_attachments(
+                app["id"], app["guild_id"], raw_attachments
+            )
+        except Exception as e:
+            print(f"Could not save attachments for application #{app['id']}: {e}")
+            attachments = [
+                {
+                    "filename": _safe_filename(getattr(item, "filename", "file")),
+                    "content_type": getattr(item, "content_type", "") or "",
+                    "size": getattr(item, "size", 0) or 0,
+                    "kind": _attachment_kind(
+                        getattr(item, "filename", ""), getattr(item, "content_type", "") or ""
+                    ),
+                    "url": getattr(item, "url", "") or "",
+                    "downloaded": False,
+                    "note": f"download failed: {e}",
+                }
+                for item in raw_attachments
+            ]
+
+    transcript = load_transcript(app)
+    last = transcript[-1] if transcript else None
+    # A second attachment-only message is still part of the same answer.
+    if (
+        not text and attachments and last and last.get("role") == "user"
+        and last.get("attachments") and not (last.get("text") or "").strip()
+    ):
+        add_attachments_to_last_user(app["id"], attachments)
+        return True
+
+    add_transcript(
+        app["id"], "user", text[:MAX_ANSWER_LENGTH],
+        attachments=attachments or None,
+    )
     await ask_question(bot, app["id"])
     return True
 
@@ -1241,30 +1579,44 @@ async def decide_application(
     )
     await _close_thread(bot, app["channel_id"], thread_note)
 
+    track = get_track(guild.id, track_key)
+    track_label = f"{track['emoji']} {track['label']}".strip()
+    media_count = len(get_media_attachments(app))
     log = discord.Embed(
-        title="Rank application decided",
+        title=f"Rank interview log #{app_id}",
+        description=(
+            f"<@{app['user_id']}> — **{tier['label']}** · {track_label}\n"
+            f"Result: **{'Accepted' if accepted else 'Declined'}**"
+        ),
         color=discord.Color.green() if accepted else discord.Color.red(),
         timestamp=discord.utils.utcnow(),
     )
-    log.add_field(name="Application", value=f"#{app_id}", inline=True)
-    log.add_field(name="Member", value=f"<@{app['user_id']}>", inline=True)
+    log.add_field(name="Applicant", value=f"<@{app['user_id']}> (`{app['user_id']}`)", inline=True)
+    log.add_field(name="Track", value=track_label, inline=True)
     log.add_field(name="Rank", value=tier["label"], inline=True)
     log.add_field(
         name="Decided by",
         value="AI (automatic)" if auto else (f"<@{reviewer.id}>" if reviewer else "unknown"),
-        inline=False,
+        inline=True,
     )
+    log.add_field(name="Interview", value=f"<#{app['channel_id']}>", inline=True)
+    log.add_field(name="Media files", value=str(media_count), inline=True)
     if reason:
         log.add_field(name="Reason", value=reason[:1000], inline=False)
-    await _send_mod_log(bot, guild, log)
+    log.add_field(
+        name="Log files",
+        value=f"`interview-{app_id}-transcript.txt` and {media_count} media file(s) attached.",
+        inline=False,
+    )
+    await _send_application_log(bot, guild, log, app)
 
     if auto:
         channel = await _fetch_channel(bot, get_review_channel(guild.id))
         if channel:
             try:
-                await channel.send(embed=log)
-            except Exception:
-                pass
+                await _send_log_batches(channel, log, app, guild)
+            except Exception as e:
+                print(f"Could not post the automatic rank log in {guild.id}: {e}")
     else:
         await update_review_message(bot, app_id)
     return None
