@@ -13,8 +13,11 @@ import operator
 import os
 import re
 import html as _htmlmod
+import asyncio
 import random
+import shutil
 import sqlite3
+import tempfile
 import time
 import uuid as _uuid
 import string
@@ -709,6 +712,14 @@ IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
+VIDEO_TYPES = ("video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
+               "video/avi", "video/mpeg", "video/ogg", "video/x-msvideo")
+VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".mpeg", ".mpg",
+              ".m4v", ".ogv", ".3gp")
+MAX_VIDEOS = 2
+MAX_VIDEO_BYTES = 20 * 1024 * 1024
+MAX_MEDIA_FRAMES = 8
+
 _AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
 
 
@@ -826,6 +837,152 @@ async def _image_urls(attachments: list) -> list:
         mime = (att.content_type or "image/png").split(";")[0].strip()
         urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode()}")
     return urls
+
+
+def _ffmpeg_exe() -> str | None:
+    """Locate an ffmpeg binary: system PATH first, then the bundled one."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def video_attachments(message) -> list:
+    """Video attachments of a message, in order."""
+    attachments = getattr(message, "attachments", None) or []
+    out = []
+    for a in attachments:
+        mime = (a.content_type or "").split(";")[0].strip().lower()
+        name = (a.filename or "").lower()
+        if mime in VIDEO_TYPES or name.endswith(VIDEO_EXTS):
+            out.append(a)
+    return out
+
+
+async def _download_bytes(url: str, timeout: int = 60) -> bytes | None:
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    print(f"Video download failed: HTTP {resp.status}")
+                    return None
+                return await resp.read()
+    except Exception as e:
+        print(f"Video download error: {e}")
+        return None
+
+
+async def _probe_duration(ffmpeg: str, path: str) -> float:
+    # Prefer ffprobe when available.
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        cand = os.path.join(os.path.dirname(ffmpeg), "ffprobe")
+        if os.path.exists(cand):
+            ffprobe = cand
+    if ffprobe:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffprobe, "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", path,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await proc.communicate()
+            return float(out.decode().strip())
+        except Exception:
+            pass
+    # Fall back to parsing ffmpeg's stderr (imageio-ffmpeg ships no ffprobe).
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-i", path,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        _, err = await proc.communicate()
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err.decode(errors="ignore"))
+        if m:
+            h, mn, s = m.groups()
+            return int(h) * 3600 + int(mn) * 60 + float(s)
+    except Exception:
+        pass
+    return 0.0
+
+
+async def _extract_one_frame(ffmpeg: str, path: str, t: float, out_path: str) -> bool:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-ss", f"{t:.3f}", "-i", path,
+            "-frames:v", "1", "-q:v", "3", out_path,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        return os.path.exists(out_path) and os.path.getsize(out_path) > 0
+    except Exception:
+        return False
+
+
+async def _video_frames(attachments: list) -> list:
+    """Download videos and return JPEG frames as data URIs the AI can read."""
+    ffmpeg = _ffmpeg_exe()
+    if not ffmpeg:
+        print("Video processing skipped: ffmpeg not available")
+        return []
+    urls = []
+    for att in attachments[:MAX_VIDEOS]:
+        if att.size and att.size > MAX_VIDEO_BYTES:
+            print(f"Video skipped (too large): {att.filename}")
+            continue
+        raw = await _download_bytes(att.url, 120)
+        if not raw or len(raw) > MAX_VIDEO_BYTES:
+            continue
+        suffix = os.path.splitext(att.filename or "")[1].lower()
+        if suffix not in VIDEO_EXTS:
+            suffix = ".mp4"
+        tmpdir = tempfile.mkdtemp()
+        try:
+            input_path = os.path.join(tmpdir, "input" + suffix)
+            with open(input_path, "wb") as f:
+                f.write(raw)
+            duration = await _probe_duration(ffmpeg, input_path)
+            if duration and duration > 0.5:
+                ts = [duration * 0.1, duration * 0.33, duration * 0.66, duration * 0.9]
+            else:
+                ts = [0.0, 1.0, 2.0, 3.0]
+            # de-duplicate timestamps
+            seen = set()
+            uniq = []
+            for t in ts:
+                if duration and duration > 0.5:
+                    t = max(0.0, min(t, duration - 0.1))
+                else:
+                    t = max(0.0, t)
+                key = round(t, 2)
+                if key not in seen:
+                    seen.add(key)
+                    uniq.append(t)
+            if not uniq:
+                uniq = [0.0]
+            for i, t in enumerate(uniq):
+                if len(urls) >= MAX_MEDIA_FRAMES:
+                    break
+                out_path = os.path.join(tmpdir, f"frame_{i}.jpg")
+                ok = await _extract_one_frame(ffmpeg, input_path, t, out_path)
+                if not ok:
+                    continue
+                try:
+                    with open(out_path, "rb") as f:
+                        frame_raw = f.read()
+                except Exception:
+                    continue
+                if frame_raw:
+                    urls.append(
+                        f"data:image/jpeg;base64,{base64.b64encode(frame_raw).decode()}"
+                    )
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    return urls[:MAX_MEDIA_FRAMES]
 
 
 async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = None):
@@ -1740,14 +1897,30 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     lang = detect_lang(text)  # always "en" now
 
-    # Images can come with the message itself or with the message the user
-    # replied to, so "what is this?" works on both. Download them only when a
-    # provider in the chain can read an image.
-    attachments = image_attachments(message) + image_attachments(ref)
-    images = await _image_urls(attachments) if AI_VISION_READY else []
+    # Images and videos can come with the message itself or with the message
+    # the user replied to, so "what is this?" works on both. Download them
+    # only when a provider in the chain can read an image.
+    image_atts = image_attachments(message) + image_attachments(ref)
+    video_atts = video_attachments(message) + video_attachments(ref)
+    media_atts = image_atts + video_atts
 
-    if not text and attachments:
-        text = "Describe this image."
+    if video_atts and not _ffmpeg_exe():
+        await _send(message, "I can't read videos right now because video support (ffmpeg) is not installed on the bot server.", None)
+        return True
+
+    images = []
+    if AI_VISION_READY:
+        images += await _image_urls(image_atts)
+        if video_atts:
+            frames = await _video_frames(video_atts)
+            if frames:
+                images += frames
+                if text:
+                    text = text + "\n\n(The attached images are frames extracted from the video the user sent; analyze them as a video.)"
+    images = images[:MAX_MEDIA_FRAMES]
+
+    if not text and media_atts:
+        text = "Describe this video." if video_atts else "Describe this image."
 
     if not text:
         if explicit_mention or called_by_name:
@@ -1769,8 +1942,8 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         await _send(message, content, embed)
         return True
 
-    if attachments and not AI_VISION_READY:
-        await _send(message, "I can't look at images right now.", None)
+    if media_atts and not AI_VISION_READY:
+        await _send(message, "I can't look at images or videos right now.", None)
         return True
 
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
