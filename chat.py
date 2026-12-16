@@ -160,18 +160,45 @@ def h_help(bot, message, lang, text=""):
 def h_market(bot, message, lang, text=""):
     return L(
         lang,
-        "Marketplace guide:\n"
-        "- Find the marketplace panel in the server and click its button; the whole process happens in your DMs.\n"
-        "- Pick your listing type and skills, then fill in the details. Staff reviews it before it goes live.\n"
-        "- Use /mypost to edit, renew or close your listings, and /market_search to browse listings.\n"
-        "- Changed your mind while posting? Type abort in the DM.",
-        "Panduan marketplace:\n"
-        "- Cari panel marketplace di server lalu klik tombolnya; seluruh prosesnya berlangsung lewat DM.\n"
-        "- Pilih tipe listing dan skill, lalu isi detailnya. Staff akan me-review sebelum listing tayang.\n"
-        "- Pakai /mypost untuk edit, perpanjang, atau tutup listing-mu, dan /market_search untuk cari listing.\n"
-        "- Berubah pikiran saat posting? Ketik abort di DM.",
+        "RaDS Marketplace guide:\n\n"
+        "How it works\n"
+        "- The marketplace connects members who sell services with members who buy or hire. Posting is free.\n"
+        "- Every listing is reviewed by staff before it goes live.\n\n"
+        "Post a listing\n"
+        "1. Find the marketplace panel in the server and click Open Request. The form opens in your DMs (enable DMs from server members).\n"
+        "2. Step 1 of 3: pick Sell Services or Buy or Hire.\n"
+        "3. Step 2 of 3: pick 1 to 3 skills (e.g. Animator, Artist, Builder, Scripting, UI/UX, VFX, Modeler).\n"
+        "4. Step 3 of 3: click Fill Details Form and enter Title, Description, Budget or rate, and optional Portfolio or contact link, then submit.\n"
+        "5. You get a post ID. Staff reviews it: Accept publishes it to the right channel and DMs you; Deny sends you the reason by DM.\n"
+        "- To stop midway: click Cancel or type abort in the DM. A DM session expires after 15 minutes.\n\n"
+        "Manage your listings\n"
+        "- /mypost: view your pending and live listings; Edit (live only), Renew, or Close.\n"
+        "- /market_search [skill] [listing_type] [keyword]: search up to 8 live listings, newest first.\n"
+        "- On a live listing, press Contact Poster to DM the poster privately (30-minute cooldown per poster).\n\n"
+        "Limits (defaults; staff can change in /settings > Marketplace Limits)\n"
+        "- Cooldown: 24 hours between listings.\n"
+        "- Max pending + live listings: 3 per member.\n"
+        "- Listing lifetime: 14 days, with a reminder DM 2 days before expiry. Renew from /mypost.",
+        "Panduan RaDS Marketplace:\n\n"
+        "Cara kerja\n"
+        "- Marketplace menghubungkan member yang menjual jasa dengan member yang membeli atau merekrut. Posting gratis.\n"
+        "- Setiap listing direview staff sebelum tayang.\n\n"
+        "Cara posting\n"
+        "1. Cari panel marketplace di server lalu klik Open Request. Formulir terbuka di DM (aktifkan DM dari anggota server).\n"
+        "2. Langkah 1 dari 3: pilih Sell Services atau Buy or Hire.\n"
+        "3. Langkah 2 dari 3: pilih 1 sampai 3 skill (mis. Animator, Artist, Builder, Scripting, UI/UX, VFX, Modeler).\n"
+        "4. Langkah 3 dari 3: klik Fill Details Form lalu isi Judul, Deskripsi, Budget atau rate, dan link Portfolio atau kontak (opsional), lalu submit.\n"
+        "5. Kamu dapat ID posting. Staff mereview: Accept menerbitkan ke channel yang tepat dan DM kamu; Deny mengirim alasan lewat DM.\n"
+        "- Berubah pikiran? Klik Cancel atau ketik abort di DM. Sesi DM kedaluwarsa setelah 15 menit.\n\n"
+        "Kelola listing-mu\n"
+        "- /mypost: lihat listing pending dan live; Edit (hanya yang live), Renew, atau Close.\n"
+        "- /market_search [skill] [listing_type] [keyword]: cari hingga 8 listing live, terbaru dulu.\n"
+        "- Di listing live, tekan Contact Poster untuk DM poster secara privat (cooldown 30 menit per poster).\n\n"
+        "Batasan (default; staff bisa ubah di /settings > Marketplace Limits)\n"
+        "- Cooldown: 24 jam antar listing.\n"
+        "- Maks pending + live listing: 3 per member.\n"
+        "- Masa tayang listing: 14 hari, dengan pengingat DM 2 hari sebelum kedaluwarsa. Perpanjang dari /mypost.",
     ), None
-
 
 def h_roles(bot, message, lang, text=""):
     return L(
@@ -1498,6 +1525,14 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
         "encourage contacting trusted people or local emergency services.\n"
         "Server description (background only, do not bring it up unprompted): Roblox Developer School is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!\n"
+        "Marketplace (member-facing; share only when asked, never list staff commands): Posting is free. To post: find the marketplace panel, "
+        "click Open Request; the form opens in your DMs. Step 1: pick Sell Services or Buy or Hire. Step 2: pick 1 to 3 skills. "
+        "Step 3: click Fill Details Form and fill Title, Description, Budget or rate, and optional Portfolio or contact link, then submit. "
+        "You get a post ID; staff reviews it (Accept publishes to the right channel and DMs you, Deny sends the reason by DM). "
+        "To stop midway, click Cancel or type abort in the DM; a DM session expires after 15 minutes. Manage listings with /mypost "
+        "(Edit live listings, Renew, Close). Search with /market_search [skill] [listing_type] [keyword]. On a live listing press "
+        "Contact Poster to DM the poster privately (30-minute cooldown per poster). Limits (defaults): 24-hour cooldown between "
+        "listings, max 3 pending plus live listings per member, 14-day listing lifetime with a reminder DM 2 days before expiry.\n"
         "Server channels the bot can see (use this list to guide members):\n"
         + (directory or "(no channels found)")
     )
