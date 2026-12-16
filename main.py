@@ -1,10 +1,8 @@
 import os
-import re
 import training_data
 import random
 import secrets
 import sqlite3
-import math
 import time
 import traceback
 from rank_card import generate_rank_card
