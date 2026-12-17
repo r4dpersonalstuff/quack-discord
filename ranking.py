@@ -2372,10 +2372,11 @@ class TicketSetupView(OwnerPanelView):
 
     panel_title = "🎫 Ticket panel setup"
 
-    def __init__(self, author_id: int, guild_id: int, channel_id: int):
+    def __init__(self, author_id: int, guild_id: int, channel_id: int, guild=None):
         super().__init__(author_id, close_row=4)
         self.guild_id = guild_id
         self.channel_id = channel_id
+        self.guild = guild
         self.selected = ""
         topics = get_topics(guild_id)
         if topics:
@@ -2414,8 +2415,8 @@ class TicketSetupView(OwnerPanelView):
     def role_placeholder(self):
         topic = get_topic(self.guild_id, self.selected) if self.selected else None
         if topic and topic["staff_role_id"]:
-            role = topic["staff_role_id"]
-            return f"Staff role for {topic['label']} (now <@&{role}>)"[:150]
+            role = _role_display(self.guild, topic["staff_role_id"])
+            return f"Staff role for {topic['label']} (now {role})"[:150]
         return "Staff role to ping in the thread"
 
     def rebuild(self):
@@ -2426,7 +2427,7 @@ class TicketSetupView(OwnerPanelView):
         topics = get_topics(self.guild_id)
         lines = []
         for topic in topics[:15]:
-            role = f"<@&{topic['staff_role_id']}>" if topic["staff_role_id"] else "*not set*"
+            role = _role_display(self.guild, topic["staff_role_id"], missing="*not set*")
             channel = f"<#{topic['staff_channel_id']}>" if topic["staff_channel_id"] else "*mod log*"
             lines.append(
                 f"{topic['emoji']} **{topic['label']}** - {TOPIC_KIND_LABELS[topic['kind']]}\n"
@@ -2462,7 +2463,8 @@ class TicketSetupView(OwnerPanelView):
         save_topic(self.guild_id, self.selected, staff_role_id=role_id)
         await audit.log_interaction(
             interaction, "Ticket topic staff role changed",
-            [("Topic", f"`{self.selected}`"), ("Staff role", f"<@&{role_id}>")],
+            [("Topic", f"`{self.selected}`"),
+             ("Staff role", _role_display(interaction.guild, role_id))],
         )
         self.rebuild()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
@@ -2542,7 +2544,10 @@ class TicketSetupView(OwnerPanelView):
 
 
 async def send_ticket_setup(interaction: discord.Interaction):
-    view = TicketSetupView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+    view = TicketSetupView(
+        interaction.user.id, interaction.guild.id, interaction.channel.id,
+        guild=interaction.guild,
+    )
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
