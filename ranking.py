@@ -1940,7 +1940,7 @@ def _role_display(guild, role_id: int, missing: str = "role not set") -> str:
     role = guild.get_role(role_id) if guild is not None else None
     if role is None:
         return "role not found"
-    return f"@{role.name}"
+    return f"<@&{role_id}>"
 
 
 def build_rank_pick_embed(guild_id: int, guild=None) -> discord.Embed:
@@ -2415,8 +2415,9 @@ class TicketSetupView(OwnerPanelView):
     def role_placeholder(self):
         topic = get_topic(self.guild_id, self.selected) if self.selected else None
         if topic and topic["staff_role_id"]:
-            role = _role_display(self.guild, topic["staff_role_id"])
-            return f"Staff role for {topic['label']} (now {role})"[:150]
+            role = self.guild.get_role(topic["staff_role_id"]) if self.guild is not None else None
+            name = role.name if role is not None else "role not found"
+            return f"Staff role for {topic['label']} (now @{name})"[:150]
         return "Staff role to ping in the thread"
 
     def rebuild(self):
