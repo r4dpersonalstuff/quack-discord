@@ -39,6 +39,7 @@ from actions import (
     get_event_reference, set_event_reference, clear_event_reference,
 )
 import audit
+import automod
 from panel import OwnerPanelView
 from shop import (
     migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
@@ -390,6 +391,14 @@ async def on_message(message: discord.Message):
                             except discord.HTTPException:
                                 pass
             return
+
+    # --- AUTO-MOD ---
+    if message.guild:
+        try:
+            if await automod.handle_message(bot, message):
+                return
+        except Exception as e:
+            print(f"Auto-Mod failed in {message.guild.id}: {e}")
 
     try:
         training_data.record_user_message(
@@ -2413,7 +2422,20 @@ def build_settings_summary(guild_id: int) -> str:
         f"{format_market_limits()}\n\n"
         "Economy (press **Economy** below)\n"
         f"{format_work_config(guild_id)}\n"
-        f"Bobux grant cap: {format_bobux_cap(guild_id)}"
+        f"Bobux grant cap: {format_bobux_cap(guild_id)}\n\n"
+        "Auto-Mod (press **Auto-Mod** below)\n"
+        f"{format_automod_summary(guild_id)}"
+    )
+
+
+def format_automod_summary(guild_id: int) -> str:
+    cfg = automod.get_config(guild_id)
+    return (
+        f"Status: {'On' if cfg['enabled'] else 'Off'}\n"
+        f"Flood limit: {cfg['flood_limit']} messages / "
+        f"{automod.FLOOD_WINDOW_SECONDS} seconds\n"
+        f"Timeout: {cfg['timeout_minutes']} minute(s)\n"
+        f"Extra blocked domains: {len(cfg['extra_domains'])}"
     )
 
 
@@ -2592,6 +2614,11 @@ class SettingsPanelView(OwnerPanelView):
         view = EconomyConfigPanelView(self.author_id, self.guild_id)
         await interaction.response.edit_message(embed=view.panel_embed(), view=view)
 
+    @discord.ui.button(label="Auto-Mod", style=discord.ButtonStyle.primary, row=2)
+    async def automod_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = AutoModPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
 
 @bot.tree.command(name="settings", description="Open the panel for every server setting")
 @staff_only()
@@ -2749,6 +2776,295 @@ class MarketLimitsPanelView(OwnerPanelView):
         self.confirm_reset = False
         self.refresh_buttons()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+
+# AUTO-MOD PANEL
+class AutoModLimitsModal(discord.ui.Modal, title="Auto-Mod limits"):
+    def __init__(self, panel: "AutoModPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        cfg = automod.get_config(panel.guild_id)
+        self.flood_input = discord.ui.TextInput(
+            label=f"Flood limit (messages per {automod.FLOOD_WINDOW_SECONDS} seconds)",
+            default=str(cfg["flood_limit"]),
+            required=True,
+            max_length=2,
+        )
+        self.timeout_input = discord.ui.TextInput(
+            label="Timeout duration in minutes",
+            default=str(cfg["timeout_minutes"]),
+            required=True,
+            max_length=5,
+        )
+        self.add_item(self.flood_input)
+        self.add_item(self.timeout_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        flood_text = self.flood_input.value.strip()
+        timeout_text = self.timeout_input.value.strip()
+        if not flood_text.isdigit() or not (
+            automod.MIN_FLOOD_LIMIT <= int(flood_text) <= automod.MAX_FLOOD_LIMIT
+        ):
+            return await interaction.response.send_message(
+                f"**Flood limit** must be a whole number from {automod.MIN_FLOOD_LIMIT} "
+                f"to {automod.MAX_FLOOD_LIMIT}.",
+                ephemeral=True,
+            )
+        if not timeout_text.isdigit() or not (
+            automod.MIN_TIMEOUT_MINUTES <= int(timeout_text) <= automod.MAX_TIMEOUT_MINUTES
+        ):
+            return await interaction.response.send_message(
+                f"**Timeout** must be a whole number of minutes from "
+                f"{automod.MIN_TIMEOUT_MINUTES} to {automod.MAX_TIMEOUT_MINUTES:,}.",
+                ephemeral=True,
+            )
+
+        before = automod.get_config(self.panel.guild_id)
+        automod.update_config(
+            self.panel.guild_id,
+            flood_limit=int(flood_text),
+            timeout_minutes=int(timeout_text),
+        )
+        after = automod.get_config(self.panel.guild_id)
+        changes = []
+        if before["flood_limit"] != after["flood_limit"]:
+            changes.append((
+                "Flood limit",
+                f"`{before['flood_limit']}` → `{after['flood_limit']}` messages / "
+                f"{automod.FLOOD_WINDOW_SECONDS} seconds",
+            ))
+        if before["timeout_minutes"] != after["timeout_minutes"]:
+            changes.append((
+                "Timeout",
+                f"`{before['timeout_minutes']}` → `{after['timeout_minutes']}` minute(s)",
+            ))
+        if changes:
+            await log_setting_change(interaction, "Auto-Mod settings changed", changes)
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(
+            embed=self.panel.panel_embed(), view=self.panel
+        )
+
+
+class AutoModDomainsModal(discord.ui.Modal, title="Auto-Mod extra blocked domains"):
+    def __init__(self, panel: "AutoModPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        domains = automod.get_extra_domains(panel.guild_id)
+        self.domains_input = discord.ui.TextInput(
+            label="Domains (one per line or comma separated)",
+            style=discord.TextStyle.paragraph,
+            default="\n".join(domains),
+            required=False,
+            max_length=2000,
+        )
+        self.add_item(self.domains_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        domains, invalid = automod.parse_domains_text(self.domains_input.value)
+        if invalid:
+            return await interaction.response.send_message(
+                "Invalid domain(s): " + ", ".join(f"`{token}`" for token in invalid[:10]),
+                ephemeral=True,
+            )
+        before = automod.get_extra_domains(self.panel.guild_id)
+        automod.set_extra_domains(self.panel.guild_id, domains)
+        after = automod.get_extra_domains(self.panel.guild_id)
+        if before == after:
+            changes = [("Result", "No domains changed.")]
+        else:
+            changes = [(
+                "Extra blocked domains",
+                f"`{', '.join(before) or 'None'}` → `{', '.join(after) or 'None'}`",
+            )]
+        await log_setting_change(interaction, "Auto-Mod settings changed", changes)
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(
+            embed=self.panel.panel_embed(), view=self.panel
+        )
+
+
+class AutoModPanelView(OwnerPanelView):
+    """Setup panel for automatic spam and dangerous-link moderation."""
+
+    panel_title = "🛡️ Auto-Mod"
+
+    def __init__(self, author_id: int, guild_id: int):
+        super().__init__(author_id, close_row=4)
+        self.guild_id = guild_id
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Pick channels to exclude (replaces the list)",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            min_values=1,
+            max_values=25,
+            row=0,
+        )
+        self.channel_select.callback = self.pick_channels
+        self.add_item(self.channel_select)
+
+        self.role_select = discord.ui.RoleSelect(
+            placeholder="Pick roles to exclude (replaces the list)",
+            min_values=1,
+            max_values=25,
+            row=1,
+        )
+        self.role_select.callback = self.pick_roles
+        self.add_item(self.role_select)
+        self.refresh_buttons()
+
+    def panel_embed(self) -> discord.Embed:
+        cfg = automod.get_config(self.guild_id)
+        text = automod.describe_config(cfg)
+        text += (
+            "\n\nAdministrators and members with Manage Messages are always exempt. "
+            "Pick channels or roles below to replace the excluded lists. "
+            "Spam gets deleted, a timeout and a mod-log entry. Dangerous links get "
+            "deleted, a reply and a mod-log entry."
+        )
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=text,
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(
+            text="Only this moderator can use this panel. Every change is sent to the mod-log channel."
+        )
+        return embed
+
+    def refresh_buttons(self):
+        cfg = automod.get_config(self.guild_id)
+        if cfg["enabled"]:
+            self.toggle_button.label = "Turn Off"
+            self.toggle_button.style = discord.ButtonStyle.danger
+        else:
+            self.toggle_button.label = "Turn On"
+            self.toggle_button.style = discord.ButtonStyle.success
+
+    @staticmethod
+    def _format_ids(ids, kind: str) -> str:
+        if not ids:
+            return "None"
+        prefix = "#" if kind == "channel" else "@&"
+        return ", ".join(f"<{prefix}{item}>" if kind == "role" else f"<#{item}>" for item in ids)
+
+    async def pick_channels(self, interaction: discord.Interaction):
+        before = automod.get_config(self.guild_id)["excluded_channels"]
+        selected = [int(value.id) for value in self.channel_select.values]
+        automod.update_config(self.guild_id, excluded_channels=selected)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Excluded channels", f"{self._format_ids(before, 'channel')} → {self._format_ids(selected, 'channel')}")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_roles(self, interaction: discord.Interaction):
+        before = automod.get_config(self.guild_id)["excluded_roles"]
+        selected = [int(value.id) for value in self.role_select.values]
+        automod.update_config(self.guild_id, excluded_roles=selected)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Excluded roles", f"{self._format_ids(before, 'role')} → {self._format_ids(selected, 'role')}")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Turn Off", style=discord.ButtonStyle.danger, row=2)
+    async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = automod.get_config(self.guild_id)
+        new_state = not cfg["enabled"]
+        automod.update_config(self.guild_id, enabled=new_state)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Status", "On" if new_state else "Off")],
+        )
+        self.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Change Limits", style=discord.ButtonStyle.primary, row=2)
+    async def limits_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoModLimitsModal(self))
+
+    @discord.ui.button(label="Extra Domains", style=discord.ButtonStyle.secondary, row=2)
+    async def domains_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoModDomainsModal(self))
+
+    @discord.ui.button(label="Clear Exclusions", style=discord.ButtonStyle.secondary, row=3)
+    async def clear_exclusions(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = automod.get_config(self.guild_id)
+        if not cfg["excluded_channels"] and not cfg["excluded_roles"]:
+            return await interaction.response.send_message(
+                "No excluded channels or roles.", ephemeral=True
+            )
+        automod.update_config(self.guild_id, excluded_channels=[], excluded_roles=[])
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Exclusions", "Cleared all excluded channels and roles")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=3)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = SettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+
+@bot.tree.command(name="automod_blocklist", description="View, add, or remove Auto-Mod blocked domains")
+@app_commands.describe(
+    action="View the blocklist, add a domain, or remove a domain",
+    domain="Domain to add or remove (for Add and Remove)",
+)
+@app_commands.choices(action=[
+    app_commands.Choice(name="View", value="view"),
+    app_commands.Choice(name="Add", value="add"),
+    app_commands.Choice(name="Remove", value="remove"),
+])
+@staff_only()
+async def automod_blocklist_command(
+    interaction: discord.Interaction,
+    action: app_commands.Choice[str],
+    domain: str = None,
+):
+    act = action.value
+    description = "Pick **Add** or **Remove** and give a domain."
+    if act in ("add", "remove"):
+        if not domain:
+            return await interaction.response.send_message(
+                "Give a domain. Example: `/automod_blocklist action:Add domain:example.com`.",
+                ephemeral=True,
+            )
+        if act == "add":
+            ok, description, clean = automod.add_blocked_domain(interaction.guild.id, domain)
+        else:
+            ok, description, clean = automod.remove_blocked_domain(interaction.guild.id, domain)
+        if not ok:
+            return await interaction.response.send_message(description, ephemeral=True)
+        extra_now = automod.get_extra_domains(interaction.guild.id)
+        await audit.log_interaction(
+            interaction, "Auto-Mod blocklist changed",
+            [
+                ("Action", "Add" if act == "add" else "Remove"),
+                ("Domain", f"`{clean}`"),
+                ("Extra domains", ", ".join(f"`{d}`" for d in extra_now) or "None"),
+            ],
+        )
+
+    extra = automod.get_extra_domains(interaction.guild.id)
+    embed = discord.Embed(
+        title="Auto-Mod blocklist",
+        description=description,
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="Built-in domains",
+        value=", ".join(f"`{d}`" for d in sorted(automod.BUILTIN_DOMAINS))[:1024] or "None",
+        inline=False,
+    )
+    embed.add_field(
+        name="Extra domains",
+        value=", ".join(f"`{d}`" for d in extra)[:1024] or "None",
+        inline=False,
+    )
+    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 # BOT EVENTS
