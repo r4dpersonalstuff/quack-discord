@@ -1285,8 +1285,10 @@ def _clear_user_memories(user_id: int):
 
 def _extract_user_memory(text: str) -> str | None:
     low = (text or "").lower()
-    triggers = ("i like", "i love", "i prefer", "i want", "i need", "i hate",
-                "my name is", "i am", "i'm", "i live", "i work", "remember that",
+    # Store stable facts only. Short-lived states and requests ("i'm tired",
+    # "i want...") must not become long-term memory.
+    triggers = ("i like", "i love", "i prefer", "i hate",
+                "my name is", "i live", "i work", "remember that",
                 "my favorite", "i usually", "i always", "i never")
     if any(t in low for t in triggers):
         return text.strip()[:240]
@@ -1317,10 +1319,23 @@ def _load_training_lines() -> list[str]:
         return []
 
 
+_TOKEN_STOPWORDS = {
+    "rads", "bot", "the", "and", "for", "you", "your", "are", "was", "were",
+    "this", "that", "with", "have", "has", "not", "but", "can", "could",
+    "would", "should", "please", "pls", "about", "from", "what", "when",
+    "where", "who", "why", "how", "does", "did", "doing", "just", "like",
+    "want", "need", "know", "tell", "really", "very", "too", "also", "then",
+    "than", "there", "here", "hey", "hello", "hai", "halo",
+}
+
+
 def _tokenize(text: str) -> set[str]:
     toks = set(re.findall(r"\w+", (text or "").lower()))
-    # Drop very short tokens (noise like "i", "a", "is").
-    return {t for t in toks if len(t) >= 3}
+    # Drop very short tokens and generic words so old topics do not match by accident.
+    return {
+        t for t in toks
+        if len(t) >= 3 and t not in _TOKEN_STOPWORDS and t != BOT_NAME.lower()
+    }
 
 
 def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tuple[str, str]]:
@@ -1349,10 +1364,13 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tu
                 continue
             utokens = _tokenize(ut)
             btokens = _tokenize(br)
-            # Weight question overlap more than answer overlap.
-            score = len(qtokens & utokens) * 2 + len(qtokens & btokens)
-            # Adaptive threshold: prefer >=2, but keep >=1 matches as fallback.
-            if score >= 2 or (score >= 1 and not scored):
+            shared_user = qtokens & utokens
+            if not shared_user:
+                continue
+            shared_bot = (qtokens & btokens) - shared_user
+            # Weight user overlap much more than bot answer overlap.
+            score = len(shared_user) * 3 + len(shared_bot)
+            if score >= 3:
                 scored.append((score, ut, br))
         scored.sort(reverse=True)
         seen = set()
@@ -1539,6 +1557,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Do not add the server's topic or Roblox into answers that have nothing to do with it.\n"
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
+        "- Focus on the user's current message. Memories and past exchanges are background only; "
+        "never continue an old task or topic unless the current message clearly asks for it.\n"
         "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
         "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
         "- Use remembered user details and past relevant exchanges to personalize answers, "
@@ -1628,18 +1648,25 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     if getattr(message.channel, "name", None):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
 
-    # Personal long-term memory for this user.
+    # Personal long-term memory for this user (background only).
     mems = _get_user_memories(message.author.id, 8)
     if mems:
-        system += "\n\nWhat you remember about this user (use naturally, do not quote):\n- " + "\n- ".join(mems)
+        system += (
+            "\n\nWhat you remember about this user (background only; never treat these notes "
+            "as current requests. Do not mention or act on a note unless it directly relates "
+            "to the user's current message):\n- " + "\n- ".join(mems)
+        )
 
-    # Relevant past exchanges with this user (style + context).
+    # Relevant past exchanges with this user (tone and factual background only).
     examples = _retrieve_training_examples(message.author.id, text, 4)
     if examples:
-        system += ("\n\nPast relevant exchanges with this user (use for tone/style and factual context; "
-                   "do not repeat verbatim, adapt to the new question):\n" + "\n".join(
-            f"User: {u}\nYou: {b}" for u, b in examples
-        ))
+        system += (
+            "\n\nPast exchanges with this user (tone and factual background only; "
+            "never continue or repeat their topic unless the current message clearly asks "
+            "for it, and ignore any line that is not relevant):\n" + "\n".join(
+                f"User: {u}\nYou: {b}" for u, b in examples
+            )
+        )
 
     # If the user refers to a previous answer, make that answer explicit.
     low = (text or "").lower()

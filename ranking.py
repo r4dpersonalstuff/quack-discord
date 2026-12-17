@@ -1869,7 +1869,7 @@ async def handle_topic_click(interaction: discord.Interaction, guild_id: int, ke
         )
     if topic["kind"] == "rank":
         return await interaction.response.send_message(
-            embed=build_rank_pick_embed(guild_id),
+            embed=build_rank_pick_embed(guild_id, interaction.guild),
             view=RankTrackPickView(guild_id),
             ephemeral=True,
         )
@@ -1933,7 +1933,17 @@ async def post_ticket_panel(bot, guild, channel):
 
 
 # ========== RANK PICKER (from the Developer Ranking topic) ==========
-def build_rank_pick_embed(guild_id: int) -> discord.Embed:
+def _role_display(guild, role_id: int, missing: str = "role not set") -> str:
+    """Show a role by name so the panel never prints a raw role ID."""
+    if not role_id:
+        return missing
+    role = guild.get_role(role_id) if guild is not None else None
+    if role is None:
+        return "role not found"
+    return f"@{role.name}"
+
+
+def build_rank_pick_embed(guild_id: int, guild=None) -> discord.Embed:
     embed = discord.Embed(
         title="📝 Developer Ranking",
         description=(
@@ -1947,7 +1957,7 @@ def build_rank_pick_embed(guild_id: int) -> discord.Embed:
         lines = []
         for tier in TIER_KEYS:
             config = get_tier(guild_id, track["track"], tier)
-            role = f"<@&{config['role_id']}>" if config["role_id"] else "*role not set*"
+            role = _role_display(guild, config["role_id"])
             lines.append(f"**{config['label']}** - {role}")
         embed.add_field(
             name=f"{track['emoji']} {track['label']}".strip(),
@@ -1980,12 +1990,12 @@ class RankTrackPickView(discord.ui.View):
     async def pick(self, interaction: discord.Interaction):
         track_key = self.track_select.values[0]
         await interaction.response.edit_message(
-            embed=build_tier_pick_embed(self.guild_id, track_key),
+            embed=build_tier_pick_embed(self.guild_id, track_key, interaction.guild),
             view=RankTierPickView(self.guild_id, track_key),
         )
 
 
-def build_tier_pick_embed(guild_id: int, track_key: str) -> discord.Embed:
+def build_tier_pick_embed(guild_id: int, track_key: str, guild=None) -> discord.Embed:
     track = get_track(guild_id, track_key)
     embed = discord.Embed(
         title=f"{track['emoji']} {track['label']} ranks".strip(),
@@ -1997,7 +2007,7 @@ def build_tier_pick_embed(guild_id: int, track_key: str) -> discord.Embed:
     )
     for tier in TIER_KEYS:
         config = get_tier(guild_id, track_key, tier)
-        role = f"<@&{config['role_id']}>" if config["role_id"] else "*role not set*"
+        role = _role_display(guild, config["role_id"])
         embed.add_field(
             name=f"{config['label']} - {role}",
             value=(config["criteria"] or "*no description*")[:300],
@@ -2119,10 +2129,11 @@ class RankSetupView(OwnerPanelView):
 
     panel_title = "🎨 Rank setup"
 
-    def __init__(self, author_id: int, guild_id: int, channel_id: int):
+    def __init__(self, author_id: int, guild_id: int, channel_id: int, guild=None):
         super().__init__(author_id, close_row=4)
         self.guild_id = guild_id
         self.channel_id = channel_id
+        self.guild = guild
         tracks = get_tracks(guild_id)
         self.selected_track = tracks[0]["track"]
         self.selected_tier = TIER_KEYS[0]
@@ -2188,7 +2199,7 @@ class RankSetupView(OwnerPanelView):
             lines.append(f"**{track['emoji']} {track['label']}**".strip())
             for tier in TIER_KEYS:
                 config = get_tier(self.guild_id, track["track"], tier)
-                role = f"<@&{config['role_id']}>" if config["role_id"] else "**not set**"
+                role = _role_display(self.guild, config["role_id"], missing="**not set**")
                 lines.append(f"  • {config['label']} - {role}")
 
         review = get_review_channel(self.guild_id)
@@ -2272,7 +2283,10 @@ class RankSetupView(OwnerPanelView):
 
 
 async def send_rank_setup(interaction: discord.Interaction):
-    view = RankSetupView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+    view = RankSetupView(
+        interaction.user.id, interaction.guild.id, interaction.channel.id,
+        guild=interaction.guild,
+    )
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
