@@ -170,7 +170,11 @@ DEFAULT_QUESTIONS_BY_TRACK = {
 }
 
 
-def _question_bank(track_key: str, tier_key: str):
+def _question_bank(track_key: str, tier_key: str, guild_id: int = None):
+    if guild_id is not None:
+        saved = get_track_questions(guild_id, track_key)
+        if saved and isinstance(saved.get(tier_key), list) and saved[tier_key]:
+            return tuple(str(q) for q in saved[tier_key])
     track_banks = DEFAULT_QUESTIONS_BY_TRACK.get(track_key)
     if track_banks:
         bank = track_banks.get(tier_key)
@@ -212,8 +216,13 @@ def migrate_ranking_db(cursor):
         label TEXT NOT NULL,
         emoji TEXT DEFAULT '',
         description TEXT DEFAULT '',
+        questions TEXT,
         PRIMARY KEY (guild_id, track)
     )''')
+
+    track_cols = _columns(cursor, "rank_tracks")
+    if "questions" not in track_cols:
+        cursor.execute("ALTER TABLE rank_tracks ADD COLUMN questions TEXT")
 
     old_tiers = _columns(cursor, "ranking_tiers")
     if old_tiers and "track" not in old_tiers:
@@ -1023,6 +1032,60 @@ def get_track(guild_id: int, track: str) -> dict:
     return {"track": track, "label": track.title(), "emoji": "", "description": ""}
 
 
+def get_track_questions(guild_id: int, track: str) -> dict | None:
+    """Return the saved question bank for a track, or None."""
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT questions FROM rank_tracks WHERE guild_id = ? AND track = ?",
+            (guild_id, track),
+        ).fetchone()
+    if not row or not row[0]:
+        return None
+    try:
+        data = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def save_track_questions(guild_id: int, track: str, tier: str, questions: list) -> str | None:
+    """Save one tier's question bank for a track. Return an error text or None."""
+    if tier not in TIER_KEYS:
+        return "That rank tier does not exist."
+    clean = [str(q).strip() for q in questions if str(q).strip()]
+    if not clean:
+        return "Give at least one question."
+    current = get_track_questions(guild_id, track) or {}
+    current[tier] = clean
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "UPDATE rank_tracks SET questions = ? WHERE guild_id = ? AND track = ?",
+            (json.dumps(current, ensure_ascii=False), guild_id, track),
+        )
+        if conn.total_changes == 0:
+            return "That role track does not exist."
+    return None
+
+
+def clear_track_questions(guild_id: int, track: str, tier: str = None) -> str | None:
+    """Remove saved questions for one tier or the whole track."""
+    current = get_track_questions(guild_id, track)
+    if not current:
+        return "That track has no saved questions."
+    if tier is None:
+        current = {}
+    elif tier in current:
+        del current[tier]
+    else:
+        return "That tier has no saved questions."
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(
+            "UPDATE rank_tracks SET questions = ? WHERE guild_id = ? AND track = ?",
+            (json.dumps(current, ensure_ascii=False) if current else None, guild_id, track),
+        )
+    return None
+
+
 def add_track(guild_id: int, label: str, description: str = "", emoji: str = "🎨"):
     """Create a role track. Return (track_key, error)."""
     label = (label or "").strip()[:80]
@@ -1505,11 +1568,12 @@ def _interview_system(app: dict, track: dict, tier: dict) -> str:
         f"- Ask at least {max(5, MAX_QUESTIONS - 2)} questions and at most {MAX_QUESTIONS} questions in total.\n"
         "- Do not judge, praise, give a score or decide.\n"
         "- Do not repeat a question that is already answered.\n"
-        "- Reply in English only. No emojis."
+        "- Reply in English only. No emojis.\n"
+        "- Reply with one JSON object only: {\"followup\": true or false, \"question\": \"...\"}."
     )
 
 
-async def _ai_question(app: dict) -> str | None:
+async def _ai_question(app: dict) -> tuple[str | None, bool]:
     track = get_track(app["guild_id"], app["track"])
     tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = load_transcript(app)
@@ -1522,11 +1586,31 @@ async def _ai_question(app: dict) -> str | None:
         msgs = [{"role": "user", "content": "Begin the interview. Ask the first question."}]
     reply = await _ai_request(_interview_system(app, track, tier), msgs)
     if not reply:
-        return None
-    reply = reply.strip().strip('"')
+        return None, False
+    reply = reply.strip()
+    is_followup = False
+    question = reply
+    # Try JSON form first.
+    start = reply.find("{")
+    end = reply.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            data = json.loads(reply[start:end + 1])
+            if isinstance(data, dict):
+                is_followup = bool(data.get("followup", False))
+                question = str(data.get("question", "")).strip()
+        except ValueError:
+            pass
+    # Fall back to a [FOLLOWUP] prefix.
+    if question.startswith("[FOLLOWUP]"):
+        is_followup = True
+        question = question[len("[FOLLOWUP]"):].strip()
     # The stored transcript adds a counter; the model should not see it.
-    reply = re.sub(r"^\*\*Question \d+/\d+\*\*\s*-\s*", "", reply)
-    return reply[:400] or None
+    question = re.sub(r"^\*\*Question \d+/\d+\*\*\s*-\s*", "", question)
+    question = question.strip().strip('"')
+    if not question:
+        return None, False
+    return question[:400], is_followup
 
 
 def _verdict_system(app: dict, track: dict, tier: dict) -> str:
@@ -1604,16 +1688,14 @@ async def ask_question(bot, app_id: int):
     is_followup = False
     if app["mode"] in (MODE_RECOMMEND, MODE_AUTO) and AI_ENABLED:
         try:
-            question = await _ai_question(app)
+            question, is_followup = await _ai_question(app)
         except Exception as e:
             print(f"Rank AI question failed for #{app_id}: {e}")
-    if question and question.startswith("[FOLLOWUP]"):
-        is_followup = True
-        question = question[len("[FOLLOWUP]"):].strip()
+            question, is_followup = None, False
     if not question:
         tier_key = app.get("tier", "newbie")
         track_key = app.get("track", DEFAULT_TRACK)
-        bank = _question_bank(track_key, tier_key)
+        bank = _question_bank(track_key, tier_key, app.get("guild_id"))
         question = bank[min(answered, len(bank) - 1)]
     question = f"**Question {answered + 1}/{MAX_QUESTIONS}** - {question}"
 

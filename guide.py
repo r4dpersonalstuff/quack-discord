@@ -206,7 +206,10 @@ def _page_contents():
             "- `/rank_setup` — panel for tracks, tiers, roles, criteria, review channel and AI mode.\n"
             "- `/rank_track_add <name> [description] [emoji]` — add a role track.\n"
             "- `/rank_track_remove <track>` — remove a role track.\n"
-            "- `/rank_tier_set <track> <tier> [role] [label] [criteria]` — change one tier directly.\n\n"
+            "- `/rank_tier_set <track> <tier> [role] [label] [criteria]` — change one tier directly.\n"
+            "- `/rank_question_bank_set <track> <tier> <questions>` — save interview questions for a track and tier (one per line).\n"
+            "- `/rank_question_bank_view <track> [tier]` — show saved interview questions.\n"
+            "- `/rank_question_bank_clear <track> [tier]` — remove saved interview questions.\n\n"
             "The bot's role must be above every rank role. Accepting or declining sends the reason to the applicant "
             "and records the decision in the audit log.",
         ),

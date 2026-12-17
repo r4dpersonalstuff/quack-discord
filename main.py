@@ -68,7 +68,8 @@ from ranking import (
     RankReviewView, TicketPanelView, TicketCloseView, RANK_REVIEW_CHANNEL_KEY,
     add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
     validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
-    record_ticket_message,
+    record_ticket_message, save_track_questions, clear_track_questions,
+    get_track_questions, get_tier,
 )
 
 intents = discord.Intents.default()
@@ -1781,6 +1782,96 @@ async def rank_tier_set_command(
     await interaction.response.send_message(
         f"Updated **{tier.title()}** in track `{track}`.", ephemeral=True
     )
+
+
+@bot.tree.command(name="rank_question_bank_set", description="Set interview questions for a track and tier")
+@staff_only()
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier",
+    questions="One question per line",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_set_command(
+    interaction: discord.Interaction, track: str, tier: str, questions: str,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    qs = [line.strip() for line in (questions or "").splitlines() if line.strip()]
+    error = save_track_questions(interaction.guild.id, track, tier, qs)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank question bank updated",
+        [("Track", f"`{track}`"), ("Tier", tier), ("Questions", str(len(qs)))],
+    )
+    await interaction.response.send_message(
+        f"Saved {len(qs)} questions for **{tier.title()}** in track `{track}`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_question_bank_clear", description="Remove saved interview questions for a track and tier")
+@staff_only()
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier (optional; leave empty to clear the whole track)",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_clear_command(
+    interaction: discord.Interaction, track: str, tier: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    error = clear_track_questions(interaction.guild.id, track, tier)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank question bank cleared",
+        [("Track", f"`{track}`"), ("Tier", tier or "all")],
+    )
+    await interaction.response.send_message(
+        f"Cleared saved questions for `{track}`" + (f" / {tier}" if tier else "") + ".",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_question_bank_view", description="Show saved interview questions for a track")
+@staff_only()
+@discord.app_commands.describe(track="Role track", tier="Rank tier (optional)")
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_view_command(
+    interaction: discord.Interaction, track: str, tier: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    saved = get_track_questions(interaction.guild.id, track) or {}
+    if tier:
+        qs = saved.get(tier) or []
+        text = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(qs)) or "*none*"
+        return await interaction.response.send_message(
+            f"**{tier.title()}** questions for `{track}`:\n{text}", ephemeral=True
+        )
+    lines = []
+    for t in TIER_KEYS:
+        qs = saved.get(t) or []
+        lines.append(f"**{t.title()}** ({len(qs)}): " + ("; ".join(qs) if qs else "*none*")[:300])
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
 @bot.tree.command(name="ticket_setup", description="Open the panel for ticket topics, staff roles and log channels")
