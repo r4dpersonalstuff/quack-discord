@@ -141,6 +141,43 @@ DEFAULT_QUESTIONS_BY_TIER = {
     ),
 }
 
+DEFAULT_QUESTIONS_BY_TRACK = {
+    "animator": {
+        "newbie": (
+            "Which animation tools do you use, and for how long?",
+            "Share one finished animation you made yourself.",
+            "Which part of the animation did you do yourself?",
+            "What was the hardest part of that animation, and how did you solve it?",
+            "Why does your work fit the Newbie rank?",
+        ),
+        "intermediate": (
+            "Which animation tools do you use, and for how long?",
+            "Share one to three of your best animations.",
+            "Walk me through how you made one of them, step by step.",
+            "How do you handle timing and easing in that work?",
+            "What feedback have you received, and how did you use it?",
+            "Why does your work fit the Intermediate rank?",
+        ),
+        "veteran": (
+            "Which animation tools do you use, and for how long?",
+            "Share one to three of your best animations, including paid or team work.",
+            "Describe a hard problem you solved in a project and how you solved it.",
+            "How do you review or guide other people's animation work?",
+            "Show one work and explain every step you took to make it.",
+            "Why does your work fit the Veteran rank?",
+        ),
+    },
+}
+
+
+def _question_bank(track_key: str, tier_key: str):
+    track_banks = DEFAULT_QUESTIONS_BY_TRACK.get(track_key)
+    if track_banks:
+        bank = track_banks.get(tier_key)
+        if bank:
+            return bank
+    return DEFAULT_QUESTIONS_BY_TIER.get(tier_key, DEFAULT_QUESTIONS)
+
 STATUS_LABELS = {
     "OPEN": "Interview in progress",
     "REVIEW": "Waiting for staff",
@@ -159,7 +196,7 @@ APP_COLUMNS = (
     "closed_at", "end_reason", "duration_minutes", "questions_asked", "followup_count",
     "ai_requirements", "ai_evidence", "ai_result", "ai_suggested_rank",
     "ai_confidence", "ai_summary", "prompt_version", "model",
-    "manipulation_attempt", "manipulation_messages", "timezone",
+    "manipulation_attempt", "manipulation_messages",
 )
 
 
@@ -251,7 +288,6 @@ def migrate_ranking_db(cursor):
         ("model", "TEXT"),
         ("manipulation_attempt", "INTEGER DEFAULT 0"),
         ("manipulation_messages", "TEXT"),
-        ("timezone", "TEXT"),
     )
     for name, typ in new_columns:
         if name not in app_cols:
@@ -574,7 +610,7 @@ def format_interview_log(app: dict, guild=None) -> str:
     wide = "=" * 64
     thin = "-" * 64
 
-    tz = app.get("timezone") or app.get("tz") or "UTC"
+    tz = "UTC"
 
     def format_dt(value, with_tz=False):
         if not value:
@@ -1463,6 +1499,7 @@ def _interview_system(app: dict, track: dict, tier: dict) -> str:
         "- Questions must match this track and this rank. Do not use generic questions for every rank.\n"
         "- Cover every point in the rank requirements before the interview ends.\n"
         "- When an answer is vague, ask a follow-up that digs into it. Example: if the applicant says timing and easing, ask when they choose ease-out over ease-in.\n"
+        "- If the question digs into a previous answer, start it with [FOLLOWUP].\n"
         "- Ask for proof of work and check ownership: ask for links and ask the applicant to explain how they made the work.\n"
         "- Ask about process, decisions, tools and experience.\n"
         f"- Ask at least {max(5, MAX_QUESTIONS - 2)} questions and at most {MAX_QUESTIONS} questions in total.\n"
@@ -1564,14 +1601,19 @@ async def ask_question(bot, app_id: int):
         return
 
     question = None
+    is_followup = False
     if app["mode"] in (MODE_RECOMMEND, MODE_AUTO) and AI_ENABLED:
         try:
             question = await _ai_question(app)
         except Exception as e:
             print(f"Rank AI question failed for #{app_id}: {e}")
+    if question and question.startswith("[FOLLOWUP]"):
+        is_followup = True
+        question = question[len("[FOLLOWUP]"):].strip()
     if not question:
         tier_key = app.get("tier", "newbie")
-        bank = DEFAULT_QUESTIONS_BY_TIER.get(tier_key, DEFAULT_QUESTIONS)
+        track_key = app.get("track", DEFAULT_TRACK)
+        bank = _question_bank(track_key, tier_key)
         question = bank[min(answered, len(bank) - 1)]
     question = f"**Question {answered + 1}/{MAX_QUESTIONS}** - {question}"
 
@@ -1581,6 +1623,13 @@ async def ask_question(bot, app_id: int):
     try:
         await channel.send(question)
         add_transcript(app_id, "assistant", question)
+        if is_followup:
+            current = get_application(app_id)
+            if current is not None:
+                set_application(
+                    app_id,
+                    followup_count=(current.get("followup_count") or 0) + 1,
+                )
     except Exception as e:
         print(f"Could not ask a rank question in {app['channel_id']}: {e}")
 
@@ -1660,8 +1709,6 @@ async def finish_interview(bot, app_id: int):
         "end_reason": "Completed",
         "duration_minutes": duration_minutes,
         "questions_asked": questions_asked,
-        "followup_count": 0,
-        "timezone": "UTC",
         "prompt_version": PROMPT_VERSION,
         "model": getattr(chat, "AI_MODEL", None) or os.getenv("AI_MODEL") or "default",
     }
