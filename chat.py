@@ -25,7 +25,7 @@ import secrets
 import aiohttp
 import discord
 
-from emojis import GREETINGS_EMOJI
+from emojis import GREETINGS_EMOJI, SLEEPY_EMOJI, SHOCKED_EMOJI
 from market import DB_NAME
 import training_data
 from actions import try_handle_action
@@ -266,6 +266,14 @@ def h_compliment(bot, message, lang, text=""):
 
 
 def h_bye(bot, message, lang, text=""):
+    if re.search(r"\b(good\s*night|goodnight|night night|sleep well|selamat tidur|tidur dulu)\b", text.lower()):
+        return pick(
+            lang,
+            [f"Good night. Sleep well. {SLEEPY_EMOJI}",
+             f"Good night. Rest up. {SLEEPY_EMOJI}"],
+            [f"Selamat tidur. Istirahat yang cukup. {SLEEPY_EMOJI}",
+             f"Selamat tidur. Semoga mimpi indah. {SLEEPY_EMOJI}"],
+        ), None
     return pick(
         lang,
         ["See you around.", "Bye. Take care."],
@@ -701,7 +709,7 @@ def h_favorite(bot, message, lang, text=""):
 def h_bot_life(bot, message, lang, text=""):
     t = text.lower()
     if re.search(r"\b(sleep|tired|dream|tidur|mimpi)\b", t):
-        en, id_ = "Sleep? I never sleep. Uptime goes brrr.", "Tidur? Aku nggak pernah tidur. Uptime-nya lancar jaya."
+        en, id_ = f"Sleep? I never sleep. Uptime goes brrr. {SLEEPY_EMOJI}", f"Tidur? Aku nggak pernah tidur. Uptime-nya lancar jaya. {SLEEPY_EMOJI}"
     elif re.search(r"\b(eat|hungry|makan|lapar)\b", t):
         en, id_ = "I run on electricity and good vibes.", "Aku jalan pakai listrik dan vibes positif."
     else:
@@ -1516,7 +1524,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Avoid passive voice and missing subjects; name who does what.\n"
         "- Do not bold words for decoration. Remove bold unless it carries meaning.\n"
         "- Do not add headings that repeat the first sentence, or decorative emojis or arrows "
-        "(the greeting emoji rule below is the only exception).\n"
+        "(the custom emoji rules below are the only exception).\n"
         "- Remove chatbot residue: 'Great question!', 'I hope this helps!', 'Let me know if...'.\n"
         "- Do not add knowledge-limit disclaimers or guesses ('as of my last update', 'it is believed that').\n"
         "- Vary sentence length. Write specific details, not generic filler.\n"
@@ -1537,10 +1545,16 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "but never invent facts about the user.\n"
         "- For casual chat, keep replies short: 1-4 sentences. For learning, how-to, or explanation "
         "questions, give a complete and useful answer instead. Never go over 1500 characters. "
-        "Discord markdown is fine. Do not use emojis in your reply text, with one exception: "
-        f"when you greet a member or answer a greeting, include {GREETINGS_EMOJI} in the greeting. "
-        "You may put it at the start, middle, or end of the sentence. "
-        "Use this custom emoji only in greetings, never in other replies, answers, jokes or explanations. "
+        "Discord markdown is fine. You may use only these three custom emojis in your reply text, "
+        "and only when the context clearly matches their meaning. Put each emoji where it fits naturally.\n"
+        f"- {GREETINGS_EMOJI} (greetings): use it only when you greet a member or answer a greeting. "
+        "You may put it at the start, middle, or end of the greeting. Never use it in other replies.\n"
+        f"- {SLEEPY_EMOJI} (sleepy): use it only when the user or context is about sleep, sleepiness, "
+        "tiredness, bedtime, good night, or needing rest. Never use it for ordinary answers.\n"
+        f"- {SHOCKED_EMOJI} (shocked): use it only when reacting to surprising, shocking, unexpected "
+        "or startling news or events, or when the user expresses shock or surprise. Never use it for "
+        "ordinary answers, mild questions, or serious distress.\n"
+        "Do not use any other emojis in your reply text. "
         "Express mood only through reactions (the bot adds them).\n"
         "Discord does not render tables or HTML. Never write markdown tables "
         "(lines with | column | separators) and never write HTML tags such as <br>, <b> or <ul>. "
@@ -1842,7 +1856,7 @@ _INTENT_DEFS = [
         (r"^\s*(ok|okay|oke|okey|sip|siap|noted|alright|got it|gotcha)\W*$",),
     ]),
     ("bye", h_bye, [
-        (r"\b(bye|goodbye|see you|see ya|cya|gtg|sampai jumpa|dadah|good night|goodnight|selamat tidur)\b",),
+        (r"\b(bye|goodbye|see you|see ya|cya|gtg|sampai jumpa|dadah|good night|goodnight|night night|sleep well|selamat tidur|tidur dulu)\b",),
     ]),
     ("greeting", h_greeting, [
         (r"\b(hello|hi|hey|hai|halo|hallo|yo|sup|oi|woi)\b",),
