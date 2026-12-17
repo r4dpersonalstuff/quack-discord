@@ -31,6 +31,7 @@ import audit
 from panel import OwnerPanelView
 from market import DB_NAME
 from economy import get_guild_setting, set_guild_setting, MOD_LOG_CHANNEL_KEY
+import chat
 from chat import AI_ENABLED, _ai_request
 
 # ========== CONFIG ==========
@@ -92,6 +93,7 @@ DEFAULT_TOPICS = (
 
 MAX_QUESTIONS = 5
 MAX_ANSWER_LENGTH = 1500
+PROMPT_VERSION = "rank-interview-v2"
 AI_PASS_SCORE = 60
 
 # Interview media: download images, videos and audio so they can be sent with the log.
@@ -512,15 +514,17 @@ def format_interview_log(app: dict, guild=None) -> str:
     wide = "=" * 64
     thin = "-" * 64
 
-    def when(value):
+    tz = app.get("timezone") or app.get("tz") or "UTC"
+
+    def format_dt(value, with_tz=False):
         if not value:
             return "-"
-        return str(value).replace("T", " ")[:19]
-
-    def field(label, value):
-        if value == "":
-            return f"  {label}:"
-        return f"  {label:<13}: {value}"
+        text = str(value).replace("T", " ")
+        if " " in text:
+            text = text[:19]
+        if with_tz:
+            text = f"{text} ({tz})"
+        return text
 
     def wrapped(text):
         lines = []
@@ -545,50 +549,312 @@ def format_interview_log(app: dict, guild=None) -> str:
     def plural(count, word):
         return f"{count} {word}{'' if count == 1 else 's'}"
 
+    server_name = getattr(guild, "name", None) or str(app.get("guild_id") or "Server")
+
+    # Applicant info (best effort, never crash).
+    member = None
+    if guild is not None and hasattr(guild, "get_member"):
+        try:
+            member = guild.get_member(int(app.get("user_id")))
+        except Exception:
+            member = None
+
+    display_name = (
+        app.get("display_name") or app.get("applicant_display_name")
+        or app.get("applicant_name")
+    )
+    if not display_name and member is not None:
+        display_name = getattr(member, "display_name", None) or getattr(member, "name", None)
+    if not display_name:
+        display_name = "-"
+
+    joined = (app.get("joined_at") or app.get("joined_server")
+              or app.get("member_joined_at"))
+    if not joined and member is not None:
+        joined = getattr(member, "joined_at", None)
+    joined_str = format_dt(joined) if joined else "-"
+
+    current_rank = (app.get("current_rank") or app.get("current_rank_label")
+                    or app.get("rank"))
+    if not current_rank and member is not None:
+        try:
+            role_ids = {get_tier(app["guild_id"], app["track"], t)["role_id"] for t in TIER_KEYS}
+            for role in getattr(member, "roles", []) or []:
+                if getattr(role, "id", None) in role_ids:
+                    for t in TIER_KEYS:
+                        if get_tier(app["guild_id"], app["track"], t)["role_id"] == role.id:
+                            current_rank = get_tier(app["guild_id"], app["track"], t)["label"]
+                            break
+                    break
+        except Exception:
+            current_rank = None
+    if not current_rank:
+        current_rank = "-"
+
+    prev = (app.get("previous_applications") or app.get("previous_apps")
+            or app.get("previous_application_list"))
+    if prev is None:
+        try:
+            with sqlite3.connect(DB_NAME) as conn:
+                rows = conn.execute(
+                    "SELECT id, created_at, status FROM rank_applications "
+                    "WHERE guild_id = ? AND user_id = ? ORDER BY id",
+                    (app.get("guild_id"), app.get("user_id")),
+                ).fetchall()
+            prev = []
+            for aid, created_at, status in rows:
+                if app.get("id") is not None and aid == app.get("id"):
+                    continue
+                prev.append({"created_at": created_at, "status": status})
+        except Exception:
+            prev = None
+
+    if isinstance(prev, list):
+        count = len(prev)
+        details = []
+        for item in prev:
+            if isinstance(item, dict):
+                date = format_dt(item.get("created_at") or item.get("date") or item.get("at"))
+                result = item.get("status") or item.get("result") or item.get("outcome") or "-"
+                details.append(f"{date}: {result}")
+            else:
+                details.append(str(item))
+        detail_text = ", ".join(details)
+    elif isinstance(prev, int):
+        count = prev
+        detail_text = ""
+    elif prev in (None, ""):
+        count = app.get("previous_application_count")
+        if count is None:
+            count = 0
+        detail_text = ""
+    else:
+        count = app.get("previous_application_count")
+        if count is None:
+            count = 0
+        detail_text = str(prev)
+    if count is None:
+        count = 0
+    prev_text = str(count)
+    if detail_text:
+        prev_text += f" ({detail_text})"
+
+    # Session info.
+    opened = app.get("opened_at") or app.get("created_at")
+    closed = (app.get("closed_at") or app.get("finished_at")
+              or app.get("decided_at"))
+    if not closed and transcript:
+        closed = transcript[-1].get("at")
+    opened_str = format_dt(opened, with_tz=True)
+    closed_str = format_dt(closed, with_tz=True) if closed else "-"
+
+    duration = (app.get("duration") or app.get("duration_minutes")
+                or app.get("duration_min"))
+    if duration is None and opened and closed:
+        try:
+            from datetime import datetime as _dt
+            start = _dt.fromisoformat(str(opened).replace("Z", "+00:00"))
+            end = _dt.fromisoformat(str(closed).replace("Z", "+00:00"))
+            duration = int((end - start).total_seconds() // 60)
+        except Exception:
+            duration = None
+    duration_str = (f"{duration} minutes" if duration is not None else "-")
+
+    end_reason = (app.get("end_reason") or app.get("ended_because")
+                  or app.get("end_cause"))
+    if not end_reason:
+        status = app.get("status")
+        if status == "CANCELLED":
+            end_reason = "Applicant left"
+        elif status in ("ACCEPTED", "DENIED", "REVIEW"):
+            end_reason = "Completed"
+        else:
+            end_reason = "Completed" if transcript else "-"
+
+    questions_asked = (app.get("questions_asked") or app.get("question_count"))
+    if questions_asked is None:
+        questions_asked = sum(
+            1 for e in transcript if e.get("role") in ("assistant", "bot", "interviewer")
+        )
+    followups = (app.get("followup_count") or app.get("follow_ups")
+                or app.get("followups"))
+    if followups is None:
+        followups = 0
+
+    # AI review.
+    reqs = (app.get("ai_requirements") or app.get("ai_per_requirement")
+            or app.get("requirements") or app.get("ai_review_items")
+            or app.get("per_requirement"))
+    ai_review_lines = []
+    if isinstance(reqs, list):
+        for item in reqs:
+            if isinstance(item, dict):
+                point = (item.get("point") or item.get("requirement")
+                         or item.get("criteria") or item.get("name")
+                         or item.get("key") or "-")
+                rating = (item.get("rating") or item.get("result")
+                          or item.get("level") or item.get("status") or "-")
+                reason = (item.get("reason") or item.get("note")
+                          or item.get("explanation") or "")
+                line = f"    {point} : {rating}"
+                if reason:
+                    line += f"  - {reason}"
+                ai_review_lines.append(line)
+            else:
+                ai_review_lines.append(f"    {item}")
+    elif isinstance(reqs, dict):
+        for point, val in reqs.items():
+            if isinstance(val, dict):
+                rating = val.get("rating") or val.get("result") or val.get("level") or "-"
+                reason = val.get("reason") or val.get("note") or ""
+                line = f"    {point} : {rating}"
+                if reason:
+                    line += f"  - {reason}"
+                ai_review_lines.append(line)
+            else:
+                ai_review_lines.append(f"    {point} : {val}")
+    if not ai_review_lines:
+        ai_review_lines.append("    (no per-requirement review available)")
+
+    evidence = (app.get("ai_evidence") or app.get("evidence")
+                or app.get("work_evidence"))
+    if isinstance(evidence, list):
+        parts = []
+        for idx, item in enumerate(evidence, start=1):
+            if isinstance(item, dict):
+                work = (item.get("work") or item.get("name")
+                        or item.get("title") or f"work {idx}")
+                viewed = item.get("viewed")
+                if viewed is None:
+                    viewed_str = "Viewed" if item.get("seen") else "Not viewed"
+                else:
+                    viewed_str = "Viewed" if viewed else "Not viewed"
+                ownership = (item.get("ownership") or item.get("ownership_confirmed")
+                            or item.get("owned"))
+                if isinstance(ownership, bool):
+                    own_str = "Yes" if ownership else "No"
+                elif ownership is None:
+                    own_str = "No"
+                else:
+                    own_str = str(ownership)
+                parts.append(f"{work}: {viewed_str}, ownership confirmed {own_str}")
+            else:
+                parts.append(str(item))
+        evidence_str = "; ".join(parts) if parts else "-"
+    elif evidence is None or evidence == "":
+        evidence_str = "-"
+    else:
+        evidence_str = str(evidence)
+
+    result_applied = (app.get("ai_result_for_applied")
+                      or app.get("ai_result")
+                      or app.get("result_for_applied_rank")
+                      or app.get("result_applied"))
+    if not result_applied:
+        verdict = str(app.get("ai_verdict") or "").lower()
+        score = app.get("ai_score")
+        if verdict == "accept" and (score is None or score >= AI_PASS_SCORE):
+            result_applied = "MEETS"
+        elif verdict == "reject":
+            result_applied = "DOES NOT MEET"
+        else:
+            result_applied = "NEEDS STAFF REVIEW"
+
+    suggested = (app.get("ai_suggested_rank") or app.get("suggested_rank")
+                 or app.get("suggested"))
+    if suggested is None and app.get("ai_tier"):
+        suggested = _tier_label(app["guild_id"], app["track"], app.get("ai_tier"))
+    suggested_str = suggested if suggested not in (None, "") else "None"
+
+    confidence = (app.get("ai_confidence") or app.get("confidence")
+                  or app.get("ai_confidence_level"))
+    if not confidence:
+        score = app.get("ai_score")
+        if score is None:
+            confidence = "Low"
+        elif score >= 80:
+            confidence = "High"
+        elif score >= 60:
+            confidence = "Medium"
+        else:
+            confidence = "Low"
+
+    summary = (app.get("ai_summary") or app.get("ai_reason")
+               or app.get("summary") or app.get("ai_summary_text"))
+    summary = summary if summary not in (None, "") else "-"
+
+    prompt_version = (app.get("prompt_version") or app.get("prompt_ver")
+                      or app.get("prompt") or PROMPT_VERSION)
+    model = (app.get("model") or app.get("ai_model") or app.get("model_name")
+             or getattr(chat, "AI_MODEL", None) or os.getenv("AI_MODEL") or "default")
+    manipulation = (app.get("manipulation_attempt") or app.get("manipulation")
+                    or app.get("ai_manipulation") or app.get("manipulation_detected"))
+    manip_msgs = (app.get("manipulation_messages")
+                  or app.get("manipulation_message_numbers")
+                  or app.get("manipulation_msgs"))
+    if isinstance(manipulation, list):
+        manip_msgs = manipulation
+        manipulation = True
+    if manipulation is True:
+        if manip_msgs:
+            if isinstance(manip_msgs, (list, tuple)):
+                nums = ", ".join(str(n) for n in manip_msgs)
+            else:
+                nums = str(manip_msgs)
+            manip_str = f"Yes ({nums})"
+        else:
+            manip_str = "Yes"
+    elif manipulation in (False, None, 0, "No", "no", "NO", ""):
+        manip_str = "No"
+    else:
+        manip_str = str(manipulation)
+
     lines = [
         wide,
-        "  RaDS RANK INTERVIEW LOG",
+        f"  {server_name} RANK INTERVIEW LOG",
         f"  Application #{app['id']}",
         wide,
         "",
+        "APPLICANT",
+        thin,
+        f"  Mention / ID        : <@{app['user_id']}> ({app['user_id']})",
+        f"  Display name        : {display_name}",
+        f"  Joined server       : {joined_str}",
+        f"  Current rank        : {current_rank}",
+        f"  Previous applications: {prev_text}",
+        "",
         "APPLICATION",
         thin,
-        field("Server", guild.name if guild else app["guild_id"]),
-        field("Applicant", f"<@{app['user_id']}> ({app['user_id']})"),
-        field("Track", f"{track['emoji']} {track['label']}".strip()),
-        field("Rank applied", tier["label"]),
-        field("Mode", MODE_LABELS.get(app["mode"], app["mode"])),
-        field("Status", STATUS_LABELS.get(app["status"], app["status"])),
-        field("Opened", when(app.get("created_at"))),
-    ]
-
-    if app.get("ai_score") is not None:
-        lines.extend(["", "AI REVIEW", thin])
-        lines.append(field(
-            "Verdict",
-            f"{str(app.get('ai_verdict') or '').upper()} | {app['ai_score']}/100 | "
-            f"suggested {_tier_label(app['guild_id'], app['track'], app.get('ai_tier'))}",
-        ))
-        if app.get("ai_reason"):
-            lines.append(field("Reason", ""))
-            lines.extend(wrapped(app["ai_reason"]))
-
-    decision = []
-    if app.get("reviewer_id"):
-        decision.append(field("Decided by", f"<@{app['reviewer_id']}>"))
-    elif app.get("decided_at"):
-        decision.append(field("Decided by", "AI (automatic)"))
-    if app.get("decided_at"):
-        decision.append(field("Decided at", when(app.get("decided_at"))))
-    if app.get("decision_reason"):
-        decision.append(field("Note", ""))
-        decision.extend(wrapped(app["decision_reason"]))
-    if decision:
-        lines.extend(["", "DECISION", thin, *decision])
-
-    lines.extend([
+        f"  Track / Rank applied: {track['emoji']} {track['label']}".rstrip() + f" / {tier['label']}",
+        f"  Mode                : {MODE_LABELS.get(app['mode'], app['mode'])}",
+        f"  Status              : {STATUS_LABELS.get(app['status'], app['status'])}",
         "",
+        "SESSION",
         thin,
+        f"  Opened              : {opened_str}",
+        f"  Closed              : {closed_str}",
+        f"  Duration            : {duration_str}",
+        f"  Ended because       : {end_reason}",
+        f"  Questions asked     : {questions_asked} (follow-ups: {followups})",
+        "",
+        "AI REVIEW",
+        thin,
+        "  Per requirement:",
+    ]
+    lines.extend(ai_review_lines)
+    lines.extend([
+        f"  Evidence            : {evidence_str}",
+        f"  Result for applied rank : {result_applied}",
+        f"  Suggested rank          : {suggested_str}",
+        f"  Confidence              : {confidence}",
+        f"  Summary                 : {summary}",
+        "",
+        "AUDIT",
+        thin,
+        f"  Prompt version      : {prompt_version}",
+        f"  Model               : {model}",
+        f"  Manipulation attempt: {manip_str}",
+        "",
         f"TRANSCRIPT ({plural(len(transcript), 'message')})",
         thin,
         "",
@@ -597,8 +863,8 @@ def format_interview_log(app: dict, guild=None) -> str:
         lines.append("  No messages were recorded.")
     for number, entry in enumerate(transcript, start=1):
         who = "APPLICANT" if entry.get("role") == "user" else "INTERVIEWER"
-        stamp = when(entry.get("at"))
-        lines.append(f"[{number:02d}] {who}  |  {stamp}")
+        stamp = format_dt(entry.get("at"))
+        lines.append(f"[{number:02d}] {who} | {stamp}")
         text = (entry.get("text") or "").strip()
         if text:
             lines.extend(wrapped(text))
@@ -614,17 +880,6 @@ def format_interview_log(app: dict, guild=None) -> str:
             lines.append("     (empty message)")
         lines.append("")
 
-    media = get_media_attachments(app)
-    lines.extend([
-        thin,
-        f"DOWNLOADED MEDIA ({plural(len(media), 'file')})",
-        thin,
-    ])
-    if media:
-        for index, item in enumerate(media, start=1):
-            lines.append(f"  {index}. {item['kind'].upper()}: {item['filename']}")
-    else:
-        lines.append("  No images, videos or audio were downloaded.")
     lines.append(wide)
     return "\n".join(lines) + "\n"
 
