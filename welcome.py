@@ -15,11 +15,12 @@ import time
 import discord
 
 import audit
+from emojis import GREETINGS_EMOJI
 from market import DB_NAME
 
 MAX_MESSAGE_LENGTH = 1500
 DEFAULT_MESSAGE = (
-    "Welcome to **{server}**, {user}!\n"
+    f"{GREETINGS_EMOJI} Welcome to **{{server}}**, {{user}}!\n"
     "You are member number **{member_count}**. Say hi and read the rules to get started."
 )
 DEFAULT_GOODBYE = (

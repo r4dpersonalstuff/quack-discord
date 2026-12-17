@@ -25,6 +25,7 @@ import secrets
 import aiohttp
 import discord
 
+from emojis import GREETINGS_EMOJI
 from market import DB_NAME
 import training_data
 from actions import try_handle_action
@@ -272,22 +273,53 @@ def h_bye(bot, message, lang, text=""):
     ), None
 
 
+def _greeting_line(main: str, tail: str) -> str:
+    """Put the greeting emoji at the start, middle, or end of the greeting."""
+    e = GREETINGS_EMOJI
+    return random.choice([
+        f"{e} {main} {tail}",
+        f"{main} {e} {tail}",
+        f"{main} {tail} {e}",
+    ])
+
+
 def h_greeting(bot, message, lang, text=""):
     n = _name(message)
     t = text.lower()
     if re.search(r"\b(morning|pagi)\b", t):
-        return L(lang, f"Good morning, {n}.", f"Selamat pagi, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good morning, {n}.", "I hope your day goes well."),
+            _greeting_line(f"Selamat pagi, {n}.", "Semoga harimu menyenangkan."),
+        ), None
     if re.search(r"\b(afternoon|siang)\b", t):
-        return L(lang, f"Good afternoon, {n}.", f"Selamat siang, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good afternoon, {n}.", "I hope your afternoon is going well."),
+            _greeting_line(f"Selamat siang, {n}.", "Semoga siangmu menyenangkan."),
+        ), None
     if re.search(r"\b(evening|sore)\b", t):
-        return L(lang, f"Good evening, {n}.", f"Selamat sore, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good evening, {n}.", "I hope you are doing well."),
+            _greeting_line(f"Selamat sore, {n}.", "Semoga kabarmu baik."),
+        ), None
     if re.search(r"\bmalam\b", t):
-        return L(lang, f"Good evening, {n}.", f"Selamat malam, {n}."), None
-    return pick(
+        return L(
+            lang,
+            _greeting_line(f"Good evening, {n}.", "I hope you are doing well."),
+            _greeting_line(f"Selamat malam, {n}.", "Semoga kabarmu baik."),
+        ), None
+    main, tail = pick(
         lang,
-        [f"Hello {n}. Is there anything I can help with?", f"Hi {n}. Nice to meet you.", f"Hey, {BOT_NAME} here."],
-        [f"Halo {n}. Ada yang bisa kubantu?", f"Hai {n}. Senang ketemu kamu.", f"Yo, {BOT_NAME} di sini."],
-    ), None
+        [(f"Hello {n}.", "Is there anything I can help with?"),
+         (f"Hi {n}.", "Nice to meet you."),
+         (f"Hey, {BOT_NAME} here.", "How can I help?")],
+        [(f"Halo {n}.", "Ada yang bisa kubantu?"),
+         (f"Hai {n}.", "Senang ketemu kamu."),
+         (f"Yo, {BOT_NAME} di sini.", "Ada yang bisa kubantu?")],
+    )
+    return _greeting_line(main, tail), None
 
 
 START_TIME = time.time()
@@ -1483,7 +1515,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Avoid inflated significance. Keep the fact; drop the dressing.\n"
         "- Avoid passive voice and missing subjects; name who does what.\n"
         "- Do not bold words for decoration. Remove bold unless it carries meaning.\n"
-        "- Do not add headings that repeat the first sentence, or decorative emojis or arrows.\n"
+        "- Do not add headings that repeat the first sentence, or decorative emojis or arrows "
+        "(the greeting emoji rule below is the only exception).\n"
         "- Remove chatbot residue: 'Great question!', 'I hope this helps!', 'Let me know if...'.\n"
         "- Do not add knowledge-limit disclaimers or guesses ('as of my last update', 'it is believed that').\n"
         "- Vary sentence length. Write specific details, not generic filler.\n"
@@ -1504,7 +1537,10 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "but never invent facts about the user.\n"
         "- For casual chat, keep replies short: 1-4 sentences. For learning, how-to, or explanation "
         "questions, give a complete and useful answer instead. Never go over 1500 characters. "
-        "Discord markdown is fine. Do not use emojis in your reply text. "
+        "Discord markdown is fine. Do not use emojis in your reply text, with one exception: "
+        f"when you greet a member or answer a greeting, include {GREETINGS_EMOJI} in the greeting. "
+        "You may put it at the start, middle, or end of the sentence. "
+        "Use this custom emoji only in greetings, never in other replies, answers, jokes or explanations. "
         "Express mood only through reactions (the bot adds them).\n"
         "Discord does not render tables or HTML. Never write markdown tables "
         "(lines with | column | separators) and never write HTML tags such as <br>, <b> or <ul>. "
