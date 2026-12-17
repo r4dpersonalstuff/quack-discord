@@ -40,6 +40,7 @@ from actions import (
 )
 import audit
 import automod
+import antiraid
 from panel import OwnerPanelView
 from shop import (
     migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
@@ -486,6 +487,11 @@ async def on_message(message: discord.Message):
 
 @bot.event
 async def on_member_join(member: discord.Member):
+    try:
+        if await antiraid.handle_member_join(bot, member):
+            return
+    except Exception as e:
+        print(f"Anti-Raid failed for {member.id} in {member.guild.id}: {e}")
     try:
         await send_welcome(member)
     except Exception as e:
@@ -2373,6 +2379,7 @@ SETTING_TARGETS = (
     {"key": HONEYPOT_CHANNEL_KEY, "label": "Honeypot Channel", "guild_scoped": True},
     {"key": TRIVIA_REMINDER_CHANNEL_KEY, "label": "Trivia Reminder Channel", "guild_scoped": True},
     {"key": RANK_REVIEW_CHANNEL_KEY, "label": "Rank Application Review Channel", "guild_scoped": True},
+    {"key": antiraid.ANTI_RAID_CHANNEL_KEY, "label": "Anti-Raid Announcement Channel", "guild_scoped": True},
 )
 
 
@@ -2411,7 +2418,9 @@ def channel_settings_summary(guild_id: int) -> str:
         "Trivia Reminder Channel (/trivia reminder)\n"
         f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
         "Rank Application Review Channel (/rank_setup)\n"
-        f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}"
+        f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}\n\n"
+        "Anti-Raid Announcement Channel\n"
+        f"Channels: {status(antiraid.ANTI_RAID_CHANNEL_KEY, 'Not Set (no announcement)')}"
     )
 
 
@@ -3100,6 +3109,11 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
+
+    try:
+        await antiraid.restore_lockdowns(bot)
+    except Exception as e:
+        print(f"Anti-Raid restore failed: {e}")
 
 
 TOKEN = os.getenv("DISCORD_TOKEN")
