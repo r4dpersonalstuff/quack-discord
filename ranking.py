@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sqlite3
+import textwrap
 from datetime import datetime
 
 import discord
@@ -508,7 +509,7 @@ def format_interview_log(app: dict, guild=None) -> str:
     track = get_track(app["guild_id"], app["track"])
     tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = load_transcript(app)
-    divider = "=" * 64
+    wide = "=" * 64
     thin = "-" * 64
 
     def when(value):
@@ -516,65 +517,116 @@ def format_interview_log(app: dict, guild=None) -> str:
             return "-"
         return str(value).replace("T", " ")[:19]
 
-    lines = [
-        divider,
-        f"RaDS RANK INTERVIEW LOG  |  Application #{app['id']}",
-        divider,
-        f"Server       : {guild.name if guild else app['guild_id']}",
-        f"Applicant    : <@{app['user_id']}> ({app['user_id']})",
-        f"Track        : {track['emoji']} {track['label']}".strip(),
-        f"Rank applied : {tier['label']}",
-        f"Mode         : {MODE_LABELS.get(app['mode'], app['mode'])}",
-        f"Status       : {STATUS_LABELS.get(app['status'], app['status'])}",
-        f"Opened       : {when(app.get('created_at'))}",
-    ]
-    if app.get("ai_score") is not None:
-        lines.append(
-            f"AI review    : {str(app.get('ai_verdict') or '').upper()} | "
-            f"{app['ai_score']}/100 | suggested "
-            f"{_tier_label(app['guild_id'], app['track'], app.get('ai_tier'))}"
-        )
-        if app.get("ai_reason"):
-            lines.append(f"AI reason    : {app['ai_reason']}")
-    if app.get("reviewer_id"):
-        lines.append(f"Decided by   : <@{app['reviewer_id']}>")
-    elif app.get("decided_at"):
-        lines.append("Decided by   : AI (automatic)")
-    if app.get("decided_at"):
-        lines.append(f"Decided at   : {when(app.get('decided_at'))}")
-    if app.get("decision_reason"):
-        lines.append(f"Decision note: {app['decision_reason']}")
-    lines.extend([thin, "INTERVIEW TRANSCRIPT", thin])
+    def field(label, value):
+        if value == "":
+            return f"  {label}:"
+        return f"  {label:<13}: {value}"
 
+    def wrapped(text):
+        lines = []
+        for raw in text.splitlines() or [""]:
+            raw = raw.rstrip()
+            if not raw:
+                lines.append("")
+                continue
+            lines.extend(
+                textwrap.wrap(
+                    raw,
+                    width=70,
+                    initial_indent="     ",
+                    subsequent_indent="     ",
+                    break_long_words=False,
+                    break_on_hyphens=False,
+                )
+                or [""]
+            )
+        return lines
+
+    def plural(count, word):
+        return f"{count} {word}{'' if count == 1 else 's'}"
+
+    lines = [
+        wide,
+        "  RaDS RANK INTERVIEW LOG",
+        f"  Application #{app['id']}",
+        wide,
+        "",
+        "APPLICATION",
+        thin,
+        field("Server", guild.name if guild else app["guild_id"]),
+        field("Applicant", f"<@{app['user_id']}> ({app['user_id']})"),
+        field("Track", f"{track['emoji']} {track['label']}".strip()),
+        field("Rank applied", tier["label"]),
+        field("Mode", MODE_LABELS.get(app["mode"], app["mode"])),
+        field("Status", STATUS_LABELS.get(app["status"], app["status"])),
+        field("Opened", when(app.get("created_at"))),
+    ]
+
+    if app.get("ai_score") is not None:
+        lines.extend(["", "AI REVIEW", thin])
+        lines.append(field(
+            "Verdict",
+            f"{str(app.get('ai_verdict') or '').upper()} | {app['ai_score']}/100 | "
+            f"suggested {_tier_label(app['guild_id'], app['track'], app.get('ai_tier'))}",
+        ))
+        if app.get("ai_reason"):
+            lines.append(field("Reason", ""))
+            lines.extend(wrapped(app["ai_reason"]))
+
+    decision = []
+    if app.get("reviewer_id"):
+        decision.append(field("Decided by", f"<@{app['reviewer_id']}>"))
+    elif app.get("decided_at"):
+        decision.append(field("Decided by", "AI (automatic)"))
+    if app.get("decided_at"):
+        decision.append(field("Decided at", when(app.get("decided_at"))))
+    if app.get("decision_reason"):
+        decision.append(field("Note", ""))
+        decision.extend(wrapped(app["decision_reason"]))
+    if decision:
+        lines.extend(["", "DECISION", thin, *decision])
+
+    lines.extend([
+        "",
+        thin,
+        f"TRANSCRIPT ({plural(len(transcript), 'message')})",
+        thin,
+        "",
+    ])
     if not transcript:
-        lines.append("No messages were recorded.")
+        lines.append("  No messages were recorded.")
     for number, entry in enumerate(transcript, start=1):
-        who = "Applicant" if entry.get("role") == "user" else "Interviewer"
+        who = "APPLICANT" if entry.get("role") == "user" else "INTERVIEWER"
         stamp = when(entry.get("at"))
-        text = (entry.get("text") or "").strip()
         lines.append(f"[{number:02d}] {who}  |  {stamp}")
+        text = (entry.get("text") or "").strip()
         if text:
-            lines.extend(f"    {line}" for line in text.splitlines() or [""])
+            lines.extend(wrapped(text))
         for item in entry.get("attachments") or []:
             status = "downloaded" if item.get("downloaded") else item.get("note", "link only")
             lines.append(
-                f"    - {item.get('kind', 'file').upper()}: {item.get('filename', 'file')} ({status})"
+                f"     [{item.get('kind', 'file').upper()}] "
+                f"{item.get('filename', 'file')} ({status})"
             )
             if item.get("url"):
-                lines.append(f"      {item['url']}")
+                lines.append(f"     {item['url']}")
         if not text and not entry.get("attachments"):
-            lines.append("    (empty message)")
+            lines.append("     (empty message)")
         lines.append("")
 
     media = get_media_attachments(app)
-    lines.extend([thin, f"DOWNLOADED MEDIA: {len(media)} file(s)", thin])
+    lines.extend([
+        thin,
+        f"DOWNLOADED MEDIA ({plural(len(media), 'file')})",
+        thin,
+    ])
     if media:
-        for item in media:
-            lines.append(f"- {item['kind'].upper()}: {item['filename']}")
+        for index, item in enumerate(media, start=1):
+            lines.append(f"  {index}. {item['kind'].upper()}: {item['filename']}")
     else:
-        lines.append("No images, videos or audio were downloaded.")
-    lines.append(divider)
-    return "\n".join(lines)
+        lines.append("  No images, videos or audio were downloaded.")
+    lines.append(wide)
+    return "\n".join(lines) + "\n"
 
 
 # ========== RANK TRACKS ==========
