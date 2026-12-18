@@ -36,6 +36,24 @@ AI_AUTO_REPLY = os.getenv("AI_AUTO_REPLY", "0").strip().lower() in ("1", "true",
 _last_reply: dict[int, float] = {}
 
 
+def auto_reply_enabled(guild_id: int | None) -> bool:
+    """Per-server auto-reply switch. Unset means the AI_AUTO_REPLY env default."""
+    if guild_id is not None:
+        try:
+            stored = get_text_setting(f"AI_AUTO_REPLY_{guild_id}", "")
+        except Exception:
+            stored = ""
+        if stored in ("on", "off"):
+            return stored == "on"
+    return AI_AUTO_REPLY
+
+
+def set_auto_reply_enabled(guild_id: int | None, enabled: bool):
+    if guild_id is None:
+        return
+    set_text_setting(f"AI_AUTO_REPLY_{guild_id}", "on" if enabled else "off")
+
+
 # ========== TEXT SETTINGS ==========
 
 _CONFIG_TABLE_READY = False
@@ -2039,7 +2057,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     # Auto-reply without a trigger only when AI_AUTO_REPLY is on and AI is ready.
     triggered = explicit_mention or called_by_name or reply_to_bot
-    auto_reply = AI_AUTO_REPLY and AI_ENABLED and not triggered
+    auto_reply = auto_reply_enabled(getattr(message.guild, "id", None)) and AI_ENABLED and not triggered
     if not triggered and not auto_reply:
         return False
 

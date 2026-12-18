@@ -70,6 +70,19 @@ Set one provider. If you set more than one, the bot uses the first one in this o
 | `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
 | `AI_API_KEY` | Key for `AI_BASE_URL`. |
 
+### Auto-reply (no mention needed)
+
+By default the bot answers only when someone mentions it, calls its name or replies to it. Auto-reply makes the bot answer normal chat messages too, without a trigger. It still needs an AI provider.
+
+Turn it on per server from Discord:
+
+1. Run `/settings` (Manage Messages).
+2. Press **Auto-Reply: Off**. The button changes to **Auto-Reply: On**.
+
+Messages that start with `!` are never taken over by auto-reply; prefix commands keep working. The bot still uses a short per-user cooldown to prevent spam.
+
+You can also set the default for every server with the `AI_AUTO_REPLY` environment variable (`1` or `true` turns it on). A server setting made from `/settings` overrides that default.
+
 ### Images
 
 Mention the bot with an image attached, or reply to a message that has an image, and ask about it. You do not need to write text: the bot then describes the image. The bot reads PNG, JPEG, WebP and GIF, up to 4 images of 8 MB each per message.

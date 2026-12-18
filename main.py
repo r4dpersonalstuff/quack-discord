@@ -13,7 +13,8 @@ from discord.ext import commands, tasks
 
 from chat import (
     handle_chat, build_server_text,
-    ai_summary,
+    ai_summary, AI_ENABLED,
+    auto_reply_enabled, set_auto_reply_enabled,
     _get_user_memories, _clear_user_memories
 )
 from market import (
@@ -2686,18 +2687,49 @@ class SettingsPanelView(OwnerPanelView):
     def __init__(self, author_id: int, guild_id: int):
         super().__init__(author_id, close_row=2)
         self.guild_id = guild_id
+        self.refresh_auto_reply_button()
+
+    def auto_reply_status(self) -> str:
+        if not AI_ENABLED:
+            return "Off (no AI provider is configured)"
+        return "On" if auto_reply_enabled(self.guild_id) else "Off"
+
+    def refresh_auto_reply_button(self):
+        on = AI_ENABLED and auto_reply_enabled(self.guild_id)
+        self.auto_reply_button.label = f"Auto-Reply: {'On' if on else 'Off'}"
+        self.auto_reply_button.style = (
+            discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+        )
 
     def panel_embed(self) -> discord.Embed:
         embed = discord.Embed(
             title=self.panel_title,
             description=(
-                f"{build_settings_summary(self.guild_id)}\n\n"
+                f"{build_settings_summary(self.guild_id)}\n"
+                f"**AI auto-reply:** {self.auto_reply_status()}\n\n"
                 "Pick a section below. Every change is sent to the mod-log channel."
             ),
             color=discord.Color.dark_theme(),
         )
         embed.set_footer(text="Only this moderator can use this panel.")
         return embed
+
+    @discord.ui.button(label="Auto-Reply: Off", style=discord.ButtonStyle.secondary, row=2)
+    async def auto_reply_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        new_state = not auto_reply_enabled(self.guild_id)
+        if new_state and not AI_ENABLED:
+            return await interaction.response.send_message(
+                "Auto-reply needs an AI provider. Set GROQ_API_KEY or GEMINI_API_KEY "
+                "on the bot host, restart the bot, then press this button again.",
+                ephemeral=True,
+            )
+        set_auto_reply_enabled(self.guild_id, new_state)
+        await log_setting_change(
+            interaction, "AI auto-reply changed",
+            [("Auto-reply", "On" if new_state else "Off")],
+        )
+        self.refresh_auto_reply_button()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Channel Settings", style=discord.ButtonStyle.primary, row=2)
     async def channel_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
