@@ -33,7 +33,22 @@ from actions import try_handle_action
 BOT_NAME = "RaDS"
 COOLDOWN_SECONDS = 3
 AI_AUTO_REPLY = os.getenv("AI_AUTO_REPLY", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_number(name: str, default, cast):
+    try:
+        return cast(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# Auto-reply only replies to some messages, not all of them.
+AI_AUTO_REPLY_COOLDOWN = max(0, _env_number("AI_AUTO_REPLY_COOLDOWN", 60, int))
+AI_AUTO_REPLY_CHANCE = max(0.0, min(1.0, _env_number("AI_AUTO_REPLY_CHANCE", 0.25, float)))
+AI_AUTO_REPLY_CHAT_WINDOW = max(0, _env_number("AI_AUTO_REPLY_CHAT_WINDOW", 20, int))
 _last_reply: dict[int, float] = {}
+_auto_reply_at: dict[int, float] = {}
+_channel_activity: dict[int, list[tuple[int, float]]] = {}
 
 
 def auto_reply_enabled(guild_id: int | None) -> bool:
@@ -2061,6 +2076,9 @@ async def handle_chat(bot, message: discord.Message) -> bool:
 
     ref = message.reference.resolved if message.reference else None
     reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
+    reply_to_other = (
+        isinstance(ref, discord.Message) and ref.author.id != uid and not ref.author.bot
+    )
 
     # When the user replies to a message, give the AI that text so it can
     # explain or answer questions about it. This includes a reply to the bot
@@ -2071,16 +2089,39 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         if quoted_body:
             quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
 
+    now = time.monotonic()
+    # Track recent human messages per channel so the bot stays out of a
+    # conversation between members.
+    activity = _channel_activity.setdefault(message.channel.id, [])
+    activity[:] = [
+        (author_id, ts) for author_id, ts in activity
+        if now - ts < AI_AUTO_REPLY_CHAT_WINDOW
+    ]
+    other_member_chatting = any(author_id != message.author.id for author_id, _ in activity)
+    activity.append((message.author.id, now))
+
     # Auto-reply without a trigger only when AI_AUTO_REPLY is on and AI is ready.
+    # It also skips replies to other members, member-to-member chat, the channel
+    # cooldown, and most messages by random chance.
     triggered = explicit_mention or called_by_name or reply_to_bot
-    auto_reply = auto_reply_enabled(getattr(message.guild, "id", None)) and AI_ENABLED and not triggered
+    channel_cooldown_ok = now - _auto_reply_at.get(message.channel.id, 0) >= AI_AUTO_REPLY_COOLDOWN
+    auto_reply = (
+        not triggered
+        and auto_reply_enabled(getattr(message.guild, "id", None))
+        and AI_ENABLED
+        and not reply_to_other
+        and not other_member_chatting
+        and channel_cooldown_ok
+        and random.random() < AI_AUTO_REPLY_CHANCE
+    )
     if not triggered and not auto_reply:
         return False
 
-    now = time.monotonic()
     if now - _last_reply.get(message.author.id, 0) < COOLDOWN_SECONDS:
         return True
     _last_reply[message.author.id] = now
+    if auto_reply:
+        _auto_reply_at[message.channel.id] = now
 
     lang = detect_lang(text)  # always "en" now
 

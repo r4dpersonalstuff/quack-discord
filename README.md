@@ -81,6 +81,14 @@ Turn it on per server from Discord:
 
 Messages that start with `!` are never taken over by auto-reply; prefix commands keep working. The bot still uses a short per-user cooldown to prevent spam.
 
+Auto-reply does not answer every message:
+
+- It skips a message when the member is replying to another member, or when another member posted in the same channel within the last `AI_AUTO_REPLY_CHAT_WINDOW` seconds (default `20`).
+- It waits `AI_AUTO_REPLY_COOLDOWN` seconds (default `60`) between auto-replies in the same channel.
+- It only auto-replies to a share of messages, set by `AI_AUTO_REPLY_CHANCE` (default `0.25`, so about 1 in 4 messages).
+
+Mentions, name calls and replies to the bot always get a reply, whatever these settings say.
+
 You can also set the default for every server with the `AI_AUTO_REPLY` environment variable (`1` or `true` turns it on). A server setting made from `/settings` overrides that default.
 
 ### Images
