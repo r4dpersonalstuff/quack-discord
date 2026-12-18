@@ -1277,7 +1277,7 @@ def _clean_ai_format(text: str) -> str:
         "shocked": SHOCKED_EMOJI,
     }
     text = re.sub(
-        r"<\s*(greetings|sleepy|shocked)\s*>",
+        r"<\s*:?\s*(greetings|sleepy|shocked)\s*(?::\d+)?\s*>",
         lambda m: aliases[m.group(1).lower()],
         text,
         flags=re.IGNORECASE,
