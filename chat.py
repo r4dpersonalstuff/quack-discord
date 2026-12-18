@@ -1561,17 +1561,74 @@ async def _web_search(query: str, max_results: int = 4) -> str:
 
 
 def _is_public_channel(guild: discord.Guild, ch) -> bool:
-    """Return True only when @everyone can view this channel."""
+    """Return True only when @everyone can view this channel and its category."""
     default_role = getattr(guild, "default_role", None)
     if default_role is None:
         return False
+    targets = [ch]
+    category = getattr(ch, "category", None)
+    if category is not None:
+        targets.append(category)
+    for target in targets:
+        try:
+            if not target.permissions_for(default_role).view_channel:
+                return False
+        except Exception:
+            overwrite = getattr(target, "overwrites", {}).get(default_role)
+            if overwrite is None or overwrite.view_channel is not True:
+                return False
+        try:
+            overwrite = getattr(target, "overwrites", {}).get(default_role)
+            if overwrite is not None and overwrite.view_channel is False:
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _public_channels(guild: discord.Guild, include_categories: bool = False) -> list:
+    """Return public channels the AI may list or name in replies."""
     try:
-        return bool(ch.permissions_for(default_role).view_channel)
+        return [
+            c for c in guild.channels
+            if (include_categories or c.type != discord.ChannelType.category)
+            and _is_public_channel(guild, c)
+        ]
     except Exception:
-        overwrite = getattr(ch, "overwrites", {}).get(default_role)
-        if overwrite is not None and overwrite.view_channel is False:
-            return False
-        return True
+        return []
+
+
+def _strip_unknown_channel_refs(text: str, guild: discord.Guild) -> str:
+    """Replace mentions of missing or non-public channels with neutral text."""
+    if not text or guild is None:
+        return text
+    channels = _public_channels(guild)
+    ids = {getattr(c, "id", None) for c in channels}
+    names = {
+        str(getattr(c, "name", "")).lower()
+        for c in channels if getattr(c, "name", None)
+    }
+
+    def fix_segment(segment: str) -> str:
+        def repl_id(match):
+            try:
+                allowed = int(match.group(1)) in ids
+            except Exception:
+                allowed = False
+            return match.group(0) if allowed else "the right channel"
+
+        def repl_name(match):
+            allowed = match.group(1).lower() in names
+            return match.group(0) if allowed else "the right channel"
+
+        segment = re.sub(r"<#(\d+)>", repl_id, segment)
+        return re.sub(r"(?<![\w/#&])#([A-Za-z][A-Za-z0-9_-]{0,99})", repl_name, segment)
+
+    # Keep code blocks untouched.
+    parts = text.split("```")
+    for i in range(0, len(parts), 2):
+        parts[i] = fix_segment(parts[i])
+    return "```".join(parts)
 
 
 def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
@@ -1581,20 +1638,19 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
         if t == discord.ChannelType.text:
             return f"#{ch.name}"
         if t == discord.ChannelType.news:
-            return f"#announcements:{ch.name}"
+            return f"#{ch.name} (announcements)"
         if t == discord.ChannelType.voice:
             return f"voice: {ch.name}"
         if t == discord.ChannelType.stage_voice:
             return f"stage: {ch.name}"
         if t == discord.ChannelType.forum:
-            return f"#forum:{ch.name}"
+            return f"#{ch.name} (forum)"
         if t == discord.ChannelType.thread:
             return None
         return f"{t.name}: {ch.name}"
 
-    try:
-        channels = [c for c in guild.channels if _is_public_channel(guild, c)]
-    except Exception:
+    channels = _public_channels(guild, include_categories=True)
+    if not channels:
         return ""
 
     def fmt(ch):
@@ -1849,7 +1905,11 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     msgs.append({"role": "user", "content": prompt})
 
     system = _ai_system_prompt(message.guild) + _casual_example_prompt()
-    if getattr(message.channel, "name", None):
+    if (
+        message.guild is not None
+        and getattr(message.channel, "name", None)
+        and _is_public_channel(message.guild, message.channel)
+    ):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
     if GIPHY_ENABLED:
         system += (
@@ -1920,6 +1980,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
 
     reply = _clean_ai_format((await _ai_request(system, msgs, images) or "").strip())
     reply, gif_query = _extract_gif_query(reply)
+    reply = _strip_unknown_channel_refs(reply, message.guild).strip()
     if not reply:
         return None, None
     gif_url = None
