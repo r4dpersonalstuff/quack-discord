@@ -25,6 +25,7 @@ import secrets
 import aiohttp
 import discord
 
+from emojis import GREETINGS_EMOJI, SLEEPY_EMOJI, SHOCKED_EMOJI
 from market import DB_NAME
 import training_data
 from actions import try_handle_action
@@ -265,6 +266,14 @@ def h_compliment(bot, message, lang, text=""):
 
 
 def h_bye(bot, message, lang, text=""):
+    if re.search(r"\b(good\s*night|goodnight|night night|sleep well|selamat tidur|tidur dulu)\b", text.lower()):
+        return pick(
+            lang,
+            [f"Good night. Sleep well. {SLEEPY_EMOJI}",
+             f"Good night. Rest up. {SLEEPY_EMOJI}"],
+            [f"Selamat tidur. Istirahat yang cukup. {SLEEPY_EMOJI}",
+             f"Selamat tidur. Semoga mimpi indah. {SLEEPY_EMOJI}"],
+        ), None
     return pick(
         lang,
         ["See you around.", "Bye. Take care."],
@@ -272,22 +281,53 @@ def h_bye(bot, message, lang, text=""):
     ), None
 
 
+def _greeting_line(main: str, tail: str) -> str:
+    """Put the greeting emoji at the start, middle, or end of the greeting."""
+    e = GREETINGS_EMOJI
+    return random.choice([
+        f"{e} {main} {tail}",
+        f"{main} {e} {tail}",
+        f"{main} {tail} {e}",
+    ])
+
+
 def h_greeting(bot, message, lang, text=""):
     n = _name(message)
     t = text.lower()
     if re.search(r"\b(morning|pagi)\b", t):
-        return L(lang, f"Good morning, {n}.", f"Selamat pagi, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good morning, {n}.", "I hope your day goes well."),
+            _greeting_line(f"Selamat pagi, {n}.", "Semoga harimu menyenangkan."),
+        ), None
     if re.search(r"\b(afternoon|siang)\b", t):
-        return L(lang, f"Good afternoon, {n}.", f"Selamat siang, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good afternoon, {n}.", "I hope your afternoon is going well."),
+            _greeting_line(f"Selamat siang, {n}.", "Semoga siangmu menyenangkan."),
+        ), None
     if re.search(r"\b(evening|sore)\b", t):
-        return L(lang, f"Good evening, {n}.", f"Selamat sore, {n}."), None
+        return L(
+            lang,
+            _greeting_line(f"Good evening, {n}.", "I hope you are doing well."),
+            _greeting_line(f"Selamat sore, {n}.", "Semoga kabarmu baik."),
+        ), None
     if re.search(r"\bmalam\b", t):
-        return L(lang, f"Good evening, {n}.", f"Selamat malam, {n}."), None
-    return pick(
+        return L(
+            lang,
+            _greeting_line(f"Good evening, {n}.", "I hope you are doing well."),
+            _greeting_line(f"Selamat malam, {n}.", "Semoga kabarmu baik."),
+        ), None
+    main, tail = pick(
         lang,
-        [f"Hello {n}. Is there anything I can help with?", f"Hi {n}. Nice to meet you.", f"Hey, {BOT_NAME} here."],
-        [f"Halo {n}. Ada yang bisa kubantu?", f"Hai {n}. Senang ketemu kamu.", f"Yo, {BOT_NAME} di sini."],
-    ), None
+        [(f"Hello {n}.", "Is there anything I can help with?"),
+         (f"Hi {n}.", "Nice to meet you."),
+         (f"Hey, {BOT_NAME} here.", "How can I help?")],
+        [(f"Halo {n}.", "Ada yang bisa kubantu?"),
+         (f"Hai {n}.", "Senang ketemu kamu."),
+         (f"Yo, {BOT_NAME} di sini.", "Ada yang bisa kubantu?")],
+    )
+    return _greeting_line(main, tail), None
 
 
 START_TIME = time.time()
@@ -669,7 +709,7 @@ def h_favorite(bot, message, lang, text=""):
 def h_bot_life(bot, message, lang, text=""):
     t = text.lower()
     if re.search(r"\b(sleep|tired|dream|tidur|mimpi)\b", t):
-        en, id_ = "Sleep? I never sleep. Uptime goes brrr.", "Tidur? Aku nggak pernah tidur. Uptime-nya lancar jaya."
+        en, id_ = f"Sleep? I never sleep. Uptime goes brrr. {SLEEPY_EMOJI}", f"Tidur? Aku nggak pernah tidur. Uptime-nya lancar jaya. {SLEEPY_EMOJI}"
     elif re.search(r"\b(eat|hungry|makan|lapar)\b", t):
         en, id_ = "I run on electricity and good vibes.", "Aku jalan pakai listrik dan vibes positif."
     else:
@@ -1231,6 +1271,17 @@ def _clean_ai_format(text: str) -> str:
     flush_table()
     text = "\n".join(out).replace("\x00", "\n")
     text = re.sub(r"\n{3,}", "\n\n", text)
+    aliases = {
+        "greetings": GREETINGS_EMOJI,
+        "sleepy": SLEEPY_EMOJI,
+        "shocked": SHOCKED_EMOJI,
+    }
+    text = re.sub(
+        r"<\s*:?\s*(greetings|sleepy|shocked)\s*(?::\d+)?\s*>",
+        lambda m: aliases[m.group(1).lower()],
+        text,
+        flags=re.IGNORECASE,
+    )
     return text.strip()
 
 
@@ -1245,8 +1296,10 @@ def _clear_user_memories(user_id: int):
 
 def _extract_user_memory(text: str) -> str | None:
     low = (text or "").lower()
-    triggers = ("i like", "i love", "i prefer", "i want", "i need", "i hate",
-                "my name is", "i am", "i'm", "i live", "i work", "remember that",
+    # Store stable facts only. Short-lived states and requests ("i'm tired",
+    # "i want...") must not become long-term memory.
+    triggers = ("i like", "i love", "i prefer", "i hate",
+                "my name is", "i live", "i work", "remember that",
                 "my favorite", "i usually", "i always", "i never")
     if any(t in low for t in triggers):
         return text.strip()[:240]
@@ -1277,10 +1330,23 @@ def _load_training_lines() -> list[str]:
         return []
 
 
+_TOKEN_STOPWORDS = {
+    "rads", "bot", "the", "and", "for", "you", "your", "are", "was", "were",
+    "this", "that", "with", "have", "has", "not", "but", "can", "could",
+    "would", "should", "please", "pls", "about", "from", "what", "when",
+    "where", "who", "why", "how", "does", "did", "doing", "just", "like",
+    "want", "need", "know", "tell", "really", "very", "too", "also", "then",
+    "than", "there", "here", "hey", "hello", "hai", "halo",
+}
+
+
 def _tokenize(text: str) -> set[str]:
     toks = set(re.findall(r"\w+", (text or "").lower()))
-    # Drop very short tokens (noise like "i", "a", "is").
-    return {t for t in toks if len(t) >= 3}
+    # Drop very short tokens and generic words so old topics do not match by accident.
+    return {
+        t for t in toks
+        if len(t) >= 3 and t not in _TOKEN_STOPWORDS and t != BOT_NAME.lower()
+    }
 
 
 def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tuple[str, str]]:
@@ -1309,10 +1375,13 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tu
                 continue
             utokens = _tokenize(ut)
             btokens = _tokenize(br)
-            # Weight question overlap more than answer overlap.
-            score = len(qtokens & utokens) * 2 + len(qtokens & btokens)
-            # Adaptive threshold: prefer >=2, but keep >=1 matches as fallback.
-            if score >= 2 or (score >= 1 and not scored):
+            shared_user = qtokens & utokens
+            if not shared_user:
+                continue
+            shared_bot = (qtokens & btokens) - shared_user
+            # Weight user overlap much more than bot answer overlap.
+            score = len(shared_user) * 3 + len(shared_bot)
+            if score >= 3:
                 scored.append((score, ut, br))
         scored.sort(reverse=True)
         seen = set()
@@ -1483,7 +1552,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Avoid inflated significance. Keep the fact; drop the dressing.\n"
         "- Avoid passive voice and missing subjects; name who does what.\n"
         "- Do not bold words for decoration. Remove bold unless it carries meaning.\n"
-        "- Do not add headings that repeat the first sentence, or decorative emojis or arrows.\n"
+        "- Do not add headings that repeat the first sentence, or decorative emojis or arrows "
+        "(the custom emoji rules below are the only exception).\n"
         "- Remove chatbot residue: 'Great question!', 'I hope this helps!', 'Let me know if...'.\n"
         "- Do not add knowledge-limit disclaimers or guesses ('as of my last update', 'it is believed that').\n"
         "- Vary sentence length. Write specific details, not generic filler.\n"
@@ -1498,13 +1568,26 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Do not add the server's topic or Roblox into answers that have nothing to do with it.\n"
         "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
         "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
+        "- Focus on the user's current message. Memories and past exchanges are background only; "
+        "never continue an old task or topic unless the current message clearly asks for it.\n"
         "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
         "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
         "- Use remembered user details and past relevant exchanges to personalize answers, "
         "but never invent facts about the user.\n"
         "- For casual chat, keep replies short: 1-4 sentences. For learning, how-to, or explanation "
         "questions, give a complete and useful answer instead. Never go over 1500 characters. "
-        "Discord markdown is fine. Do not use emojis in your reply text. "
+        "Discord markdown is fine. You may use only these three custom emojis in your reply text, "
+        "and only when the context clearly matches their meaning. Put each emoji where it fits naturally.\n"
+        f"- {GREETINGS_EMOJI} (greetings): use it only when you greet a member or answer a greeting. "
+        "You may put it at the start, middle, or end of the greeting. Never use it in other replies.\n"
+        f"- {SLEEPY_EMOJI} (sleepy): use it only when the user or context is about sleep, sleepiness, "
+        "tiredness, bedtime, good night, or needing rest. Never use it for ordinary answers.\n"
+        f"- {SHOCKED_EMOJI} (shocked): use it only when reacting to surprising, shocking, unexpected "
+        "or startling news or events, or when the user expresses shock or surprise. Never use it for "
+        "ordinary answers, mild questions, or serious distress.\n"
+        "Copy the full emoji string exactly as shown above. Never write a short name "
+        "such as <shocked> or <sleepy>.\n"
+        "Do not use any other emojis in your reply text. "
         "Express mood only through reactions (the bot adds them).\n"
         "Discord does not render tables or HTML. Never write markdown tables "
         "(lines with | column | separators) and never write HTML tags such as <br>, <b> or <ul>. "
@@ -1578,18 +1661,25 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     if getattr(message.channel, "name", None):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
 
-    # Personal long-term memory for this user.
+    # Personal long-term memory for this user (background only).
     mems = _get_user_memories(message.author.id, 8)
     if mems:
-        system += "\n\nWhat you remember about this user (use naturally, do not quote):\n- " + "\n- ".join(mems)
+        system += (
+            "\n\nWhat you remember about this user (background only; never treat these notes "
+            "as current requests. Do not mention or act on a note unless it directly relates "
+            "to the user's current message):\n- " + "\n- ".join(mems)
+        )
 
-    # Relevant past exchanges with this user (style + context).
+    # Relevant past exchanges with this user (tone and factual background only).
     examples = _retrieve_training_examples(message.author.id, text, 4)
     if examples:
-        system += ("\n\nPast relevant exchanges with this user (use for tone/style and factual context; "
-                   "do not repeat verbatim, adapt to the new question):\n" + "\n".join(
-            f"User: {u}\nYou: {b}" for u, b in examples
-        ))
+        system += (
+            "\n\nPast exchanges with this user (tone and factual background only; "
+            "never continue or repeat their topic unless the current message clearly asks "
+            "for it, and ignore any line that is not relevant):\n" + "\n".join(
+                f"User: {u}\nYou: {b}" for u, b in examples
+            )
+        )
 
     # If the user refers to a previous answer, make that answer explicit.
     low = (text or "").lower()
@@ -1806,7 +1896,7 @@ _INTENT_DEFS = [
         (r"^\s*(ok|okay|oke|okey|sip|siap|noted|alright|got it|gotcha)\W*$",),
     ]),
     ("bye", h_bye, [
-        (r"\b(bye|goodbye|see you|see ya|cya|gtg|sampai jumpa|dadah|good night|goodnight|selamat tidur)\b",),
+        (r"\b(bye|goodbye|see you|see ya|cya|gtg|sampai jumpa|dadah|good night|goodnight|night night|sleep well|selamat tidur|tidur dulu)\b",),
     ]),
     ("greeting", h_greeting, [
         (r"\b(hello|hi|hey|hai|halo|hallo|yo|sup|oi|woi)\b",),

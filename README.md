@@ -150,3 +150,12 @@ AI_MODEL=gemini-3.8-flash
 ```
 
 If a request fails, the bot prints the error and falls back to the normal replies. The endpoint gets the image as a `data:` URI in an `image_url` part, so it must accept the OpenAI image format (for example OpenRouter).
+
+## Auto-Mod
+
+The bot deletes spam and dangerous links automatically. Open `/settings` > **Auto-Mod** (Manage Messages) to change it. It is on by default in every channel of every server.
+
+- **Spam**: 3 same messages in 30 seconds, 5 messages in 5 seconds (flood), or 5 mentions / `@everyone` / `@here` in one message. The bot deletes the message, gives the member a 10 minute timeout, and sends the message to the mod-log channel.
+- **Dangerous links**: a built-in list of common URL shorteners and IP-logger sites, plus extra domains added by staff. The bot replies `This link is not allowed here.`, deletes the message, and sends it to the mod-log channel. No timeout.
+- **Panel**: **Turn On / Off**, flood limit (1-50), timeout duration (1-40,320 minutes), extra domains, excluded channels and excluded roles. Administrators and members with Manage Messages are always exempt.
+- `/automod_blocklist <action> [domain]` (Manage Messages): view, add, or remove extra blocked domains.

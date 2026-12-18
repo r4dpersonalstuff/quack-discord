@@ -135,7 +135,7 @@ def _page_contents():
         ),
         (
             "⚙️ Settings & audit log",
-            "**`/settings`** (Manage Messages) is the only settings panel. It shows the current settings and has three sections:\n\n"
+            "**`/settings`** (Manage Messages) is the only settings panel. It shows the current settings and has four sections:\n\n"
             "**1. Channel Settings**\n"
             "Pick a setting, then pick a channel to save it. Use **Clear Setting** to remove a server channel lock.\n\n"
             "**2. Marketplace Limits**\n"
@@ -145,11 +145,23 @@ def _page_contents():
             "- **Change Values** edits work cooldown (0-10,080 minutes), minimum and maximum work income "
             "(up to 100,000 each) and the `/bobux` grant cap (up to 1,000,000).\n"
             "- **Reset to Defaults** restores 30 minutes, 50-150 Bobux and a 1,000,000 cap.\n\n"
+            "**4. Auto-Mod**\n"
+            "- **Turn On / Off** switches automatic moderation on or off (on by default).\n"
+            "- **Change Limits** edits the flood limit (1-50 messages per 5 seconds) and the timeout duration "
+            "(1-40,320 minutes, default 10).\n"
+            "- **Extra Domains** edits extra blocked domains (one per line or comma separated).\n"
+            "- Pick channels or roles in the dropdowns to exclude them. **Clear Exclusions** empties both lists.\n"
+            "- Spam (3 same messages in 30 seconds, flood, or 5 mentions / `@everyone` / `@here`) is deleted, "
+            "the member gets a timeout, and the message is copied to the mod-log channel.\n"
+            "- A blocked link is deleted, gets a public reply, and is copied to the mod-log channel. No timeout.\n"
+            "- Built-in blocked list: common shorteners and IP-logger sites. `/automod_blocklist` views, adds "
+            "and removes extra domains. Administrators and members with Manage Messages are always exempt.\n\n"
             "**Audit log**\n"
             "Set a **Mod Log Channel** in `/settings` > **Channel Settings**. Every moderator action is copied there with "
             "the moderator, target and old/new values: setting changes, `/xp`, `/bobux`, level rewards, role picker posts, "
             "`/say`, `/devlog`, auto messages, ticket topics and transcripts, rank setup and decisions, marketplace review, "
-            "ban and removal, shop items, trivia events, welcome/goodbye messages and bot actions access.\n\n"
+            "ban and removal, shop items, trivia events, welcome/goodbye messages, Auto-Mod actions and "
+            "blocklist changes, and bot actions access.\n\n"
             "Ticket topic log channels can override the mod-log channel for ticket events.",
         ),
         (
@@ -194,7 +206,10 @@ def _page_contents():
             "- `/rank_setup` — panel for tracks, tiers, roles, criteria, review channel and AI mode.\n"
             "- `/rank_track_add <name> [description] [emoji]` — add a role track.\n"
             "- `/rank_track_remove <track>` — remove a role track.\n"
-            "- `/rank_tier_set <track> <tier> [role] [label] [criteria]` — change one tier directly.\n\n"
+            "- `/rank_tier_set <track> <tier> [role] [label] [criteria]` — change one tier directly.\n"
+            "- `/rank_question_bank_set <track> <tier> <questions>` — save interview questions for a track and tier (one per line).\n"
+            "- `/rank_question_bank_view <track> [tier]` — show saved interview questions.\n"
+            "- `/rank_question_bank_clear <track> [tier]` — remove saved interview questions.\n\n"
             "The bot's role must be above every rank role. Accepting or declining sends the reason to the applicant "
             "and records the decision in the audit log.",
         ),
@@ -270,7 +285,8 @@ def _page_contents():
             "🔧 Commands — moderators",
             "**Manage Messages** opens every command below. Private panels can only be used by the moderator who opened them.\n\n"
             "**Settings**\n"
-            "- `/settings` — one panel for Channel Settings, Marketplace Limits and Economy\n\n"
+            "- `/settings` — one panel for Channel Settings, Marketplace Limits, Economy and Auto-Mod\n"
+            "- `/automod_blocklist <action> [domain]` — view, add or remove Auto-Mod blocked domains\n\n"
             "**Tickets & ranks**\n"
             "- `/ticket_post [channel]`, `/ticket_setup`, `/ticket_add`, `/ticket_remove`\n"
             "- `/rank_setup`, `/rank_track_add`, `/rank_track_remove`, `/rank_tier_set`\n\n"
