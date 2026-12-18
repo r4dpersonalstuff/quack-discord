@@ -2357,8 +2357,8 @@ async def handle_chat(bot, message: discord.Message) -> bool:
             if ai_reply:
                 reply_text = ai_reply
                 if gif_url:
-                    # Wrap the URL in <> so Discord shows a plain link and no embed.
-                    reply_text = f"{ai_reply}\n<{gif_url}>"
+                    # Send the URL on its own line so Discord can show the GIF.
+                    reply_text = f"{ai_reply}\n{gif_url}"
                 await _send(message, reply_text, None)
                 try:
                     training_data.record_bot_conversation(
