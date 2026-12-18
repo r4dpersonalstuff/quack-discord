@@ -32,6 +32,7 @@ from actions import try_handle_action
 
 BOT_NAME = "RaDS"
 COOLDOWN_SECONDS = 3
+AI_AUTO_REPLY = os.getenv("AI_AUTO_REPLY", "0").strip().lower() in ("1", "true", "yes", "on")
 _last_reply: dict[int, float] = {}
 
 
@@ -2015,6 +2016,10 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     uid = bot.user.id
     raw = message.content
 
+    # Never swallow prefix commands; let bot.process_commands handle them.
+    if raw.startswith("!"):
+        return False
+
     explicit_mention = f"<@{uid}>" in raw or f"<@!{uid}>" in raw
     text = re.sub(rf"<@!?{uid}>", " ", raw).strip()
 
@@ -2032,7 +2037,12 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         if quoted_body:
             quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
 
-    # Interact with members without needing a mention, name call, or reply.
+    # Auto-reply without a trigger only when AI_AUTO_REPLY is on and AI is ready.
+    triggered = explicit_mention or called_by_name or reply_to_bot
+    auto_reply = AI_AUTO_REPLY and AI_ENABLED and not triggered
+    if not triggered and not auto_reply:
+        return False
+
     now = time.monotonic()
     if now - _last_reply.get(message.author.id, 0) < COOLDOWN_SECONDS:
         return True
