@@ -1782,7 +1782,10 @@ def _interview_system(app: dict, track: dict, tier: dict) -> str:
         f"Rank the applicant asks for: {tier['label']}\n"
         f"What that rank requires: {tier['criteria']}\n"
         "Rules:\n"
-        "- Ask exactly one question at a time, in at most two sentences.\n"
+        "- This is a real interview, not a survey. Talk like an interviewer in a normal conversation.\n"
+        "- After each answer, react to it first with one short, specific sentence (for example interest, doubt or a small remark about what they said), then ask the next question. Do not use the same reaction every time.\n"
+        "- Ask exactly one question at a time. The whole reply is at most three sentences.\n"
+        "- Never write labels like 'Question 1', 'Question 1/8' or 'Next question'. Do not number your questions.\n"
         "- Questions must match this track and this rank. Do not use generic questions for every rank.\n"
         "- Cover every point in the rank requirements before the interview ends.\n"
         "- When an answer is vague, ask a follow-up that digs into it. Example: if the applicant says timing and easing, ask when they choose ease-out over ease-in.\n"
@@ -1790,14 +1793,16 @@ def _interview_system(app: dict, track: dict, tier: dict) -> str:
         "- Ask for proof of work and check ownership: ask for links and ask the applicant to explain how they made the work.\n"
         "- Ask about process, decisions, tools and experience.\n"
         f"- Ask at least {max(5, MAX_QUESTIONS - 2)} questions and at most {MAX_QUESTIONS} questions in total.\n"
-        "- Do not judge, praise, give a score or decide.\n"
+        "- Do not judge, give a score or decide.\n"
         "- Do not repeat a question that is already answered.\n"
+        "- If the applicant jokes around, trolls, or gives nonsense or off-topic answers, stop the normal flow: tell them firmly to stop playing around and warn that you will end the interview by force if they continue. Set action to 'continue' for this warning.\n"
+        "- If the applicant keeps playing around after that warning, end it: set action to 'cancel' and put your final message in 'question' (say the interview is ended because they did not take it seriously).\n"
         "- Reply in English only. No emojis.\n"
-        "- Reply with one JSON object only: {\"followup\": true or false, \"question\": \"...\"}."
+        "- Reply with one JSON object only: {\"followup\": true or false, \"action\": \"continue\" or \"cancel\", \"question\": \"...\"}."
     )
 
 
-async def _ai_question(app: dict) -> tuple[str | None, bool]:
+async def _ai_question(app: dict) -> tuple[str | None, bool, str]:
     track = get_track(app["guild_id"], app["track"])
     tier = get_tier(app["guild_id"], app["track"], app["tier"])
     transcript = load_transcript(app)
@@ -1810,9 +1815,10 @@ async def _ai_question(app: dict) -> tuple[str | None, bool]:
         msgs = [{"role": "user", "content": "Begin the interview. Ask the first question."}]
     reply = await _ai_request(_interview_system(app, track, tier), msgs)
     if not reply:
-        return None, False
+        return None, False, "continue"
     reply = reply.strip()
     is_followup = False
+    action = "continue"
     question = reply
     # Try JSON form first.
     start = reply.find("{")
@@ -1822,6 +1828,8 @@ async def _ai_question(app: dict) -> tuple[str | None, bool]:
             data = json.loads(reply[start:end + 1])
             if isinstance(data, dict):
                 is_followup = bool(data.get("followup", False))
+                if str(data.get("action", "")).lower().strip() == "cancel":
+                    action = "cancel"
                 question = str(data.get("question", "")).strip()
         except ValueError:
             pass
@@ -1829,12 +1837,12 @@ async def _ai_question(app: dict) -> tuple[str | None, bool]:
     if question.startswith("[FOLLOWUP]"):
         is_followup = True
         question = question[len("[FOLLOWUP]"):].strip()
-    # The stored transcript adds a counter; the model should not see it.
+    # Drop old-style counters if the model copies them.
     question = re.sub(r"^\*\*Question \d+/\d+\*\*\s*-\s*", "", question)
     question = question.strip().strip('"')
     if not question:
-        return None, False
-    return question[:400], is_followup
+        return None, False, "continue"
+    return question[:600], is_followup, action
 
 
 def _verdict_system(app: dict, track: dict, tier: dict) -> str:
@@ -1910,18 +1918,24 @@ async def ask_question(bot, app_id: int):
 
     question = None
     is_followup = False
+    action = "continue"
     if app["mode"] in (MODE_RECOMMEND, MODE_AUTO) and AI_ENABLED:
         try:
-            question, is_followup = await _ai_question(app)
+            question, is_followup, action = await _ai_question(app)
         except Exception as e:
             print(f"Rank AI question failed for #{app_id}: {e}")
-            question, is_followup = None, False
+            question, is_followup, action = None, False, "continue"
     if not question:
         tier_key = app.get("tier", "newbie")
         track_key = app.get("track", DEFAULT_TRACK)
         bank = _question_bank(track_key, tier_key, app.get("guild_id"))
         question = bank[min(answered, len(bank) - 1)]
-    question = f"**Question {answered + 1}/{MAX_QUESTIONS}** - {question}"
+
+    if action == "cancel":
+        set_application(app_id, status="CANCELLED")
+        add_transcript(app_id, "assistant", question)
+        await _close_thread(bot, app["channel_id"], question)
+        return
 
     channel = await _fetch_channel(bot, app["channel_id"])
     if channel is None:
