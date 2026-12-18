@@ -1519,9 +1519,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         if quoted_body:
             quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
 
-    if not (explicit_mention or called_by_name or reply_to_bot):
-        return False
-
+    # Interact with members without needing a mention, name call, or reply.
     now = time.monotonic()
     if now - _last_reply.get(message.author.id, 0) < COOLDOWN_SECONDS:
         return True
