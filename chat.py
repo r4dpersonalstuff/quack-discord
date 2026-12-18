@@ -2355,12 +2355,11 @@ async def handle_chat(bot, message: discord.Message) -> bool:
             async with message.channel.typing():
                 ai_reply, gif_url = await ask_ai(message, text, quoted, images)
             if ai_reply:
-                gif_embed = None
+                reply_text = ai_reply
                 if gif_url:
-                    gif_embed = discord.Embed(color=discord.Color.blurple())
-                    gif_embed.set_image(url=gif_url)
-                    gif_embed.set_footer(text="Powered by GIPHY")
-                await _send(message, ai_reply, gif_embed)
+                    # Wrap the URL in <> so Discord shows a plain link and no embed.
+                    reply_text = f"{ai_reply}\n<{gif_url}>"
+                await _send(message, reply_text, None)
                 try:
                     training_data.record_bot_conversation(
                         message.author.id, text, ai_reply,

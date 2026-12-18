@@ -93,7 +93,7 @@ You can also set the default for every server with the `AI_AUTO_REPLY` environme
 
 ### GIF replies
 
-When `GIPHY_API_KEY` is set, the AI can add one GIF to a reply when a GIF fits the mood or topic. It skips GIFs for serious, sensitive, factual, learning and code replies. The GIF comes from GIPHY and the bot picks a result that matches the AI's search phrase.
+When `GIPHY_API_KEY` is set, the AI can add one GIF to a reply when a GIF fits the mood or topic. It skips GIFs for serious, sensitive, factual, learning and code replies. The GIF comes from GIPHY as a plain text link, not an embed, and the bot picks a result that matches the AI's search phrase.
 
 1. Create a free GIPHY account at https://developers.giphy.com/dashboard/ and create an API key.
 2. Save the key as `GIPHY_API_KEY` in the bot's environment and restart the bot.
