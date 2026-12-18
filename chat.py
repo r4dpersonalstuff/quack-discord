@@ -1271,6 +1271,17 @@ def _clean_ai_format(text: str) -> str:
     flush_table()
     text = "\n".join(out).replace("\x00", "\n")
     text = re.sub(r"\n{3,}", "\n\n", text)
+    aliases = {
+        "greetings": GREETINGS_EMOJI,
+        "sleepy": SLEEPY_EMOJI,
+        "shocked": SHOCKED_EMOJI,
+    }
+    text = re.sub(
+        r"<\s*(greetings|sleepy|shocked)\s*>",
+        lambda m: aliases[m.group(1).lower()],
+        text,
+        flags=re.IGNORECASE,
+    )
     return text.strip()
 
 
@@ -1574,6 +1585,8 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         f"- {SHOCKED_EMOJI} (shocked): use it only when reacting to surprising, shocking, unexpected "
         "or startling news or events, or when the user expresses shock or surprise. Never use it for "
         "ordinary answers, mild questions, or serious distress.\n"
+        "Copy the full emoji string exactly as shown above. Never write a short name "
+        "such as <shocked> or <sleepy>.\n"
         "Do not use any other emojis in your reply text. "
         "Express mood only through reactions (the bot adds them).\n"
         "Discord does not render tables or HTML. Never write markdown tables "
