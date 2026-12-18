@@ -1560,8 +1560,22 @@ async def _web_search(query: str, max_results: int = 4) -> str:
     return "\n".join(snippets[:max_results])
 
 
+def _is_public_channel(guild: discord.Guild, ch) -> bool:
+    """Return True only when @everyone can view this channel."""
+    default_role = getattr(guild, "default_role", None)
+    if default_role is None:
+        return False
+    try:
+        return bool(ch.permissions_for(default_role).view_channel)
+    except Exception:
+        overwrite = getattr(ch, "overwrites", {}).get(default_role)
+        if overwrite is not None and overwrite.view_channel is False:
+            return False
+        return True
+
+
 def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
-    """List the channels the bot can see, grouped by category, for the AI prompt."""
+    """List public channels the bot can see, grouped by category, for the AI prompt."""
     def label(ch):
         t = ch.type
         if t == discord.ChannelType.text:
@@ -1579,7 +1593,7 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
         return f"{t.name}: {ch.name}"
 
     try:
-        channels = list(guild.channels)
+        channels = [c for c in guild.channels if _is_public_channel(guild, c)]
     except Exception:
         return ""
 
@@ -1715,6 +1729,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "confused or asks where to post, chat, ask, or find something, point them to the exact "
         "matching channel from the list and say in one sentence what it is for. "
         "Only name channels that appear in the list. Never invent a channel that is not there, "
+        "never mention private, staff-only or hidden channels, "
         "and never make up a purpose for a channel that has no topic. If no channel fits, say so "
         "and point the member to /help or to the server staff.\n"
         "- Never invent or name roles, commands or features that are not stated in the server description.\n"
