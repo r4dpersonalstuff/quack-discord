@@ -2685,7 +2685,7 @@ class SettingsPanelView(OwnerPanelView):
     panel_title = "⚙️ Server settings"
 
     def __init__(self, author_id: int, guild_id: int):
-        super().__init__(author_id, close_row=2)
+        super().__init__(author_id, close_row=3)
         self.guild_id = guild_id
         self.refresh_auto_reply_button()
 
@@ -2714,7 +2714,7 @@ class SettingsPanelView(OwnerPanelView):
         embed.set_footer(text="Only this moderator can use this panel.")
         return embed
 
-    @discord.ui.button(label="Auto-Reply: Off", style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label="Auto-Reply: Off", style=discord.ButtonStyle.secondary, row=3)
     async def auto_reply_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         new_state = not auto_reply_enabled(self.guild_id)
         if new_state and not AI_ENABLED:
