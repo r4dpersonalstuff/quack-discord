@@ -1781,7 +1781,9 @@ _INTENT_DEFS = [
         (r"\b(how many|berapa)\b", r"\b(members?|people|users?|orang|anggota)\b"),
     ]),
     ("market", h_market, [
-        (r"\b(marketplace|market|listing|listings)\b",),
+        (r"^\s*(?:marketplace|market)\s*\??\s*$",),
+        (r"\b(marketplace|market|listing|listings)\b",
+         r"\b(how|where|what|can|cara|gimana|bagaimana|dimana|di mana|bisa|use|pakai|open|buka|post|posting|submit|works?|kerja)\b"),
         (r"\b(sell|hire|hiring|jual|jualan|freelance|commission|komisi|jasa)\b",
          r"\b(how|where|can|cara|gimana|bagaimana|dimana|di mana|bisa|mau|want|wanna|pengen)\b"),
     ]),
@@ -1815,7 +1817,7 @@ _INTENT_DEFS = [
         (r"\bjam berapa\b|\btanggal berapa\b|\bhari apa\b|\bsekarang jam\b",),
     ]),
     ("ping", h_ping, [
-        (r"\blatency\b",),
+        (r"\blatency\b", r"\b(your|you|bot|ping|kamu|mu|connection|koneksi)\b"),
         (r"^\s*ping\s*[!?.]*\s*$",),
         (r"\bping\b", r"\b(your|you|kamu|mu|bot|what|berapa|cek|check)\b"),
     ]),
@@ -1827,7 +1829,8 @@ _INTENT_DEFS = [
         (r"\b(roll|throw|lempar|kocok)\b", r"\b(dice|die|dadu|d\d+)\b"),
     ]),
     ("choose", h_choose, [
-        (r"\b(pick|choose|decide|pilih|pilihin|milih)\b", r"\b(or|atau)\b|,"),
+        (r"^\s*(?:(?:can you|could you|please|pls|tolong|coba|help me|bantu)\s+)?"
+         r"(?:pick|choose|decide|pilih|pilihin|milih)\b", r"\b(or|atau)\b|,"),
     ]),
     ("rate", h_rate, [
         (r"^\s*(?:(?:can you|could you|please|pls|tolong|coba)\s+)*(rate|nilai(?:in)?)\b",),
@@ -1877,7 +1880,8 @@ _INTENT_DEFS = [
     ]),
     ("help", h_help, [
         (r"\bwhat\b", r"\b(can|could)\b", r"\b(you|u)\b", r"\b(do|help)\b"),
-        (r"\b(help|commands?|features?|menu|bantuan|perintah|fitur|bantu)\b",),
+        (r"^\s*(?:help|commands?|features?|menu|bantuan|perintah|fitur|bantu)\s*[!?.]*\s*$",),
+        (r"^\s*(?:show|list|lihat|liat|daftar)\s+(?:your\s+)?(?:commands?|features?|menu|perintah|fitur)\s*[!?.]*\s*$",),
         (r"\b(bisa|dapat)\b", r"\b(apa|ngapain)\b"),
     ]),
     ("favorite", h_favorite, [
@@ -1899,14 +1903,19 @@ _INTENT_DEFS = [
         (r"\b(apa kabar|gimana kabar|bagaimana kabar|kabarmu|kabar kamu)\b",),
     ]),
     ("sorry", h_sorry, [
-        (r"\b(sorry|maaf|my bad|sori)\b",),
+        (r"^\s*(?:sorry|maaf|my bad|sori)"
+         r"(?:\s+(?:about that|for that|again|ya|guys|bot|rads|bro))?[\s,!?.]*$",),
     ]),
     ("thanks", h_thanks, [
-        (r"\b(thanks|thank you|thx|tysm|makasih|terima kasih|terimakasih|trims|tengkyu)\b|\bty\b",),
+        (r"^\s*(?:thanks|thank you|thx|tysm|makasih|terima kasih|terimakasih|trims|tengkyu|ty)"
+         r"(?:\s+(?:a lot|so much|very much|banyak|ya|guys|bot|rads|bro|buddy))?[\s,!?.]*$",),
     ]),
     ("compliment", h_compliment, [
-        (r"\b(good|nice|great|best|awesome)\b", r"\b(bot|job)\b"),
-        (r"\b(keren|mantap|mantul|hebat|pinter|pintar)\b",),
+        (r"^\s*(?:that was a\s+|what a\s+)?(?:good|nice|great|best|awesome)\s+job"
+         r"(?:\s+(?:bot|rads|today))?[\s,!?.]*$",),
+        (r"^\s*(?:(?:you(?:'re| are)|kamu|kau|lu|lo)\s+)?(?:so\s+|very\s+|really\s+)?"
+         r"(?:keren|mantap|mantul|hebat|pinter|pintar)"
+         r"(?:\s+(?:bot|rads))?[\s,!?.]*$",),
     ]),
     ("laugh", h_laugh, [
         (r"^\s*(lol|lmao|lmfao|haha+|hehe+|wkwk+\w*|awok+|xd)\W*$",),
@@ -1915,11 +1924,18 @@ _INTENT_DEFS = [
         (r"^\s*(ok|okay|oke|okey|sip|siap|noted|alright|got it|gotcha)\W*$",),
     ]),
     ("bye", h_bye, [
-        (r"\b(bye|goodbye|see you|see ya|cya|gtg|sampai jumpa|dadah|good night|goodnight|night night|sleep well|selamat tidur|tidur dulu)\b",),
+        (r"^\s*(?:bye|goodbye|see you(?: later| soon)?|see ya|cya|gtg|sampai jumpa|dadah|"
+         r"good night|goodnight|night night|sleep well|selamat tidur|tidur dulu)"
+         r"(?:\s+(?:guys|everyone|all|semua|bot|rads))?[\s,!?.]*$",),
     ]),
+    # A greeting only counts when the whole message is a greeting, so
+    # "yo guys, i have a story" goes to the AI instead of a canned hello.
     ("greeting", h_greeting, [
-        (r"\b(hello|hi|hey|hai|halo|hallo|yo|sup|oi|woi)\b",),
-        (r"\bselamat\s+(pagi|siang|sore|malam)\b|\bgood\s+(morning|evening|afternoon)\b|assalamu'?alaikum",),
+        (r"^\s*(?:hello|hi|hey|hai|halo|hallo|yo|sup|oi|woi)"
+         r"(?:\s+(?:there|guys|everyone|everybody|all|bot|rads|bro|buddy|friend|friends))?"
+         r"[\s,!?.~]*$",),
+        (r"^\s*(?:selamat\s+(?:pagi|siang|sore|malam)|good\s+(?:morning|evening|afternoon)|assalamu'?alaikum)"
+         r"(?:\s+(?:semua|guys|everyone|all|there|bot|rads))?[\s,!?.~]*$",),
     ]),
 ]
 
