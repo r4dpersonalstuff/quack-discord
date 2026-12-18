@@ -2317,7 +2317,21 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     images = images[:MAX_MEDIA_FRAMES]
 
     if not text and media_atts:
-        text = "Describe this video." if video_atts else "Describe this image."
+        # A member who sends only media is usually showing their work and wants
+        # praise or critique, not a bare description.
+        text = (
+            "The user sent only this image with no caption. They are likely showing "
+            "their work and want praise or constructive critique. Respond like a "
+            "supportive peer: notice what stands out, give genuine praise or "
+            "helpful feedback, and invite them to ask for help. Do not just "
+            "describe it mechanically."
+            if not video_atts else
+            "The user sent only this video with no caption. They are likely showing "
+            "their work and want praise or constructive critique. Respond like a "
+            "supportive peer: notice what stands out, give genuine praise or "
+            "helpful feedback, and invite them to ask for help. Do not just "
+            "describe it mechanically."
+        )
 
     if not text:
         if explicit_mention or called_by_name:
@@ -2381,6 +2395,14 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     suggestion = _suggest(text)
     if suggestion:
         await _send(message, suggestion, None)
+        return True
+
+    if media_atts:
+        await _send(
+            message,
+            "Nice work sharing this! Tell me what you want feedback on and I'll help.",
+            None,
+        )
         return True
 
     await _send(
