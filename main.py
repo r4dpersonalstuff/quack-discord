@@ -70,7 +70,7 @@ from ranking import (
     add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
     validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
     record_ticket_message, save_track_questions, clear_track_questions,
-    get_track_questions, get_tier,
+    get_track_questions, get_tier, expire_stale_applications,
 )
 
 intents = discord.Intents.default()
@@ -266,6 +266,21 @@ async def check_market_expiry():
 
 @check_market_expiry.before_loop
 async def before_check_market_expiry():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(minutes=15)
+async def check_rank_timeouts():
+    try:
+        closed = await expire_stale_applications(bot)
+        if closed:
+            print(f"Closed {closed} inactive rank interview(s).")
+    except Exception as e:
+        print(f"Rank timeout check failed: {e}")
+
+
+@check_rank_timeouts.before_loop
+async def before_check_rank_timeouts():
     await bot.wait_until_ready()
 
 
@@ -3232,6 +3247,8 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
+    if not check_rank_timeouts.is_running():
+        check_rank_timeouts.start()
 
     try:
         await antiraid.restore_lockdowns(bot)
