@@ -91,6 +91,15 @@ Mentions, name calls and replies to the bot always get a reply, whatever these s
 
 You can also set the default for every server with the `AI_AUTO_REPLY` environment variable (`1` or `true` turns it on). A server setting made from `/settings` overrides that default.
 
+### GIF replies
+
+When `GIPHY_API_KEY` is set, the AI can add one GIF to a reply when a GIF fits the mood or topic. It skips GIFs for serious, sensitive, factual, learning and code replies. The GIF comes from GIPHY and the bot picks a result that matches the AI's search phrase.
+
+1. Create a free GIPHY account at https://developers.giphy.com/dashboard/ and create an API key.
+2. Save the key as `GIPHY_API_KEY` in the bot's environment and restart the bot.
+
+Free GIPHY keys allow about 100 API calls per hour. Search results are cached for one hour. Without `GIPHY_API_KEY`, the bot replies with text only.
+
 ### Images
 
 Mention the bot with an image attached, or reply to a message that has an image, and ask about it. You do not need to write text: the bot then describes the image. The bot reads PNG, JPEG, WebP and GIF, up to 4 images of 8 MB each per message.

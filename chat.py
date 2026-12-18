@@ -46,9 +46,72 @@ def _env_number(name: str, default, cast):
 AI_AUTO_REPLY_COOLDOWN = max(0, _env_number("AI_AUTO_REPLY_COOLDOWN", 60, int))
 AI_AUTO_REPLY_CHANCE = max(0.0, min(1.0, _env_number("AI_AUTO_REPLY_CHANCE", 0.25, float)))
 AI_AUTO_REPLY_CHAT_WINDOW = max(0, _env_number("AI_AUTO_REPLY_CHAT_WINDOW", 20, int))
+GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "").strip()
+GIPHY_ENABLED = bool(GIPHY_API_KEY)
+_GIF_CACHE_TTL_SECONDS = 3600
+_GIF_CACHE_MAX = 500
+_HISTORY_TTL_SECONDS = 1800
+_MAX_TRACK_KEYS = 5000
+_MAX_CHANNEL_ACTIVITY = 50
+_PRUNE_INTERVAL = 60.0
+_last_prune = 0.0
 _last_reply: dict[int, float] = {}
-_auto_reply_at: dict[int, float] = {}
+_auto_reply_at: dict[int, int | float] = {}
 _channel_activity: dict[int, list[tuple[int, float]]] = {}
+_gif_cache: dict[str, tuple[str | None, float]] = {}
+
+
+def _prune_chat_state(now: float | None = None):
+    """Drop stale cooldowns, channel activity and chat history; cap all maps."""
+    global _last_prune
+    mono = time.monotonic() if now is None else now
+    if (
+        mono - _last_prune < _PRUNE_INTERVAL
+        and max(
+            len(_last_reply), len(_auto_reply_at), len(_channel_activity),
+            len(_history), len(_gif_cache),
+        ) <= _MAX_TRACK_KEYS
+    ):
+        return
+    _last_prune = mono
+    ttl = max(3600, AI_AUTO_REPLY_COOLDOWN, COOLDOWN_SECONDS, AI_COOLDOWN_SECONDS)
+    for table in (_last_reply, _auto_reply_at, _ai_last):
+        cutoff = mono - ttl
+        for key in [k for k, v in table.items() if v < cutoff]:
+            table.pop(key, None)
+        if len(table) > _MAX_TRACK_KEYS:
+            for key, _ in sorted(table.items(), key=lambda item: item[1])[:len(table) - _MAX_TRACK_KEYS]:
+                table.pop(key, None)
+    cutoff = mono - AI_AUTO_REPLY_CHAT_WINDOW
+    for cid in list(_channel_activity):
+        entries = [(uid, ts) for uid, ts in _channel_activity[cid] if ts >= cutoff]
+        if entries:
+            _channel_activity[cid] = entries[-_MAX_CHANNEL_ACTIVITY:]
+        else:
+            _channel_activity.pop(cid, None)
+    if len(_channel_activity) > _MAX_TRACK_KEYS:
+        newest = sorted(_channel_activity.items(), key=lambda item: item[1][-1][1] if item[1] else 0)
+        for cid, _ in newest[:len(_channel_activity) - _MAX_TRACK_KEYS]:
+            _channel_activity.pop(cid, None)
+    wall_cutoff = time.time() - _HISTORY_TTL_SECONDS
+    for key in list(_history):
+        entries = [e for e in _history[key] if e[2] >= wall_cutoff][-12:]
+        if entries:
+            _history[key] = entries
+        else:
+            _history.pop(key, None)
+    if len(_history) > _MAX_TRACK_KEYS:
+        newest = sorted(_history.items(), key=lambda item: item[1][-1][2] if item[1] else 0)
+        for key, _ in newest[:len(_history) - _MAX_TRACK_KEYS]:
+            _history.pop(key, None)
+    wall_now = time.time()
+    for query in list(_gif_cache):
+        if wall_now - _gif_cache[query][1] > _GIF_CACHE_TTL_SECONDS:
+            _gif_cache.pop(query, None)
+    if len(_gif_cache) > _GIF_CACHE_MAX:
+        oldest = sorted(_gif_cache.items(), key=lambda item: item[1][1])
+        for query, _ in oldest[:len(_gif_cache) - _GIF_CACHE_MAX]:
+            _gif_cache.pop(query, None)
 
 
 def auto_reply_enabled(guild_id: int | None) -> bool:
@@ -1604,6 +1667,9 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
         "- Focus on the user's current message. Memories and past exchanges are background only; "
         "never continue an old task or topic unless the current message clearly asks for it.\n"
+        "- If the user sends only a short reaction or interjection (like 'WHA-', 'BLEHH', 'lol', 'huh'), "
+        "do not continue an earlier topic or task. Give a short reaction and, when it fits, ask what "
+        "happened or what they mean.\n"
         "- Use the recent conversation context to infer what the user means; do not ignore your own previous answers.\n"
         "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
         "- Use remembered user details and past relevant exchanges to personalize answers, "
@@ -1675,13 +1741,89 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
     )
 
 
+_SHORT_REACTION_RE = re.compile(
+    r"^(wha+t?|what+|huh+|eh+|bleh+|lol+|lmao+|bruh+|oof+|hmm+|hm+|wut|wtf+|ha(ha)*h?|heh+|pfft+|meh+|uh+|um+|wait+)$"
+)
+
+
+def _is_short_reaction(text: str) -> bool:
+    letters = re.sub(r"[^a-z]", "", (text or "").lower())
+    if not letters:
+        return bool(text and text.strip())
+    return bool(_SHORT_REACTION_RE.match(letters)) or len(letters) <= 2
+
+
+_GIF_TAG_RE = re.compile(r"\[gif:\s*([^\]\n]{1,80})\]", re.IGNORECASE)
+
+
+def _extract_gif_query(text: str) -> tuple[str, str | None]:
+    match = _GIF_TAG_RE.search(text or "")
+    query = match.group(1).strip()[:60] if match else None
+    cleaned = _GIF_TAG_RE.sub("", text or "").strip()
+    return cleaned, query or None
+
+
+def _parse_giphy(data) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    urls = []
+    for item in (data.get("data") or [])[:8]:
+        images = item.get("images") if isinstance(item, dict) else None
+        if not isinstance(images, dict):
+            continue
+        for name in ("downsized_medium", "fixed_height", "downsized_large", "original"):
+            url = (images.get(name) or {}).get("url")
+            if (
+                isinstance(url, str) and url.startswith("https://")
+                and url.split("/")[2].endswith(".giphy.com") and ".gif" in url
+            ):
+                urls.append(url)
+                break
+    return random.choice(urls[:5]) if urls else None
+
+
+async def _search_gif(query: str) -> str | None:
+    query = re.sub(r"\s+", " ", query or "").strip()[:50]
+    if not query or not GIPHY_ENABLED:
+        return None
+    now = time.time()
+    cached = _gif_cache.get(query)
+    if cached and now - cached[1] < _GIF_CACHE_TTL_SECONDS:
+        return cached[0]
+    url = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.get(
+                "https://api.giphy.com/v1/gifs/search",
+                params={"api_key": GIPHY_API_KEY, "q": query, "limit": 8,
+                        "rating": "pg-13", "lang": "en"},
+            ) as resp:
+                if resp.status == 200:
+                    url = _parse_giphy(await resp.json())
+                else:
+                    print(f"GIF search failed: HTTP {resp.status}")
+    except Exception as e:
+        print(f"GIF search error: {e}")
+    _gif_cache[query] = (url, now)
+    if len(_gif_cache) > _GIF_CACHE_MAX:
+        oldest = sorted(_gif_cache.items(), key=lambda item: item[1][1])
+        for key, _ in oldest[:len(_gif_cache) - _GIF_CACHE_MAX]:
+            _gif_cache.pop(key, None)
+    return url
+
+
 async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
                  images: list | None = None):
     key = (message.channel.id, message.author.id)
     now = time.time()
-    hist = [h for h in _history.get(key, []) if now - h[2] < 1800][-12:]
-    while hist and hist[0][0] != "user":
-        hist.pop(0)
+    short_reaction = _is_short_reaction(text)
+    if short_reaction:
+        # Do not let old tasks leak into a short reaction; start fresh.
+        hist = []
+    else:
+        hist = [h for h in _history.get(key, []) if now - h[2] < _HISTORY_TTL_SECONDS][-12:]
+        while hist and hist[0][0] != "user":
+            hist.pop(0)
     msgs = [{"role": r, "content": c} for r, c, _ in hist]
     prompt = f"{message.author.display_name}: {text}"
     if quoted:
@@ -1694,6 +1836,18 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     system = _ai_system_prompt(message.guild) + _casual_example_prompt()
     if getattr(message.channel, "name", None):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
+    if GIPHY_ENABLED:
+        system += (
+            "\n\nGIF rules:\n"
+            "- You may send one GIF only when it clearly fits the mood or topic of the talk "
+            "(for example a joke landing, a celebration, a dramatic reaction, or a shared interest).\n"
+            "- To send a GIF, end your reply with a new line in this exact form: [gif: short search query]. "
+            "The query must describe the GIF you want, not the user's words. The tag is hidden from the user; "
+            "never mention it, and never add more than one tag.\n"
+            "- Do not send a GIF on every reply. Skip GIFs for serious, sad, sensitive, factual, learning, "
+            "how-to or code replies, and when you are unsure what fits.\n"
+            "- GIFs are optional. A reply without a GIF is fine."
+        )
 
     # Personal long-term memory for this user (background only).
     mems = _get_user_memories(message.author.id, 8)
@@ -1704,8 +1858,15 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             "to the user's current message):\n- " + "\n- ".join(mems)
         )
 
+    if short_reaction:
+        system += (
+            "\n\nThe user sent only a short reaction with no topic. Reply in one short "
+            "sentence: react lightly and ask what happened or what they mean. Do not bring "
+            "up any older topic, task or plan."
+        )
+
     # Relevant past exchanges with this user (tone and factual background only).
-    examples = _retrieve_training_examples(message.author.id, text, 4)
+    examples = [] if short_reaction else _retrieve_training_examples(message.author.id, text, 4)
     if examples:
         system += (
             "\n\nPast exchanges with this user (tone and factual background only; "
@@ -1729,7 +1890,8 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             system += "\n\nThe user may be referring to your previous answer. "
             system += "Your previous answer was: " + _sanitize_text(last_assistant, 400)
 
-    if _is_sensitive(text):
+    sensitive = _is_sensitive(text)
+    if sensitive:
         system += (
             "\n\nNote: The user's request touches a sensitive topic. Do not provide "
             "harmful instructions. Respond with care and safe guidance only."
@@ -1742,10 +1904,14 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             system += "\n\nWeb search returned no useful results; say you do not know if unsure."
 
     reply = _clean_ai_format((await _ai_request(system, msgs, images) or "").strip())
+    reply, gif_query = _extract_gif_query(reply)
     if not reply:
-        return None
+        return None, None
+    gif_url = None
+    if gif_query and GIPHY_ENABLED and not sensitive:
+        gif_url = await _search_gif(gif_query)
     _history[key] = hist + [("user", msgs[-1]["content"], now), ("assistant", reply, now)]
-    return reply
+    return reply, gif_url
 
 
 # ========== INTENT TABLE ==========
@@ -2062,6 +2228,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     if message.guild is None:
         return False
 
+    _prune_chat_state()
     uid = bot.user.id
     raw = message.content
 
@@ -2075,41 +2242,45 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     called_by_name, text = _strip_name_call(text)
 
     ref = message.reference.resolved if message.reference else None
-    reply_to_bot = isinstance(ref, discord.Message) and ref.author.id == uid
+    ref_author = getattr(ref, "author", None)
+    reply_to_bot = ref_author is not None and ref_author.id == uid
     reply_to_other = (
-        isinstance(ref, discord.Message) and ref.author.id != uid and not ref.author.bot
+        ref_author is not None and ref_author.id != uid and not getattr(ref_author, "bot", False)
     )
+    reply_unknown = message.reference is not None and ref_author is None
 
     # When the user replies to a message, give the AI that text so it can
     # explain or answer questions about it. This includes a reply to the bot
     # itself, because another member may not be in this user's history.
     quoted = None
-    if isinstance(ref, discord.Message):
-        quoted_body = (ref.content or "").strip()
+    if ref_author is not None:
+        quoted_body = (getattr(ref, "content", "") or "").strip()
         if quoted_body:
-            quoted = f"{ref.author.display_name}: {quoted_body[:1000]}"
+            quoted = f"{getattr(ref_author, 'display_name', 'Member')}: {quoted_body[:1000]}"
 
     now = time.monotonic()
-    # Track recent human messages per channel so the bot stays out of a
-    # conversation between members.
+    triggered = explicit_mention or called_by_name or reply_to_bot
+    # Track recent member messages per channel so the bot stays out of a
+    # conversation between members. Messages aimed at the bot are not banter.
     activity = _channel_activity.setdefault(message.channel.id, [])
     activity[:] = [
         (author_id, ts) for author_id, ts in activity
         if now - ts < AI_AUTO_REPLY_CHAT_WINDOW
-    ]
+    ][-_MAX_CHANNEL_ACTIVITY:]
     other_member_chatting = any(author_id != message.author.id for author_id, _ in activity)
-    activity.append((message.author.id, now))
+    if not triggered:
+        activity.append((message.author.id, now))
 
     # Auto-reply without a trigger only when AI_AUTO_REPLY is on and AI is ready.
     # It also skips replies to other members, member-to-member chat, the channel
     # cooldown, and most messages by random chance.
-    triggered = explicit_mention or called_by_name or reply_to_bot
     channel_cooldown_ok = now - _auto_reply_at.get(message.channel.id, 0) >= AI_AUTO_REPLY_COOLDOWN
     auto_reply = (
         not triggered
         and auto_reply_enabled(getattr(message.guild, "id", None))
         and AI_ENABLED
         and not reply_to_other
+        and not reply_unknown
         and not other_member_chatting
         and channel_cooldown_ok
         and random.random() < AI_AUTO_REPLY_CHANCE
@@ -2120,8 +2291,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     if now - _last_reply.get(message.author.id, 0) < COOLDOWN_SECONDS:
         return True
     _last_reply[message.author.id] = now
-    if auto_reply:
-        _auto_reply_at[message.channel.id] = now
 
     lang = detect_lang(text)  # always "en" now
 
@@ -2156,6 +2325,9 @@ async def handle_chat(bot, message: discord.Message) -> bool:
             return True
         return False
 
+    if auto_reply:
+        _auto_reply_at[message.channel.id] = now
+
     # Moderator tasks in plain language, such as: say "hello" in #general
     if await try_handle_action(message, text):
         return True
@@ -2181,9 +2353,14 @@ async def handle_chat(bot, message: discord.Message) -> bool:
             if note:
                 _add_user_memory(message.author.id, getattr(message.guild, "id", None), note)
             async with message.channel.typing():
-                ai_reply = await ask_ai(message, text, quoted, images)
+                ai_reply, gif_url = await ask_ai(message, text, quoted, images)
             if ai_reply:
-                await _send(message, ai_reply, None)
+                gif_embed = None
+                if gif_url:
+                    gif_embed = discord.Embed(color=discord.Color.blurple())
+                    gif_embed.set_image(url=gif_url)
+                    gif_embed.set_footer(text="Powered by GIPHY")
+                await _send(message, ai_reply, gif_embed)
                 try:
                     training_data.record_bot_conversation(
                         message.author.id, text, ai_reply,
