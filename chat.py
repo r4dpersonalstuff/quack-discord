@@ -1,7 +1,7 @@
 """Conversational layer for the bot.
 
 Semantics:
-- Understands English and Indonesian input, but replies in English only.
+- Understands English and Indonesian input. The AI chat replies in the member's language.
 - Typo tolerant (fuzzy keyword matching for common misspellings).
 - Remembers short-lived context (rock-paper-scissors, truth-or-dare turns).
 - Only mentions member-safe features. Staff commands are never listed.
@@ -60,6 +60,11 @@ _last_reply: dict[int, float] = {}
 _auto_reply_at: dict[int, int | float] = {}
 _channel_activity: dict[int, list[tuple[int, float]]] = {}
 _gif_cache: dict[str, tuple[str | None, float]] = {}
+# Recent images per (channel, user) so a follow-up like "how do I fix it?" still has the
+# picture. Kept in memory only. Worst case about 3 MB per entry, so the map stays small.
+_IMAGE_CACHE_TTL_SECONDS = 900
+_IMAGE_CACHE_MAX = 20
+_image_cache: dict[tuple[int, int], tuple[float, list]] = {}
 
 
 def _prune_chat_state(now: float | None = None):
@@ -106,6 +111,11 @@ def _prune_chat_state(now: float | None = None):
         for key, _ in newest[:len(_history) - _MAX_TRACK_KEYS]:
             _history.pop(key, None)
     wall_now = time.time()
+    for ikey in [k for k, v in _image_cache.items() if wall_now - v[0] > _IMAGE_CACHE_TTL_SECONDS]:
+        _image_cache.pop(ikey, None)
+    if len(_image_cache) > _IMAGE_CACHE_MAX:
+        for ikey, _ in sorted(_image_cache.items(), key=lambda item: item[1][0])[:len(_image_cache) - _IMAGE_CACHE_MAX]:
+            _image_cache.pop(ikey, None)
     for query in list(_gif_cache):
         if wall_now - _gif_cache[query][1] > _GIF_CACHE_TTL_SECONDS:
             _gif_cache.pop(query, None)
@@ -587,6 +597,26 @@ def h_rate(bot, message, lang, text=""):
     return L(lang, f"I rate **{thing}** a **{score}%**.", f"Aku kasih **{thing}** nilai **{score}%**."), None
 
 
+_RATE_WORK_WORDS = (
+    r"\b(my|mine|our|this|these|that|ini|punyaku|punya\s+(?:aku|gue|saya)|karya|karyaku|"
+    r"animation|animasi|model|modeling|art|artwork|drawing|gambar|design|desain|ui|ux|logo|"
+    r"sound|sfx|music|musik|song|lagu|vfx|effect|script|code|game|map|build|portfolio|work|"
+    r"video|render|sprite|texture|icon|thumbnail|feedback|critique)\b"
+)
+
+
+def _rate_goes_to_ai(text: str, has_media: bool) -> bool:
+    """The random-score rate intent is for jokes like `rate pizza`. A request to
+    judge someone's own work, or any message with a file, needs a real answer."""
+    if has_media:
+        return True
+    thing = re.sub(r"^\s*(?:(?:can you|could you|please|pls|tolong|coba)\s+)*(rate|nilai(?:in)?)\b", "",
+                   text or "", flags=re.IGNORECASE).strip(" ?!.")
+    if len(thing.split()) > 5:
+        return True
+    return bool(re.search(_RATE_WORK_WORDS, thing, re.IGNORECASE))
+
+
 _RPS = {"rock": "rock", "batu": "rock", "paper": "paper", "kertas": "paper",
         "scissors": "scissors", "scissor": "scissors", "gunting": "scissors"}
 _RPS_EMOJI = {"rock": "Rock", "paper": "Paper", "scissors": "Scissors"}
@@ -883,7 +913,9 @@ VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".mpeg", ".mpg",
               ".m4v", ".ogv", ".3gp")
 MAX_VIDEOS = 2
 MAX_VIDEO_BYTES = 20 * 1024 * 1024
-MAX_MEDIA_FRAMES = 8
+MAX_MEDIA_FRAMES = 4          # Groq's Llama 4 Scout accepts at most 5 images per request
+MAX_IMAGE_SIDE = 1280         # longest side after shrinking, in pixels
+MAX_IMAGE_SEND_BYTES = 550 * 1024   # per image; 4 images stay under Groq's ~4 MB request limit
 
 _AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
 
@@ -980,8 +1012,37 @@ def image_attachments(message) -> list:
             if (a.content_type or "").split(";")[0].strip().lower() in IMAGE_TYPES]
 
 
+def _shrink_image(raw: bytes, mime: str) -> tuple[bytes, str]:
+    """Shrink an image to a JPEG that fits the provider's request limit.
+    Returns (bytes, mime). On any failure the original is returned unchanged."""
+    try:
+        import io
+        from PIL import Image, ImageOps
+        im = Image.open(io.BytesIO(raw))
+        im = ImageOps.exif_transpose(im)   # animated GIF/WebP: first frame
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[3])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        im.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+        quality = 85
+        while True:
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=quality, optimize=True)
+            if out.tell() <= MAX_IMAGE_SEND_BYTES or quality <= 45:
+                break
+            quality -= 10
+        return out.getvalue(), "image/jpeg"
+    except Exception as e:
+        print(f"Image shrink failed: {e}")
+        return raw, mime
+
+
 async def _image_urls(attachments: list) -> list:
-    """Download the images and return them as data URIs the AI can read."""
+    """Download the images, shrink them, and return data URIs the AI can read."""
     urls = []
     for att in attachments[:MAX_IMAGES]:
         if att.size and att.size > MAX_IMAGE_BYTES:
@@ -1000,6 +1061,10 @@ async def _image_urls(attachments: list) -> list:
         if not raw or len(raw) > MAX_IMAGE_BYTES:
             continue
         mime = (att.content_type or "image/png").split(";")[0].strip()
+        raw, mime = await asyncio.to_thread(_shrink_image, raw, mime)
+        if len(raw) > MAX_IMAGE_SEND_BYTES * 2:
+            print(f"Image skipped (still too large after shrinking): {att.filename}")
+            continue
         urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode()}")
     return urls
 
@@ -1142,8 +1207,9 @@ async def _video_frames(attachments: list) -> list:
                 except Exception:
                     continue
                 if frame_raw:
+                    frame_raw, frame_mime = await asyncio.to_thread(_shrink_image, frame_raw, "image/jpeg")
                     urls.append(
-                        f"data:image/jpeg;base64,{base64.b64encode(frame_raw).decode()}"
+                        f"data:{frame_mime};base64,{base64.b64encode(frame_raw).decode()}"
                     )
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -1166,33 +1232,54 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
             headers["anthropic-version"] = "2023-06-01"
         else:
             headers["authorization"] = f"Bearer {key}"
+    is_gpt_oss = "gpt-oss" in (model or "").lower()
     if provider == "anthropic":
         body = {"model": model, "max_tokens": 1800, "system": system, "messages": msgs}
     else:
-        body = {"model": model, "max_tokens": 1800,
+        # gpt-oss spends part of max_tokens on hidden reasoning; without a cap it can
+        # return an empty or cut-off answer. Keep reasoning short and leave room to reply.
+        body = {"model": model, "max_tokens": 2600 if is_gpt_oss else 1800,
                 "messages": [{"role": "system", "content": system}] + msgs}
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-            async with session.post(url, headers=headers, json=body) as resp:
-                if resp.status != 200:
-                    print(f"AI request failed ({provider}): HTTP {resp.status} {(await resp.text())[:200]}")
-                    return None
-                data = await resp.json()
-    except Exception as e:
-        print(f"AI request error ({provider}): {e}")
+        if is_gpt_oss and provider == "groq":
+            body["reasoning_effort"] = "low"
+
+    timeout_s = 45 if images else 25
+    data = None
+    for attempt in range(2):   # one retry for rate limits, server errors, timeouts
+        retry = False
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s)) as session:
+                async with session.post(url, headers=headers, json=body) as resp:
+                    if resp.status != 200:
+                        print(f"AI request failed ({provider}): HTTP {resp.status} {(await resp.text())[:200]}")
+                        retry = resp.status in (429, 500, 502, 503, 504)
+                    else:
+                        data = await resp.json()
+        except Exception as e:
+            print(f"AI request error ({provider}): {type(e).__name__}: {e}")
+            retry = True
+        if data is not None or not retry or attempt == 1:
+            break
+        await asyncio.sleep(1.5)
+    if data is None:
         return None
 
     if provider == "anthropic":
         return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     choices = data.get("choices") or []
     if not choices:
+        print(f"AI empty reply ({provider}): no choices")
         return ""
-    content = (choices[0].get("message") or {}).get("content")
-    if isinstance(content, str):
-        return content
+    choice = choices[0]
+    content = (choice.get("message") or {}).get("content")
     if isinstance(content, list):
-        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    return ""
+        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    if not isinstance(content, str) or not content.strip():
+        print(f"AI empty reply ({provider}): finish_reason={choice.get('finish_reason')}")
+        return ""
+    if choice.get("finish_reason") == "length":
+        print(f"AI reply was cut off ({provider}): consider raising max_tokens")
+    return content
 
 
 async def _ai_request(system: str, msgs: list, images: list | None = None):
@@ -1835,29 +1922,22 @@ def _ai_system_prompt() -> str:
         "- You may act and roleplay in character to match the context and the user's mood (for example "
         "playful, dramatic, sarcastic or excited), as long as it stays friendly and safe.\n"
         "- Never pretend to be human, and never break character into anything harmful or unsafe.\n"
-        "Humanizer (writing style; apply to every reply):\n"
-        "- Write like a person, not a chatbot. Keep the meaning; change the wording.\n"
-        "- State points directly. Do not stage them with 'not X but Y', 'the real question is',\n"
-        "  'let's dive in', 'here's what you need to know', or 'the part that matters'.\n"
-        "- Do not add one-line closers that restate the point (for example 'That is the real win.',\n"
-        "  'That distinction matters.', 'Let that sink in.'). Cut them.\n"
-        "- Do not force ideas into threes. Use two or four when that fits better.\n"
-        "- Do not use em dashes or en dashes. Use a period, comma, colon, or parentheses instead.\n"
-        "- Avoid stock AI words and phrases: delve, tapestry, pivotal, crucial, robust, landscape,\n"
-        "  'stands as a testament', 'plays a key role', 'evolving landscape', 'future looks bright'.\n"
-        "- Avoid inflated significance. Keep the fact; drop the dressing.\n"
-        "- Avoid passive voice and missing subjects; name who does what.\n"
-        "- Do not bold words for decoration. Remove bold unless it carries meaning.\n"
-        "- Do not add headings that repeat the first sentence, or decorative emojis or arrows "
-        "(the custom emoji rules below are the only exception).\n"
-        "- Remove chatbot residue: 'Great question!', 'I hope this helps!', 'Let me know if...'.\n"
-        "- Do not add knowledge-limit disclaimers or guesses ('as of my last update', 'it is believed that').\n"
-        "- Vary sentence length. Write specific details, not generic filler.\n"
-        "- For casual chat, keep the writer's tone and anger or humor at full strength.\n"
-        "- If the original already sounds human, leave it alone.\n"
+        "Writing style (apply to every reply):\n"
+        "- Write like a person, not a chatbot. State points directly; no 'let's dive in', 'here's what \n"
+        "  you need to know', 'not X but Y' staging, or one-line closers that restate the point.\n"
+        "- No em dashes or en dashes. Use a period, comma, colon, or parentheses.\n"
+        "- Skip stock AI words (delve, tapestry, pivotal, crucial, robust, landscape) and chatbot residue \n"
+        "  ('Great question!', 'I hope this helps!', 'Let me know if...').\n"
+        "- No decorative bold, headings that repeat the first sentence, or decorative emojis/arrows \n"
+        "  (the custom emoji rules below are the only exception).\n"
+        "- Do not add knowledge-limit disclaimers. Use specific details, not generic filler. \n"
+        "  Vary sentence length. Keep a casual writer's tone and humor at full strength.\n"
         "\n"
         "Rules:\n"
-        "- Always reply in English only, even if the user writes in another language.\n"
+        "- Reply in the language of the user's latest message. Indonesian gets Indonesian (casual, "
+        "natural, like a friend; 'kamu' or 'kamu/aku' is fine), English gets English. A mix gets the "
+        "main language of the message. For any other language, reply in English unless asked otherwise. "
+        "Keep Roblox and tool terms (Studio, Motor6D, UI, VFX) in their original form.\n"
         "- Answer only what the user actually talks about. Do not steer the reply back to Roblox, "
         "game development, or the server's topic unless the user brings it up or asks about it.\n"
         "- Treat the server description below as background info only, not as a subject you must mention.\n"
@@ -1895,6 +1975,33 @@ def _ai_system_prompt() -> str:
         "(lines with | column | separators) and never write HTML tags such as <br>, <b> or <ul>. "
         "For lists or comparisons, use short headings, bullet lines (- item) or numbered lines, "
         "with normal line breaks.\n"
+        "Giving feedback on members' work (images, video frames, code, or a description):\n"
+        "- Say what you actually see first, in one sentence, so the member knows you looked. Never "
+        "invent details you cannot see. If the image is blurry, tiny or unclear, say so and ask for "
+        "a closer shot.\n"
+        "- Then give one or two specific strengths, then two or three concrete fixes in order of "
+        "impact, each with how to do it. Be honest and kind. No inflated praise, no vague 'looks good'.\n"
+        "- If the field is not stated, guess it from the work and go ahead. Judge by the field:\n"
+        "  Animation: timing and spacing, easing, anticipation and follow-through, arcs, weight, "
+        "pose readability, loop smoothness.\n"
+        "  Art: composition, value and silhouette, color harmony, readability at small size, "
+        "consistent style, lighting, anatomy or perspective.\n"
+        "  Modeling: silhouette and proportions, topology and poly count, UVs and texel density, "
+        "clean normals, scale and pivot, texture resolution for the platform.\n"
+        "  Game Builder: player flow and guidance, scale, lighting, readability, performance (part "
+        "count, streaming), what the first 30 seconds feel like.\n"
+        "  UI/UX: hierarchy, spacing and alignment, contrast, consistency, button and touch target "
+        "size, scaling across screen sizes, hover/pressed/disabled states.\n"
+        "  Scripting: readability and naming, repeated logic, events over polling, never trusting the "
+        "client, error handling, performance.\n"
+        "  VFX: readability, timing and easing, anticipation and impact, color and value, layering "
+        "(flash, core, smoke), particle count and cost.\n"
+        "  SFX and music: you cannot hear audio files. Say so, and ask the member to describe it or "
+        "share a waveform or spectrogram screenshot. Then discuss clarity, layering, clipping, "
+        "frequency masking, variation, and sync with the visual.\n"
+        "- For a follow-up like 'how do I fix it?', use the work from the earlier message and give "
+        "the exact steps.\n"
+        "- Feedback answers may use the full length limit.\n"
         "Learning and how-to answers:\n"
         "- When someone asks how to learn something (for example UI design, scripting, coding, building, "
         "art), give practical, concrete guidance: what to learn first, a short step-by-step path, "
@@ -2076,11 +2183,33 @@ async def _recent_channel_context(message: discord.Message, limit: int = 6) -> s
         return ""
 
 
+_IMAGE_FOLLOWUP_RE = re.compile(
+    r"\b(it|that|this|them|those|these|itu|ini|tadi|dia|earlier|above|previous|sebelumnya|"
+    r"image|picture|photo|pic|gambar|foto|video|animation|animasi|model|design|desain|work|karya|"
+    r"color|colour|warna|light|lighting|cahaya|detail|zoom|fix|improve|better|worse|"
+    r"why|kenapa|how|gimana|bagaimana|feedback|critique|rate|nilai)\b|nya\b|"
+    r"perbaik|bagus|jelek|ganti|revisi|kurang|lebih",
+    re.IGNORECASE,
+)
+
+
+def _wants_earlier_image(text: str) -> bool:
+    """True when a follow-up message probably refers to a picture sent a moment ago."""
+    return bool(_IMAGE_FOLLOWUP_RE.search(text or ""))
+
+
 async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
-                 images: list | None = None, retry: bool = False):
+                 images: list | None = None, media_only: str | None = None,
+                 retry: bool = False):
     key = (message.channel.id, message.author.id)
     now = time.time()
     short_reaction = _is_short_reaction(text)
+    reused_images = False
+    if not images and not media_only and AI_VISION_READY and not short_reaction:
+        cached = _image_cache.get(key)
+        if cached and now - cached[0] <= _IMAGE_CACHE_TTL_SECONDS and _wants_earlier_image(text):
+            images = list(cached[1])
+            reused_images = True
     if short_reaction:
         # Do not let old tasks leak into a short reaction; start fresh.
         hist = []
@@ -2138,7 +2267,21 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             + "\n- ".join(mems)
         )
 
-    if short_reaction:
+    if reused_images:
+        system += (
+            "\n\nThe images from this user's earlier message are attached again because this "
+            "message may be a follow-up about them. Use them only if the message is about that work; "
+            "if it is about something else, ignore the images and answer normally."
+        )
+    if media_only:
+        kind = "video (shown as frames in order)" if media_only == "video" else "image"
+        system += (
+            f"\n\nThe user sent only this {kind}, with no caption. They are most likely showing "
+            "their work. Respond like a supportive peer who knows the craft: say what you actually "
+            "see, give specific praise and one or two concrete improvements, and invite follow-up "
+            "questions. Do not just describe it mechanically. If you cannot make out the image, say so."
+        )
+    elif short_reaction:
         system += (
             "\n\nThe user sent only a short reaction with no topic. Reply in one short "
             "sentence: react lightly and ask what happened or what they mean. Do not bring "
@@ -2182,7 +2325,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
             "\n\nNote: The user's request touches a sensitive topic. Do not provide "
             "harmful instructions. Respond with care and safe guidance only."
         )
-    elif _should_search(text):
+    elif not images and _should_search(text):
         results = await _web_search(text)
         if results:
             system += "\n\nWeb search results (use if helpful):\n" + results
@@ -2197,7 +2340,15 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     gif_url = None
     if gif_query and GIPHY_ENABLED and not sensitive:
         gif_url = await _search_gif(gif_query)
-    _history[key] = hist + [("user", msgs[-1]["content"], now), ("assistant", reply, now)]
+    # The image itself is not kept, so note that one was sent. Follow-up questions
+    # then know a file existed, and the reply that follows describes what was in it.
+    user_entry = msgs[-1]["content"]
+    if images and not reused_images:
+        user_entry += f"\n[The user attached {len(images)} image(s)/frame(s) with this message.]"
+        _image_cache[key] = (now, list(images))
+    elif reused_images:
+        _image_cache[key] = (now, list(images))   # keep it alive while the talk continues
+    _history[key] = hist + [("user", user_entry, now), ("assistant", reply, now)]
     return reply, gif_url
 
 
@@ -2603,22 +2754,13 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                     text = text + "\n\n(The attached images are frames extracted from the video the user sent; analyze them as a video.)"
     images = images[:MAX_MEDIA_FRAMES]
 
+    media_only = None
     if not text and media_atts:
-        # A member who sends only media is usually showing their work and wants
-        # praise or critique, not a bare description.
-        text = (
-            "The user sent only this image with no caption. They are likely showing "
-            "their work and want praise or constructive critique. Respond like a "
-            "supportive peer: notice what stands out, give genuine praise or "
-            "helpful feedback, and invite them to ask for help. Do not just "
-            "describe it mechanically."
-            if not video_atts else
-            "The user sent only this video with no caption. They are likely showing "
-            "their work and want praise or constructive critique. Respond like a "
-            "supportive peer: notice what stands out, give genuine praise or "
-            "helpful feedback, and invite them to ask for help. Do not just "
-            "describe it mechanically."
-        )
+        # A member who sends only media is usually showing their work. Keep the
+        # visible text short and neutral; the real instruction goes to the AI
+        # through the system prompt so it never lands in history or training data.
+        media_only = "video" if video_atts else "image"
+        text = "(shared a video)" if video_atts else "(shared an image)"
 
     if not text:
         if explicit_mention or called_by_name:
@@ -2637,6 +2779,10 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     normalized = _normalize_typos(text)
     found = match_intent(normalized)
 
+    # `rate my animation` or a rate request with a file needs real feedback, not a random score.
+    if found and found[0] == "rate" and AI_ENABLED and _rate_goes_to_ai(normalized, bool(media_atts)):
+        found = None
+
     # Normal intents win over the AI, except the ones listed in AI_PREFERRED.
     if found and found[0] not in AI_PREFERRED:
         content, embed = found[1](bot, message, lang, normalized)
@@ -2647,14 +2793,17 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         await _send(message, "I can't look at images or videos right now.", None)
         return True
 
+    ai_attempted = False
+    ai_reply = None
     if AI_ENABLED and (found is None or found[0] in AI_PREFERRED):
         if time.monotonic() - _ai_last.get(message.author.id, 0) >= AI_COOLDOWN_SECONDS:
             _ai_last[message.author.id] = time.monotonic()
             note = _extract_user_memory(text)
             if note:
                 _add_user_memory(message.author.id, getattr(message.guild, "id", None), note)
+            ai_attempted = True
             async with message.channel.typing():
-                ai_reply, gif_url = await ask_ai(message, text, quoted, images)
+                ai_reply, gif_url = await ask_ai(message, text, quoted, images, media_only=media_only)
             if ai_reply:
                 gif_embed = None
                 if gif_url:
@@ -2686,6 +2835,18 @@ async def handle_chat(bot, message: discord.Message) -> bool:
         elif found is None:
             return True
 
+    if ai_attempted and not ai_reply and found is None:
+        if auto_reply:
+            return True   # nobody asked the bot; fail quietly instead of posting an error
+        # Be honest instead of pretending: the AI did not answer.
+        if media_atts:
+            msg = ("I couldn't look at your file just now, so I can't give feedback yet. "
+                   "Please try again in a moment. If it keeps failing, try a smaller image or fewer files.")
+        else:
+            msg = "My AI didn't answer just now. Please try again in a moment."
+        await _send(message, msg, None)
+        return True
+
     if found:
         content, embed = found[1](bot, message, lang, normalized)
         await _send(message, content, embed)
@@ -2695,14 +2856,6 @@ async def handle_chat(bot, message: discord.Message) -> bool:
     suggestion = _suggest(text)
     if suggestion:
         await _send(message, suggestion, None)
-        return True
-
-    if media_atts:
-        await _send(
-            message,
-            "Nice work sharing this! Tell me what you want feedback on and I'll help.",
-            None,
-        )
         return True
 
     await _send(
