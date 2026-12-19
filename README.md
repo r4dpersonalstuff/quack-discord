@@ -69,7 +69,7 @@ Set one provider. If you set more than one, the bot uses the first one in this o
 | `OPENAI_API_KEY` | OpenAI key. Paid. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for Workers AI. |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Workers AI read permission. `CLOUDFLARE_API_KEY` also works. |
-| `CLOUDFLARE_VISION_MODEL` | Optional. Vision model for images and videos. Defaults to `@cf/meta/llama-3.2-11b-vision-instruct`. |
+| `CLOUDFLARE_VISION_MODEL` | Optional. Vision model for images and videos. Defaults to `@cf/qwen/qwen3.8-27b`. |
 | `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
 | `AI_API_KEY` | Key for `AI_BASE_URL`. |
 
@@ -114,7 +114,7 @@ Images use a vision model, because the text model cannot see them:
 | `groq` | `meta-llama/llama-4-scout-17b-16e-instruct` |
 | `gemini` | `gemini-3.8-flash` |
 | `openai` | `gpt-4o-mini` |
-| `cloudflare` | `@cf/meta/llama-3.2-11b-vision-instruct` |
+| `cloudflare` | `@cf/qwen/qwen3.8-27b` |
 | `AI_BASE_URL` | the model in `AI_MODEL` |
 
 `ollama` and `anthropic` are skipped when a message has an image, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for images. Without them it replies that it cannot look at images.

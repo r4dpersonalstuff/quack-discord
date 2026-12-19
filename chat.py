@@ -892,7 +892,7 @@ _AI_PRESETS = {
     "anthropic": {"url": "https://api.anthropic.com/v1/messages",
                   "key_env": "ANTHROPIC_API_KEY", "model": "claude-haiku-5-5"},
     "cloudflare": {"url": None,
-                   "key_env": None, "model": "@cf/meta/llama-3.1-8b-instruct"},
+                   "key_env": None, "model": "@cf/qwen/qwen3.8-27b"},
 }
 
 
@@ -903,7 +903,7 @@ _AI_VISION = {
     "gemini": "gemini-3.8-flash",
     "openai": "gpt-4o-mini",
     "custom": "",
-    "cloudflare": os.getenv("CLOUDFLARE_VISION_MODEL") or "@cf/meta/llama-3.2-11b-vision-instruct",
+    "cloudflare": os.getenv("CLOUDFLARE_VISION_MODEL") or "@cf/qwen/qwen3.8-27b",
 }
 
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
