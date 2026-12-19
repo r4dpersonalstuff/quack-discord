@@ -2077,7 +2077,7 @@ async def _recent_channel_context(message: discord.Message, limit: int = 6) -> s
 
 
 async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
-                 images: list | None = None):
+                 images: list | None = None, retry: bool = False):
     key = (message.channel.id, message.author.id)
     now = time.time()
     short_reaction = _is_short_reaction(text)
@@ -2168,6 +2168,13 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         if last_assistant:
             system += "\n\nThe user may be referring to your previous answer. "
             system += "Your previous answer was: " + _sanitize_text(last_assistant, 400)
+
+    if retry:
+        system += (
+            "\n\nThe user disliked your previous answer with a thumbs-down. "
+            "Write a new answer in a different way. Check the facts and fix any "
+            "mistakes. Do not repeat the same wording."
+        )
 
     sensitive = _is_sensitive(text)
     if sensitive:
@@ -2669,10 +2676,12 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                         "bot_reply": ai_reply,
                         "guild_id": getattr(message.guild, "id", None),
                         "channel_id": message.channel.id,
+                        "user_message_id": message.id,
+                        "quoted": quoted,
+                        "images": images,
                     }
                     while len(_feedback_messages) > _MAX_FEEDBACK_MESSAGES:
                         _feedback_messages.pop(next(iter(_feedback_messages)), None)
-                    await _add_feedback_reactions(sent)
                 return True
         elif found is None:
             return True
@@ -2738,12 +2747,37 @@ async def _send(message: discord.Message, content, embed):
     return sent
 
 
-async def _add_feedback_reactions(sent) -> None:
-    for emoji in _FEEDBACK_EMOJI:
-        try:
-            await sent.add_reaction(emoji)
-        except Exception:
-            return
+async def _retry_disliked_reply(bot, payload, target) -> None:
+    """Write a new answer once, edit the old bot reply, and clear its reactions."""
+    channel_id = target.get("channel_id") or payload.channel_id
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+    except Exception:
+        return
+    try:
+        old = await channel.fetch_message(payload.message_id)
+    except Exception:
+        return
+    try:
+        user_message = await channel.fetch_message(target["user_message_id"])
+    except Exception:
+        return
+    async with channel.typing():
+        ai_reply, gif_url = await ask_ai(
+            user_message, target["user_text"], target.get("quoted"), target.get("images"), retry=True
+        )
+    if not ai_reply:
+        return
+    gif_embed = None
+    if gif_url:
+        gif_embed = discord.Embed(color=discord.Color.blurple())
+        gif_embed.set_image(url=gif_url)
+        gif_embed.set_footer(text="Powered by GIPHY")
+    try:
+        await old.edit(content=ai_reply, embed=gif_embed)
+        await old.clear_reactions()
+    except Exception:
+        pass
 
 
 async def handle_feedback_reaction(bot, payload) -> bool:
@@ -2766,4 +2800,6 @@ async def handle_feedback_reaction(bot, payload) -> bool:
         )
     except Exception:
         pass
+    if rating == "down":
+        await _retry_disliked_reply(bot, payload, target)
     return True
