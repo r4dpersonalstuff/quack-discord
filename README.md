@@ -55,11 +55,11 @@ A deny needs a reason; it is sent to the applicant. Every decision goes to the m
 
 The bot works without AI. When an AI provider is set, it also answers messages that the built-in replies do not match.
 
-Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`. If that provider fails or hits its quota, the bot tries the next one that has a key. Only the first provider uses `AI_MODEL`; the fallback uses its own default model.
+Set one provider. If you set more than one, the bot uses the first one in this order: `groq`, `gemini`, `ollama`, `anthropic`, `openai`, `cloudflare`. If that provider fails or hits its quota, the bot tries the next one that has a key. Only the first provider uses `AI_MODEL`; the fallback uses its own default model.
 
 | Variable | Meaning |
 | --- | --- |
-| `AI_PROVIDER` | Optional. Force one provider: `groq`, `gemini`, `ollama`, `openai`, `anthropic`. |
+| `AI_PROVIDER` | Optional. Force one provider: `groq`, `gemini`, `ollama`, `openai`, `anthropic`, `cloudflare`. |
 | `AI_MODEL` | Optional. Model name. Defaults to the model of the provider. |
 | `GROQ_API_KEY` | Groq key. Free. You can put several keys separated by commas, or use `GROQ_API_KEY_2` for a second key. |
 | `GROQ_API_KEY_2` | Optional second Groq key. Used when the first key runs out of quota. |
@@ -67,6 +67,9 @@ Set one provider. If you set more than one, the bot uses the first one in this o
 | `OLLAMA_HOST` | Ollama server address, for example `http://localhost:11434`. Free, no key. |
 | `ANTHROPIC_API_KEY` | Anthropic key. Paid. |
 | `OPENAI_API_KEY` | OpenAI key. Paid. |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for Workers AI. |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Workers AI read permission. `CLOUDFLARE_API_KEY` also works. |
+| `CLOUDFLARE_VISION_MODEL` | Optional. Vision model for images and videos. Defaults to `@cf/meta/llama-3.2-11b-vision-instruct`. |
 | `AI_BASE_URL` | Any OpenAI-compatible endpoint (Gemini, OpenRouter and others). |
 | `AI_API_KEY` | Key for `AI_BASE_URL`. |
 
@@ -111,9 +114,12 @@ Images use a vision model, because the text model cannot see them:
 | `groq` | `meta-llama/llama-4-scout-17b-16e-instruct` |
 | `gemini` | `gemini-3.8-flash` |
 | `openai` | `gpt-4o-mini` |
+| `cloudflare` | `@cf/meta/llama-3.2-11b-vision-instruct` |
 | `AI_BASE_URL` | the model in `AI_MODEL` |
 
 `ollama` and `anthropic` are skipped when a message has an image, so the bot needs `GROQ_API_KEY` or `GEMINI_API_KEY` for images. Without them it replies that it cannot look at images.
+
+Cloudflare is used for vision only: when a message has an image or video, the bot can use Cloudflare. For plain text, Cloudflare is skipped if another provider is available.
 
 ### Videos
 

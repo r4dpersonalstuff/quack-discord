@@ -891,6 +891,8 @@ _AI_PRESETS = {
                "key_env": "OPENAI_API_KEY", "model": "gpt-4o-mini"},
     "anthropic": {"url": "https://api.anthropic.com/v1/messages",
                   "key_env": "ANTHROPIC_API_KEY", "model": "claude-haiku-5-5"},
+    "cloudflare": {"url": None,
+                   "key_env": None, "model": "@cf/meta/llama-3.1-8b-instruct"},
 }
 
 
@@ -901,6 +903,7 @@ _AI_VISION = {
     "gemini": "gemini-3.8-flash",
     "openai": "gpt-4o-mini",
     "custom": "",
+    "cloudflare": os.getenv("CLOUDFLARE_VISION_MODEL") or "@cf/meta/llama-3.2-11b-vision-instruct",
 }
 
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
@@ -917,7 +920,7 @@ MAX_MEDIA_FRAMES = 4          # Groq's Llama 4 Scout accepts at most 5 images pe
 MAX_IMAGE_SIDE = 1280         # longest side after shrinking, in pixels
 MAX_IMAGE_SEND_BYTES = 550 * 1024   # per image; 4 images stay under Groq's ~4 MB request limit
 
-_AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai")
+_AI_AUTO_ORDER = ("groq", "gemini", "ollama", "anthropic", "openai", "cloudflare")
 
 
 def _groq_keys():
@@ -953,6 +956,15 @@ def _ai_one(name: str, model: str = ""):
     if name == "ollama":
         host = (OLLAMA_HOST or "http://localhost:11434").rstrip("/")
         url = f"{host}/v1/chat/completions"
+    elif name == "cloudflare":
+        account_id = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+        if not account_id:
+            return None
+        token = (os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY") or "").strip()
+        if not token:
+            return None
+        key = token
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
     return name, url, key, model or preset["model"], name
 
 
@@ -1288,6 +1300,12 @@ async def _ai_request(system: str, msgs: list, images: list | None = None):
     for cfg in _AI_CHAIN:
         if images and cfg[0] not in _AI_VISION:
             continue
+        # Cloudflare is used for vision only: skip it for plain text when another
+        # provider is available.
+        if not images and cfg[0] == "cloudflare":
+            others = [c for c in _AI_CHAIN if c[0] != "cloudflare"]
+            if others:
+                continue
         reply = await _ai_request_one(cfg, system, msgs, images)
         if reply:
             if failed:
