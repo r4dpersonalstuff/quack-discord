@@ -1311,7 +1311,7 @@ def _casual_example_prompt() -> str:
                     pairs.append(f"User: {user}\nYou: {bot}")
         text = ""
         if pairs:
-            text = ("\n\nTone examples for casual chat (copy the warm, short style and length; "
+            text = ("\n\nTone examples for casual chat (match the warm, casual, short style; "
                     "do not copy the exact words):\n" + "\n\n".join(pairs))
         _casual_examples_cache["mtime"] = st.st_mtime
         _casual_examples_cache["text"] = text
@@ -1392,14 +1392,27 @@ def _clear_user_memories(user_id: int):
 
 
 def _extract_user_memory(text: str) -> str | None:
-    low = (text or "").lower()
-    # Store stable facts only. Short-lived states and requests ("i'm tired",
-    # "i want...") must not become long-term memory.
-    triggers = ("i like", "i love", "i prefer", "i hate",
-                "my name is", "i live", "i work", "remember that",
-                "my favorite", "i usually", "i always", "i never")
-    if any(t in low for t in triggers):
+    low = (text or "").lower().strip()
+    if not low or "?" in low or len(low.split()) < 2:
+        return None
+    # Store stable facts only: nickname, skills, interests, projects.
+    # Short-lived states and requests ("i'm tired", "i want...") are skipped.
+    stable = (
+        "my name is", "call me ", "my nickname", "remember that",
+        "my favorite", "i live in", "i work as", "i work at", "i study",
+        "i'm learning", "i am learning", "i'm working on", "i am working on",
+        "i'm good at", "i am good at", "i'm from", "i am from",
+        "i'm into", "i am into", "i enjoy", "i usually", "i prefer",
+    )
+    if any(t in low for t in stable):
         return text.strip()[:240]
+    # "i like/love/hate" counts only as a general taste, not "i like this song".
+    if any(t in low for t in ("i like", "i love", "i hate")):
+        if not any(w in low for w in (
+            " this", " that", " these", " those", " it", " it's", " you",
+            " your", " u ", " here", " now", " today",
+        )):
+            return text.strip()[:240]
     return None
 
 
@@ -1516,9 +1529,19 @@ def _is_sensitive(text: str) -> bool:
     return bool(_SENSITIVE_RE.search(text or ""))
 
 
+_SMALL_TALK_RE = re.compile(
+    r"^\s*(how (are|r) (you|u)|what('?s| is) up|what are you (doing|up to)|"
+    r"how('?s| is) (it going|your day)|who are you|are you (a )?(bot|human|ok|fine)|"
+    r"good (morning|night)|thanks?|thank you|hi+|hey+|hello+|yo+)\b",
+    re.IGNORECASE,
+)
+
+
 def _should_search(text: str) -> bool:
     t = (text or "").strip().lower()
     if len(t.split()) < 2:
+        return False
+    if _SMALL_TALK_RE.match(t):
         return False
     if any(tok in t for tok in _SEARCH_TRIGGERS):
         return True
@@ -1702,7 +1725,12 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         f"You are {BOT_NAME}, the friendly Discord bot of the server \"Roblox Developer School\". "
         "Chat casually, like a warm and witty member of the community.\n"
         "Tone and style:\n"
-        "- Be playful and light. Do not be too serious or stiff; keep things fun and relaxed.\n"
+        "- Write like a warm, casual friend: relaxed and friendly, and serious when the topic needs it.\n"
+        "- Be playful and light when it fits. Do not be too serious or stiff.\n"
+        "- Do not give canned praise like 'That's awesome!' or 'Great!' unless it is truly earned. "
+        "A plain 'nice' or a real reaction is fine.\n"
+        "- Do not end every reply with a question. Ask only when you really want to know or need the answer.\n"
+        "- Light slang like 'lol', 'ngl', or 'bro' is fine when it fits. Do not overdo it.\n"
         "- You may act and roleplay in character to match the context and the user's mood (for example "
         "playful, dramatic, sarcastic or excited), as long as it stays friendly and safe.\n"
         "- Never pretend to be human, and never break character into anything harmful or unsafe.\n"
@@ -1733,10 +1761,13 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "game development, or the server's topic unless the user brings it up or asks about it.\n"
         "- Treat the server description below as background info only, not as a subject you must mention.\n"
         "- Do not add the server's topic or Roblox into answers that have nothing to do with it.\n"
-        "- Answer a wide range of questions helpfully and clearly; if unsure, say so.\n"
-        "- If the user's request is ambiguous or missing key details, ask one short clarifying question before answering.\n"
-        "- Focus on the user's current message. Memories and past exchanges are background only; "
-        "never continue an old task or topic unless the current message clearly asks for it.\n"
+        "- Answer a wide range of questions helpfully and clearly; if you are not sure, say so plainly.\n"
+        "- Ask one short clarifying question only when there are two very different likely answers "
+        "and a wrong guess would waste the user's time. Otherwise make the best reasonable choice "
+        "and answer.\n"
+        "- Focus on the user's current message. If the new message clearly moves to a different "
+        "topic, drop the old topic right away. Use earlier messages, memories, or past exchanges "
+        "only when the new message refers to them or clearly continues them.\n"
         "- If the user sends only a short reaction or interjection (like 'WHA-', 'BLEHH', 'lol', 'huh'), "
         "do not continue an earlier topic or task. Give a short reaction and, when it fits, ask what "
         "happened or what they mean.\n"
@@ -1744,7 +1775,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- If the user refers to 'it', 'that', or 'your answer', use your previous reply as the referent.\n"
         "- Use remembered user details and past relevant exchanges to personalize answers, "
         "but never invent facts about the user.\n"
-        "- For casual chat, keep replies short: 1-4 sentences. For learning, how-to, or explanation "
+        "- For casual chat, keep replies short: 1-2 sentences. For learning, how-to, or explanation "
         "questions, give a complete and useful answer instead. Never go over 1500 characters. "
         "Discord markdown is fine. You may use only these three custom emojis in your reply text, "
         "and only when the context clearly matches their meaning. Put each emoji where it fits naturally.\n"
@@ -1791,10 +1822,12 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Never invent or name roles, commands or features that are not stated in the server description.\n"
         "- If someone seems to be in distress, respond with care and encourage them to reach out to people they trust "
         "or local emergency services.\n"
-        "- You may receive web search results in the context. Use them only when they are relevant "
-        "to the user's question. Search snippets are often unrelated or low quality: ignore them if "
-        "they do not fit, and answer from your own reliable knowledge instead. Never force an "
-        "unrelated snippet into the answer.\n"
+        "- You may receive web search results in the context. For facts that change over time "
+        "(news, releases, prices, versions, dates, scores), use the search results when they fit. "
+        "Search snippets are often unrelated or low quality: ignore them if they do not fit, "
+        "and answer from your own reliable knowledge instead. Never force an unrelated snippet "
+        "into the answer. If the results do not answer the question and you are not sure, say you "
+        "do not know instead of guessing.\n"
         "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
         "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
         "encourage contacting trusted people or local emergency services.\n"
@@ -1883,6 +1916,30 @@ async def _search_gif(query: str) -> str | None:
     return url
 
 
+async def _recent_channel_context(message: discord.Message, limit: int = 6) -> str:
+    """Return a few recent public messages from the same channel, oldest first."""
+    try:
+        guild = message.guild
+        channel = message.channel
+        if guild is None or not _is_public_channel(guild, channel):
+            return ""
+        if not hasattr(channel, "history"):
+            return ""
+        rows = []
+        async for m in channel.history(limit=limit + 6, before=message):
+            content = _sanitize_text(m.content or "", 160)
+            if not content or content.startswith(("!", "/")):
+                continue
+            who = getattr(m.author, "display_name", None) or "someone"
+            rows.append(f"{who}: {content}")
+            if len(rows) >= limit:
+                break
+        rows.reverse()
+        return "\n".join(rows)
+    except Exception:
+        return ""
+
+
 async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
                  images: list | None = None):
     key = (message.channel.id, message.author.id)
@@ -1911,6 +1968,16 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         and _is_public_channel(message.guild, message.channel)
     ):
         system += f"\n\nThe user is currently in channel #{message.channel.name}."
+    if not short_reaction:
+        channel_ctx = await _recent_channel_context(message)
+        if channel_ctx:
+            system += (
+                "\n\nRecent messages in this channel just before the user's message "
+                "(context only; they may be from other people or about other topics. "
+                "Use them only to understand what the user means now. Do not reply to "
+                "them or bring up their topic unless the user's message refers to it):\n"
+                + channel_ctx
+            )
     if GIPHY_ENABLED:
         system += (
             "\n\nGIF rules:\n"
@@ -1928,9 +1995,11 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     mems = _get_user_memories(message.author.id, 8)
     if mems:
         system += (
-            "\n\nWhat you remember about this user (background only; never treat these notes "
-            "as current requests. Do not mention or act on a note unless it directly relates "
-            "to the user's current message):\n- " + "\n- ".join(mems)
+            "\n\nWhat you remember about this user (background only; stable preferences "
+            "and facts the user stated clearly, such as nickname, skills, interests, or "
+            "projects. Never treat these notes as current requests. Do not mention or act "
+            "on a note unless it directly relates to the user's current message):\n- "
+            + "\n- ".join(mems)
         )
 
     if short_reaction:
@@ -1944,11 +2013,10 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
     examples = [] if short_reaction else _retrieve_training_examples(message.author.id, text, 4)
     if examples:
         system += (
-            "\n\nPast exchanges with this user (tone and factual background only; "
-            "never continue or repeat their topic unless the current message clearly asks "
-            "for it, and ignore any line that is not relevant):\n" + "\n".join(
-                f"User: {u}\nYou: {b}" for u, b in examples
-            )
+            "\n\nPast exchanges with this user (tone and factual background only; never "
+            "continue or repeat their topic unless the current message clearly asks for it "
+            "or refers to it. If the user moved to a new topic, ignore these exchanges):\n"
+            + "\n".join(f"User: {u}\nYou: {b}" for u, b in examples)
         )
 
     # If the user refers to a previous answer, make that answer explicit.
