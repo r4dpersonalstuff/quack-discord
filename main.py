@@ -15,7 +15,8 @@ from chat import (
     handle_chat, build_server_text,
     ai_summary, AI_ENABLED,
     auto_reply_enabled, set_auto_reply_enabled,
-    _get_user_memories, _clear_user_memories
+    _get_user_memories, _clear_user_memories,
+    handle_feedback_reaction,
 )
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
@@ -500,6 +501,14 @@ async def on_message(message: discord.Message):
         return
 
     await bot.process_commands(message)
+
+
+@bot.event
+async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+    try:
+        await handle_feedback_reaction(bot, payload)
+    except Exception as e:
+        print(f"Feedback reaction failed: {e}")
 
 
 @bot.event

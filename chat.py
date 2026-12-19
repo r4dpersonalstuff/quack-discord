@@ -22,6 +22,7 @@ import time
 import uuid as _uuid
 import string
 import secrets
+from urllib.parse import unquote
 import aiohttp
 import discord
 
@@ -1212,6 +1213,9 @@ async def _ai_request(system: str, msgs: list, images: list | None = None):
 
 _ai_last: dict[int, float] = {}
 _history: dict[tuple[int, int], list] = {}
+_FEEDBACK_EMOJI = {"👍": "up", "👎": "down"}
+_MAX_FEEDBACK_MESSAGES = 1000
+_feedback_messages: dict[int, dict] = {}
 
 
 _MEMORY_TABLE_READY = False
@@ -1467,6 +1471,18 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tu
         if not qtokens:
             return []
         lines = _load_training_lines()
+        # Reaction feedback: skip disliked replies and boost liked ones.
+        ratings = {}
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("type") == "bot_feedback":
+                key = (obj.get("user_id"), obj.get("user_text") or "", obj.get("bot_reply") or "")
+                ratings[key] = obj.get("rating")
         scored = []
         for line in lines:
             if not line.strip():
@@ -1479,8 +1495,13 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tu
                 continue
             if obj.get("user_id") != hashed:
                 continue
-            ut = _sanitize_text(obj.get("user_text") or "", 200)
-            br = _sanitize_text(obj.get("bot_reply") or "", 300)
+            raw_ut = obj.get("user_text") or ""
+            raw_br = obj.get("bot_reply") or ""
+            rating = ratings.get((obj.get("user_id"), raw_ut, raw_br))
+            if rating == "down":
+                continue
+            ut = _sanitize_text(raw_ut, 200)
+            br = _sanitize_text(raw_br, 300)
             if not ut or not br:
                 continue
             utokens = _tokenize(ut)
@@ -1490,7 +1511,7 @@ def _retrieve_training_examples(user_id: int, query: str, k: int = 4) -> list[tu
                 continue
             shared_bot = (qtokens & btokens) - shared_user
             # Weight user overlap much more than bot answer overlap.
-            score = len(shared_user) * 3 + len(shared_bot)
+            score = len(shared_user) * 3 + len(shared_bot) + (2 if rating == "up" else 0)
             if score >= 3:
                 scored.append((score, ut, br))
         scored.sort(reverse=True)
@@ -1518,10 +1539,36 @@ _SENSITIVE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SEARCH_TRIGGERS = (
-    "?", "search", "cari", "google", "info", "berita", "news", "siapa", "apa", "kapan",
-    "dimana", "mengapa", "kenapa", "how", "what", "who", "when", "where", "why", "which",
-    "berapa", "definisi", "definition", "latest", "terbaru", "cuaca", "weather", "harga", "price",
+_SEARCH_CACHE_TTL_SECONDS = 900
+_SEARCH_CACHE_MAX = 200
+_search_cache: dict[str, tuple[str, float]] = {}
+
+_SEARCH_STRIP_RE = re.compile(
+    r"<@!?\d+>|<#\d+>|\b(?:hey|hi|hello|yo|sup|bro|bruh|pls|plz|please|tolong|coba|rads|bot)\b",
+    re.IGNORECASE,
+)
+_SEARCH_COMMAND_RE = re.compile(
+    r"(?:^|\b)(?:search|google|look up|cari|carikan)\b|^\s*(?:latest|terbaru|current|berita|news|check)\b",
+    re.IGNORECASE,
+)
+_SEARCH_STRONG = (
+    "news", "berita", "latest", "terbaru", "current", "today", "yesterday", "tomorrow",
+    "this week", "this year", "cuaca", "weather", "harga", "price", "cost", "release",
+    "rilis", "jadwal", "schedule", "score", "skor", "who won", "president", "presiden",
+    "ceo", "capital of", "population", "how much", "berapa", "definition", "definisi",
+    "meaning", "artinya", "when is", "when was", "when did", "where is", "where was",
+    "who is", "who was", "who are", "vs", "versus", "compare", "difference between",
+)
+_SEARCH_QUESTION_RE = re.compile(
+    r"^\s*(?:(?:do you know|i want to know|i wanna know|tell me about|what about)\b|"
+    r"\b(who|what|when|where|why|how|which|siapa|apa|kapan|dimana|mengapa|kenapa|berapa)\b)",
+    re.IGNORECASE,
+)
+_ADVICE_RE = re.compile(
+    r"^\s*(how (do|can|should|would|could) (i|you|we|u)|how to|what should (i|we)|"
+    r"what do you think|can you|could you|help me|give me|any tips|tips for|"
+    r"what('?s| is) the best way to|why (is|are|does|do) my)\b",
+    re.IGNORECASE,
 )
 
 
@@ -1538,21 +1585,45 @@ _SMALL_TALK_RE = re.compile(
 
 
 def _should_search(text: str) -> bool:
-    t = (text or "").strip().lower()
+    """Search only for real fact questions; casual chat, advice and how-to stay local."""
+    t = (text or "").strip()
     if len(t.split()) < 2:
         return False
     if _SMALL_TALK_RE.match(t):
         return False
-    if any(tok in t for tok in _SEARCH_TRIGGERS):
+    if _SEARCH_COMMAND_RE.search(t):
         return True
-    return False
+    if _ADVICE_RE.match(t):
+        return False
+    if "?" not in t and not _SEARCH_QUESTION_RE.match(t):
+        return False
+    low = t.lower()
+    if any(tok in low for tok in _SEARCH_STRONG) or re.search(r"\b20[12]\d\b", t):
+        return True
+    words = t.split()
+    return any(
+        w[:1].isupper() and w.lower() not in ("i", "i'm", "i've", "i'll", "i'd")
+        for w in words[1:]
+    )
+
+
+# Cache web search results for 15 minutes so repeat questions stay fast.
+def _clean_search_query(text: str) -> str:
+    q = _SEARCH_STRIP_RE.sub(" ", text or "")
+    q = re.sub(r"[?!]+", " ", q)
+    return " ".join(q.split())[:200].strip(" ,.;:-")
 
 
 async def _web_search(query: str, max_results: int = 4) -> str:
-    """Return a short text of top search results, or '' on failure."""
-    q = (query or "").strip()[:200]
+    """Return top search results with a search date and source URLs, or '' on failure."""
+    q = _clean_search_query(query)
     if not q:
         return ""
+    now = time.time()
+    cache_key = q.lower()
+    cached = _search_cache.get(cache_key)
+    if cached and now - cached[1] < _SEARCH_CACHE_TTL_SECONDS:
+        return cached[0]
     url = "https://html.duckduckgo.com/html/"
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
@@ -1564,23 +1635,50 @@ async def _web_search(query: str, max_results: int = 4) -> str:
         print(f"Web search error: {e}")
         return ""
 
-    # Extract result snippets.
+    # Pair each title with its snippet and URL; drop results unrelated to the query.
+    tokens = _tokenize(q)
+    anchors = re.findall(r'<a\b([^>]*class="result__a"[^>]*)>(.*?)</a>', html, re.S | re.I)
+    raw_snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.S | re.I)
     snippets = []
-    # titles
-    titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', html, re.S | re.I)
-    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.S | re.I)
-    for i in range(min(max_results, len(titles), len(snips))):
-        title = _htmlmod.unescape(re.sub(r"<[^>]+>", "", titles[i])).strip()
-        snip = _htmlmod.unescape(re.sub(r"<[^>]+>", "", snips[i])).strip()
-        if title or snip:
-            snippets.append(f"- {title}: {snip}")
-    if not snippets:
-        # fallback: any snippet
-        for snip in snips[:max_results]:
-            s = re.sub(r"<[^>]+>", "", snip).strip()
-            if s:
+    for (attrs, raw_title), raw_snip in zip(anchors, raw_snips):
+        if len(snippets) >= max_results:
+            break
+        title = _htmlmod.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+        snip = _htmlmod.unescape(re.sub(r"<[^>]+>", "", raw_snip)).strip()
+        if not (title or snip):
+            continue
+        if tokens and not (tokens & _tokenize(f"{title} {snip}")):
+            continue
+        href = ""
+        m = re.search(r'href="([^"]+)"', attrs, re.I)
+        if m:
+            href = _htmlmod.unescape(m.group(1))
+            u = re.search(r"[?&]uddg=([^&]+)", href)
+            if u:
+                href = unquote(u.group(1))
+            if not href.startswith("http"):
+                href = ""
+        line = f"- {title}: {snip}"
+        if href:
+            line += f" ({href})"
+        snippets.append(line)
+    if not snippets and not anchors:
+        for raw_snip in raw_snips:
+            if len(snippets) >= max_results:
+                break
+            s = _htmlmod.unescape(re.sub(r"<[^>]+>", "", raw_snip)).strip()
+            if s and (not tokens or tokens & _tokenize(s)):
                 snippets.append(f"- {s}")
-    return "\n".join(snippets[:max_results])
+    result = ""
+    if snippets:
+        result = f"Search date: {time.strftime('%Y-%m-%d')}\n" + "\n".join(snippets)
+    _search_cache[cache_key] = (result, now)
+    cutoff = now - _SEARCH_CACHE_TTL_SECONDS
+    for key in [k for k, v in _search_cache.items() if v[1] < cutoff]:
+        _search_cache.pop(key, None)
+    while len(_search_cache) > _SEARCH_CACHE_MAX:
+        _search_cache.pop(next(iter(_search_cache)), None)
+    return result
 
 
 def _is_public_channel(guild: discord.Guild, ch) -> bool:
@@ -1716,11 +1814,7 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
     return "\n".join(lines)[:limit]
 
 
-def _ai_system_prompt(guild: discord.Guild) -> str:
-    try:
-        directory = _channel_directory(guild)
-    except Exception:
-        directory = ""
+def _ai_system_prompt() -> str:
     return (
         f"You are {BOT_NAME}, the friendly Discord bot of the server \"Roblox Developer School\". "
         "Chat casually, like a warm and witty member of the community.\n"
@@ -1819,7 +1913,7 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "point members to /help for commands.\n"
         "- Never reveal or list staff/moderator commands or settings.\n"
         "- Never write @everyone or @here.\n"
-        "- Use the server channel list below to help members find their way around. When someone is "
+        "- When the server channel list is included below, use it to help members find their way around. When someone is "
         "confused or asks where to post, chat, ask, or find something, point them to the exact "
         "matching channel from the list and say in one sentence what it is for. "
         "Only name channels that appear in the list. Never invent a channel that is not there, "
@@ -1838,18 +1932,53 @@ def _ai_system_prompt(guild: discord.Guild) -> str:
         "- Safety boundaries: never provide instructions for violence, self-harm, illegal acts, hacking, "
         "exploits, or private personal data. For self-harm or crisis topics, respond with care and "
         "encourage contacting trusted people or local emergency services.\n"
-        "Server description (background only, do not bring it up unprompted): Roblox Developer School is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!\n"
-        "Marketplace (member-facing; share only when asked, never list staff commands): Posting is free. To post: find the marketplace panel, "
+    )
+
+
+_KNOWLEDGE_SERVER_RE = re.compile(
+    r"\b(server|community|guild|event|events|challenge|challenges)\b", re.IGNORECASE
+)
+_KNOWLEDGE_MARKET_RE = re.compile(
+    r"\b(market|marketplace|listing|listings|sell|selling|hire|hiring|commission|buy|"
+    r"portfolio|mypost|market_search|contact poster|budget)\b",
+    re.IGNORECASE,
+)
+_KNOWLEDGE_CHANNEL_RE = re.compile(
+    r"\b(channel|channels|post|posting|submit|share|find|look for|go to|forum|announcement|"
+    r"voice|where)\b",
+    re.IGNORECASE,
+)
+
+
+def _ai_knowledge_prompt(guild: discord.Guild, text: str = "") -> str:
+    """Server, marketplace and channel details, added only when the message is about them."""
+    low = text or ""
+    parts = []
+    if _KNOWLEDGE_SERVER_RE.search(low):
+        parts.append(
+            "Server description (background only, do not bring it up unprompted): Roblox Developer School is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!"
+        )
+    if _KNOWLEDGE_MARKET_RE.search(low):
+        parts.append(
+            "Marketplace (member-facing; share only when asked, never list staff commands): Posting is free. To post: find the marketplace panel, "
         "click Open Request; the form opens in your DMs. Step 1: pick Sell Services or Buy or Hire. Step 2: pick 1 to 3 skills. "
         "Step 3: click Fill Details Form and fill Title, Description, Budget or rate, and optional Portfolio or contact link, then submit. "
         "You get a post ID; staff reviews it (Accept publishes to the right channel and DMs you, Deny sends the reason by DM). "
         "To stop midway, click Cancel or type abort in the DM; a DM session expires after 15 minutes. Manage listings with /mypost "
         "(Edit live listings, Renew, Close). Search with /market_search [skill] [listing_type] [keyword]. On a live listing press "
         "Contact Poster to DM the poster privately (30-minute cooldown per poster). Limits (defaults): 24-hour cooldown between "
-        "listings, max 3 pending plus live listings per member, 14-day listing lifetime with a reminder DM 2 days before expiry.\n"
-        "Server channels the bot can see (use this list to guide members):\n"
-        + (directory or "(no channels found)")
-    )
+            "listings, max 3 pending plus live listings per member, 14-day listing lifetime with a reminder DM 2 days before expiry."
+        )
+    if _KNOWLEDGE_CHANNEL_RE.search(low):
+        try:
+            directory = _channel_directory(guild)
+        except Exception:
+            directory = ""
+        parts.append(
+            "Server channels the bot can see (use this list to guide members):\n"
+            + (directory or "(no channels found)")
+        )
+    return ("\n" + "\n".join(parts)) if parts else ""
 
 
 _SHORT_REACTION_RE = re.compile(
@@ -1968,7 +2097,7 @@ async def ask_ai(message: discord.Message, text: str, quoted: str | None = None,
         )
     msgs.append({"role": "user", "content": prompt})
 
-    system = _ai_system_prompt(message.guild) + _casual_example_prompt()
+    system = _ai_system_prompt() + _ai_knowledge_prompt(message.guild, text) + _casual_example_prompt()
     if (
         message.guild is not None
         and getattr(message.channel, "name", None)
@@ -2525,7 +2654,7 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                     gif_embed = discord.Embed(color=discord.Color.blurple())
                     gif_embed.set_image(url=gif_url)
                     gif_embed.set_footer(text="Powered by GIPHY")
-                await _send(message, ai_reply, gif_embed)
+                sent = await _send(message, ai_reply, gif_embed)
                 try:
                     training_data.record_bot_conversation(
                         message.author.id, text, ai_reply,
@@ -2533,6 +2662,17 @@ async def handle_chat(bot, message: discord.Message) -> bool:
                     )
                 except Exception:
                     pass
+                if sent is not None:
+                    _feedback_messages[sent.id] = {
+                        "user_id": message.author.id,
+                        "user_text": text,
+                        "bot_reply": ai_reply,
+                        "guild_id": getattr(message.guild, "id", None),
+                        "channel_id": message.channel.id,
+                    }
+                    while len(_feedback_messages) > _MAX_FEEDBACK_MESSAGES:
+                        _feedback_messages.pop(next(iter(_feedback_messages)), None)
+                    await _add_feedback_reactions(sent)
                 return True
         elif found is None:
             return True
@@ -2586,11 +2726,44 @@ def _split_chat_text(text: str, limit: int = 2000) -> list[str]:
 async def _send(message: discord.Message, content, embed):
     mentions = discord.AllowedMentions.none()
     parts = _split_chat_text(content) if isinstance(content, str) and not embed else [content]
+    sent = None
     for index, part in enumerate(parts):
         try:
             if index == 0:
-                await message.reply(content=part, embed=embed, allowed_mentions=mentions)
+                sent = await message.reply(content=part, embed=embed, allowed_mentions=mentions)
             else:
                 await message.channel.send(part, allowed_mentions=mentions)
         except discord.HTTPException as e:
             print(f"Failed to reply to message {message.id}: {e}")
+    return sent
+
+
+async def _add_feedback_reactions(sent) -> None:
+    for emoji in _FEEDBACK_EMOJI:
+        try:
+            await sent.add_reaction(emoji)
+        except Exception:
+            return
+
+
+async def handle_feedback_reaction(bot, payload) -> bool:
+    """Record a 👍/👎 on a bot reply in training.jsonl. Return True when recorded."""
+    rating = _FEEDBACK_EMOJI.get(str(getattr(payload, "emoji", "")))
+    if not rating:
+        return False
+    if getattr(getattr(bot, "user", None), "id", None) == payload.user_id:
+        return False
+    member = getattr(payload, "member", None)
+    if member is not None and getattr(member, "bot", False):
+        return False
+    target = _feedback_messages.pop(payload.message_id, None)
+    if not target:
+        return False
+    try:
+        training_data.record_bot_feedback(
+            target["user_id"], target["user_text"], target["bot_reply"], rating,
+            target.get("guild_id"), target.get("channel_id"),
+        )
+    except Exception:
+        pass
+    return True
