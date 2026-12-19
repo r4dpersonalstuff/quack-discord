@@ -907,6 +907,7 @@ _AI_VISION = {
 }
 
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -1008,6 +1009,8 @@ _AI_CHAIN = _ai_configs()
 AI_ENABLED = bool(_AI_CHAIN)
 # True when at least one provider in the chain can read an image.
 AI_VISION_READY = any(c[0] in _AI_VISION for c in _AI_CHAIN)
+# Cloudflare Llama 3.2 vision models need a one-time license agreement before use.
+_cloudflare_agreed: set[str] = set()
 
 
 def ai_summary() -> str:
@@ -1020,8 +1023,13 @@ def ai_summary() -> str:
 def image_attachments(message) -> list:
     """Image attachments of a message, in order."""
     attachments = getattr(message, "attachments", None) or []
-    return [a for a in attachments
-            if (a.content_type or "").split(";")[0].strip().lower() in IMAGE_TYPES]
+    out = []
+    for a in attachments:
+        mime = (a.content_type or "").split(";")[0].strip().lower()
+        name = (a.filename or "").lower()
+        if mime in IMAGE_TYPES or name.endswith(_IMAGE_EXTS):
+            out.append(a)
+    return out
 
 
 def _shrink_image(raw: bytes, mime: str) -> tuple[bytes, str]:
@@ -1228,6 +1236,30 @@ async def _video_frames(attachments: list) -> list:
     return urls[:MAX_MEDIA_FRAMES]
 
 
+async def _cloudflare_agree_if_needed(model: str) -> None:
+    """Send the one-time Meta license agreement for Llama 3.2 vision models."""
+    if not model or "llama-3.2" not in (model or "").lower() or "vision" not in (model or "").lower():
+        return
+    if model in _cloudflare_agreed:
+        return
+    account_id = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    token = (os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY") or "").strip()
+    if not account_id or not token:
+        return
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.post(url, headers={"Authorization": f"Bearer {token}"},
+                                   json={"prompt": "agree"}) as resp:
+                text = await resp.text()
+                if resp.status in (200, 201):
+                    _cloudflare_agreed.add(model)
+                else:
+                    print(f"Cloudflare license agree failed ({model}): HTTP {resp.status} {text[:200]}")
+    except Exception as e:
+        print(f"Cloudflare license agree error ({model}): {e}")
+
+
 async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = None):
     """Send one chat request to one provider. Return text, or None on failure."""
     provider, url, key, model = cfg[:4]
@@ -1256,6 +1288,8 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
             body["reasoning_effort"] = "low"
 
     timeout_s = 45 if images else 25
+    if provider == "cloudflare" and images:
+        await _cloudflare_agree_if_needed(model)
     data = None
     for attempt in range(2):   # one retry for rate limits, server errors, timeouts
         retry = False
