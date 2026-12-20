@@ -1240,9 +1240,7 @@ class SayPanelView(discord.ui.View):
                         title=self.embed_title or None,
                         description=self.message,
                         color=self.resolve_color(),
-                        timestamp=discord.utils.utcnow(),
                     )
-                    embed.set_footer(text=f"Posted by {interaction.user.display_name}")
                     if files:
                         embed.set_image(url=f"attachment://{image_name}")
                     await channel.send(embed=embed, files=files)

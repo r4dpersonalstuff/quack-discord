@@ -393,9 +393,7 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
                     title=action["title"],
                     description=action["content"],
                     color=0x5865F2,
-                    timestamp=discord.utils.utcnow(),
                 )
-                embed.set_footer(text=f"Posted by {message.author.display_name}")
                 if files:
                     embed.set_image(url=f"attachment://{files[0].filename}")
                 await channel.send(embed=embed, files=files)
