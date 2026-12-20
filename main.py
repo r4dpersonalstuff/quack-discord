@@ -1286,6 +1286,67 @@ async def say_custom(interaction: discord.Interaction, image: discord.Attachment
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
+@bot.tree.command(name="send_image", description="Send an image file as an embed or a plain message, with no text needed")
+@staff_only()
+@app_commands.describe(
+    image="Image file to send (PNG, JPEG, GIF or WebP, max 8 MB)",
+    channel="Channel or thread to send to (leave empty for this channel)",
+    embed="Send the image inside an embed card (turn off to send it as a plain file)",
+)
+async def send_image_command(
+    interaction: discord.Interaction,
+    image: discord.Attachment,
+    channel: discord.TextChannel | discord.Thread = None,
+    embed: bool = True,
+):
+    target = channel or interaction.channel
+    if not isinstance(target, (discord.TextChannel, discord.Thread)):
+        return await interaction.response.send_message(
+            "I can only send images to text channels and threads.", ephemeral=True
+        )
+    if image.size > MAX_IMAGE_BYTES:
+        return await interaction.response.send_message(
+            "That image is too large. The limit is 8 MB.", ephemeral=True
+        )
+
+    await interaction.response.defer(ephemeral=True)
+    try:
+        data = await image.read()
+    except Exception:
+        data = None
+    name = make_image_filename(data, image.filename) if data else None
+    if not name:
+        return await interaction.followup.send(
+            "The image could not be loaded. Use a PNG, JPEG, GIF or WebP image up to 8 MB.",
+            ephemeral=True,
+        )
+
+    file = discord.File(io.BytesIO(data), filename=name)
+    try:
+        if embed:
+            card = discord.Embed(color=DEFAULT_EMBED_COLOR)
+            card.set_image(url=f"attachment://{name}")
+            await target.send(embed=card, file=file)
+        else:
+            await target.send(file=file)
+    except discord.Forbidden:
+        return await interaction.followup.send(
+            f"I do not have permission to send messages in {target.mention}.", ephemeral=True
+        )
+    except discord.HTTPException as e:
+        return await interaction.followup.send(
+            f"The image could not be sent (`{e}`).", ephemeral=True
+        )
+
+    await audit.log_interaction(
+        interaction, "Image sent as the bot",
+        [("Channel", target.mention),
+         ("Type", "embed" if embed else "plain message"),
+         ("File", name)],
+    )
+    await interaction.followup.send(f"Sent the image to {target.mention}.", ephemeral=True)
+
+
 @bot.tree.command(name="bot_actions_access", description="Allow or remove a member who can ask the bot to do tasks")
 @staff_only()
 @app_commands.describe(
