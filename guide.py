@@ -7,6 +7,16 @@ CURRENCY_EMOJI = "🅱️"
 
 UPDATES = [
     {
+        "version": "2026-12-20",
+        "title": "Marketplace limits for each role",
+        "items": [
+            "**`/market_role_limits`** is a new private panel (Manage Messages). Pick a role, then press **Edit Limits** to set the cooldown between listings, the max pending + live listings and the listing lifetime for that role.",
+            "A field left empty uses the server default. Set a value to `0` to turn that limit off for the role. **Remove Role Limits** makes the role use the server defaults again.",
+            "Example: the server cooldown is 24 hours. Give the VIP role a cooldown of 12 hours, and members with VIP can post again after 12 hours.",
+            "If a member has more than one role with limits, the highest role in the server role list wins. Every change is copied to the mod-log channel.",
+        ],
+    },
+    {
         "version": "2026-12-16",
         "title": "Ticket transcripts, XP cooldown, full audit logs, English-only text and one settings panel",
         "items": [
@@ -105,7 +115,10 @@ def _page_contents():
             "**Posting limits** (change in `/settings` > **Marketplace Limits**)\n"
             "- Default cooldown: 24 hours between listings.\n"
             "- Default maximum: 3 pending + live listings per member.\n"
-            "- Default listing lifetime: 14 days, with a reminder DM 2 days before expiry.\n\n"
+            "- Default listing lifetime: 14 days, with a reminder DM 2 days before expiry.\n"
+            "- Staff can set different limits for a role with `/market_role_limits`. Example: a VIP role can have "
+            "a 12 hour cooldown while the server default is 24 hours. If you have more than one role with limits, "
+            "the highest role in the server role list wins.\n\n"
             "**`/mypost`** — manage your pending and live listings: Edit, Renew, Close or Back.\n"
             "**`/market_search [skill] [listing_type] [keyword]`** — search up to 8 live listings, newest first.\n"
             "**Contact Poster** — press the button on a live listing to send the poster a private DM. "
@@ -124,14 +137,21 @@ def _page_contents():
             "**Preview** shows the panel to you; **Reset to Defaults** restores the original content.\n"
             "- `/settings` > **Marketplace Limits** — change the posting cooldown (default 24 hours, max 8,760), "
             "maximum pending + live listings per user (default 3, max 100) and live listing lifetime "
-            "(default 14 days, max 3,650). Use `0` to turn a limit off.\n\n"
+            "(default 14 days, max 3,650). Use `0` to turn a limit off.\n"
+            "- `/market_role_limits` — a private panel for limits that apply to one role, for example a VIP role "
+            "with a 12 hour cooldown while the server cooldown is 24 hours. Pick a role, then press **Edit Limits** to "
+            "set the cooldown, max pending + live listings and listing lifetime for that role. Leave a field empty "
+            "to use the server default; set `0` to turn that limit off. **Remove Role Limits** makes the role use the "
+            "server defaults again. If a member has more than one role with limits, the highest role in the server "
+            "role list wins.\n\n"
             "**Review and moderation**\n"
             "- `/postremove <post_id>` — ask for a reason, remove the listing and DM the author.\n"
             "- `/marketplaceban <user> [reason]` — block a member from the marketplace channels and DM the reason.\n"
             "- `/marketplaceunban <user>` — restore marketplace access and tell the member by DM.\n\n"
             "**Expiry**\n"
             "The bot checks live listings every 30 minutes, warns authors 2 days before expiry and deletes expired posts. "
-            "Authors can renew from `/mypost`.",
+            "Authors can renew from `/mypost`. A role limit for the listing lifetime applies to the listings of "
+            "members with that role; `0` turns expiry off for that role.",
         ),
         (
             "⚙️ Settings & audit log",
@@ -139,8 +159,9 @@ def _page_contents():
             "**1. Channel Settings**\n"
             "Pick a setting, then pick a channel to save it. Use **Clear Setting** to remove a server channel lock.\n\n"
             "**2. Marketplace Limits**\n"
-            "**Change Limits** edits the cooldown, max active listings and listing lifetime. "
-            "**Reset to Defaults** asks once before restoring 24 hours, 3 listings and 14 days.\n\n"
+            "**Change Limits** edits the server default cooldown, max active listings and listing lifetime. "
+            "**Reset to Defaults** asks once before restoring 24 hours, 3 listings and 14 days. "
+            "For limits that apply to one role, use `/market_role_limits`.\n\n"
             "**3. Economy**\n"
             "- **Change Values** edits work cooldown (0-10,080 minutes), minimum and maximum work income "
             "(up to 100,000 each) and the `/bobux` grant cap (up to 1,000,000).\n"
@@ -291,7 +312,8 @@ def _page_contents():
             "- `/ticket_post [channel]`, `/ticket_setup`, `/ticket_add`, `/ticket_remove`\n"
             "- `/rank_setup`, `/rank_track_add`, `/rank_track_remove`, `/rank_tier_set`\n\n"
             "**Marketplace**\n"
-            "- `/setup_market`, `/postremove <post_id>`, `/marketplaceban <user> [reason]`, `/marketplaceunban <user>`\n\n"
+            "- `/setup_market`, `/postremove <post_id>`, `/marketplaceban <user> [reason]`, `/marketplaceunban <user>`\n"
+            "- `/market_role_limits` — panel for marketplace limits that apply to one role\n\n"
             "**People & economy**\n"
             "- `/xp <user> <amount>` — grant XP\n"
             "- `/bobux <user> <amount>` — grant Bobux; no self-grants, capped per call, owner can exceed the cap\n"

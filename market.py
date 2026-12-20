@@ -208,7 +208,7 @@ class MarketDetailsModal(discord.ui.Modal, title="Marketplace Listing Details"):
         self.listing_type, self.selected_skills = listing_type, selected_skills
 
     async def on_submit(self, interaction: discord.Interaction):
-        limit_msg = check_listing_limits(interaction.user.id)
+        limit_msg = check_listing_limits(interaction.user)
         if limit_msg:
             blocked = discord.Embed(title="Listing Not Submitted", description=limit_msg, color=discord.Color.red())
             return await interaction.response.edit_message(embed=blocked, view=None)
@@ -525,7 +525,7 @@ class OpenMarketRequestView(discord.ui.View):
 
     @discord.ui.button(label="Open Request", style=discord.ButtonStyle.primary, custom_id="btn_open_market_request")
     async def open_request(self, interaction: discord.Interaction, button: discord.ui.Button):
-        limit_msg = check_listing_limits(interaction.user.id)
+        limit_msg = check_listing_limits(interaction.user)
         if limit_msg:
             return await interaction.response.send_message(limit_msg, ephemeral=True)
         embed = discord.Embed(title="New Listing", description="Hello. I'm here to help you with your journey into the RaDS Marketplace.\n\nFirst, what would you like to post?", color=discord.Color.blue())
@@ -648,6 +648,15 @@ STATUS_LABELS = {
 }
 
 
+MARKET_ROLE_LIMITS_SQL = '''CREATE TABLE IF NOT EXISTS market_role_limits (
+    role_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    cooldown_hours INTEGER,
+    max_active_posts INTEGER,
+    expiry_days INTEGER
+)'''
+
+
 def migrate_market_db(cursor):
     for col_def in ("message_id INTEGER", "created_at TEXT", "published_at TEXT", "expiry_warned INTEGER DEFAULT 0"):
         try:
@@ -660,6 +669,7 @@ def migrate_market_db(cursor):
         sender_id INTEGER NOT NULL,
         created_at TEXT NOT NULL
     )''')
+    cursor.execute(MARKET_ROLE_LIMITS_SQL)
     # Post yang tertahan di PUBLISHING berarti bot berhenti di tengah proses
     # publish; kembalikan ke PENDING agar bisa direview ulang dan tidak dianggap live.
     cursor.execute("UPDATE market_posts SET status = 'PENDING' WHERE status = 'PUBLISHING'")
@@ -690,8 +700,98 @@ def format_market_limits() -> str:
     )
 
 
-def check_listing_limits(user_id: int):
-    cooldown_h, max_active, _ = get_market_limits()
+def get_market_role_overrides(guild_id: int):
+    """Return (role_id, cooldown_hours, max_active_posts, expiry_days) for one server."""
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        return conn.execute(
+            "SELECT role_id, cooldown_hours, max_active_posts, expiry_days "
+            "FROM market_role_limits WHERE guild_id = ? ORDER BY role_id",
+            (guild_id,),
+        ).fetchall()
+
+
+def get_market_role_override(role_id: int):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        return conn.execute(
+            "SELECT role_id, cooldown_hours, max_active_posts, expiry_days "
+            "FROM market_role_limits WHERE role_id = ?",
+            (role_id,),
+        ).fetchone()
+
+
+def set_market_role_override(role_id: int, guild_id: int, cooldown, max_active, expiry):
+    """Save limits for a role. None in a field means the server default applies."""
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        conn.execute(
+            "INSERT INTO market_role_limits "
+            "(role_id, guild_id, cooldown_hours, max_active_posts, expiry_days) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(role_id) DO UPDATE SET guild_id = excluded.guild_id, "
+            "cooldown_hours = excluded.cooldown_hours, "
+            "max_active_posts = excluded.max_active_posts, "
+            "expiry_days = excluded.expiry_days",
+            (role_id, guild_id, cooldown, max_active, expiry),
+        )
+        conn.commit()
+
+
+def remove_market_role_override(role_id: int):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        conn.execute("DELETE FROM market_role_limits WHERE role_id = ?", (role_id,))
+        conn.commit()
+
+
+def has_role_overrides() -> bool:
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        return conn.execute("SELECT 1 FROM market_role_limits LIMIT 1").fetchone() is not None
+
+
+def get_effective_market_limits(member):
+    """Limits for one member, after role overrides.
+
+    A role override replaces only the fields it sets. When a member has more
+    than one role with an override, the highest role in the server role list
+    wins. Returns (cooldown_hours, max_active_posts, expiry_days, role_id).
+    """
+    cooldown, max_active, expiry = get_market_limits()
+    if isinstance(member, int):
+        return cooldown, max_active, expiry, None
+    roles = list(getattr(member, "roles", None) or [])
+    if not roles:
+        return cooldown, max_active, expiry, None
+    role_ids = [role.id for role in roles]
+    placeholders = ",".join("?" for _ in role_ids)
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute(MARKET_ROLE_LIMITS_SQL)
+        rows = conn.execute(
+            "SELECT role_id, cooldown_hours, max_active_posts, expiry_days "
+            f"FROM market_role_limits WHERE role_id IN ({placeholders})",
+            role_ids,
+        ).fetchall()
+    if not rows:
+        return cooldown, max_active, expiry, None
+    overrides = {row[0]: row[1:] for row in rows}
+    best = max((role for role in roles if role.id in overrides), key=lambda role: role.position)
+    role_cooldown, role_max_active, role_expiry = overrides[best.id]
+    if role_cooldown is not None:
+        cooldown = role_cooldown
+    if role_max_active is not None:
+        max_active = role_max_active
+    if role_expiry is not None:
+        expiry = role_expiry
+    return cooldown, max_active, expiry, best.id
+
+
+def check_listing_limits(member):
+    """Return an error text when this member cannot post, else None."""
+    user_id = member if isinstance(member, int) else member.id
+    cooldown_h, max_active, _, role_id = get_effective_market_limits(member)
+    role_note = f" (role limit: <@&{role_id}>)" if role_id else ""
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
         if max_active > 0:
@@ -700,7 +800,7 @@ def check_listing_limits(user_id: int):
                 (user_id,)
             ).fetchone()[0]
             if active >= max_active:
-                return f"You already have {active} pending/live listing(s) (limit: {max_active}). Close one with /mypost first."
+                return f"You already have {active} pending/live listing(s) (limit: {max_active}{role_note}). Close one with /mypost first."
         if cooldown_h > 0:
             last = cursor.execute(
                 "SELECT MAX(created_at) FROM market_posts WHERE author_id = ? AND status != 'DENIED' AND created_at IS NOT NULL",
@@ -709,7 +809,7 @@ def check_listing_limits(user_id: int):
             if last:
                 ready_at = datetime.fromisoformat(last) + timedelta(hours=cooldown_h)
                 if ready_at > datetime.now():
-                    return f"You can post again <t:{int(ready_at.timestamp())}:R> (cooldown: {cooldown_h}h)."
+                    return f"You can post again <t:{int(ready_at.timestamp())}:R> (cooldown: {cooldown_h}h{role_note})."
     return None
 
 
@@ -769,36 +869,69 @@ async def dm_user(client, user_id: int, embed: discord.Embed):
         pass
 
 
+async def _find_member(client, user_id: int):
+    for guild in client.guilds:
+        member = guild.get_member(user_id)
+        if member:
+            return member
+    for guild in client.guilds:
+        try:
+            return await guild.fetch_member(user_id)
+        except Exception:
+            continue
+    return None
+
+
 async def run_market_expiry(client):
-    expiry_days = get_setting("POST_EXPIRY_DAYS", DEFAULT_EXPIRY_DAYS)
-    if expiry_days <= 0:
+    default_expiry_days = get_setting("POST_EXPIRY_DAYS", DEFAULT_EXPIRY_DAYS)
+    use_role_limits = has_role_overrides()
+    if default_expiry_days <= 0 and not use_role_limits:
         return
 
     now = datetime.now()
-    expire_before = (now - timedelta(days=expiry_days)).isoformat()
-    to_warn = []
     with sqlite3.connect(DB_NAME) as conn:
-        cursor = conn.cursor()
-        to_expire = cursor.execute(
-            "SELECT id, author_id, listing_type, title, message_id FROM market_posts "
-            "WHERE status = 'ACCEPTED' AND published_at IS NOT NULL AND published_at <= ?",
-            (expire_before,)
+        posts = conn.execute(
+            "SELECT id, author_id, listing_type, title, message_id, published_at, expiry_warned "
+            "FROM market_posts WHERE status = 'ACCEPTED' AND published_at IS NOT NULL"
         ).fetchall()
-        for post_id, *_ in to_expire:
-            cursor.execute("UPDATE market_posts SET status = 'EXPIRED' WHERE id = ?", (post_id,))
 
-        if expiry_days > EXPIRY_WARNING_DAYS:
-            warn_before = (now - timedelta(days=expiry_days - EXPIRY_WARNING_DAYS)).isoformat()
-            to_warn = cursor.execute(
-                "SELECT id, author_id, title, published_at FROM market_posts "
-                "WHERE status = 'ACCEPTED' AND expiry_warned = 0 AND published_at IS NOT NULL AND published_at <= ?",
-                (warn_before,)
-            ).fetchall()
-            for post_id, *_ in to_warn:
+    members = {}
+    to_expire = []
+    to_warn = []
+    expire_ids = []
+    warn_ids = []
+    for post_id, author_id, listing_type, title, msg_id, published_at, warned in posts:
+        expiry_days = default_expiry_days
+        if use_role_limits:
+            if author_id not in members:
+                members[author_id] = await _find_member(client, author_id)
+            member = members[author_id]
+            if member is not None:
+                expiry_days = get_effective_market_limits(member)[2]
+        if expiry_days <= 0:
+            continue
+        published = datetime.fromisoformat(published_at)
+        if published + timedelta(days=expiry_days) <= now:
+            expire_ids.append(post_id)
+            to_expire.append((post_id, author_id, listing_type, title, msg_id, expiry_days))
+        elif (
+            expiry_days > EXPIRY_WARNING_DAYS
+            and not warned
+            and published + timedelta(days=expiry_days - EXPIRY_WARNING_DAYS) <= now
+        ):
+            warn_ids.append(post_id)
+            to_warn.append((post_id, author_id, title, published_at, expiry_days))
+
+    if expire_ids or warn_ids:
+        with sqlite3.connect(DB_NAME) as conn:
+            cursor = conn.cursor()
+            for post_id in expire_ids:
+                cursor.execute("UPDATE market_posts SET status = 'EXPIRED' WHERE id = ?", (post_id,))
+            for post_id in warn_ids:
                 cursor.execute("UPDATE market_posts SET expiry_warned = 1 WHERE id = ?", (post_id,))
-        conn.commit()
+            conn.commit()
 
-    for post_id, author_id, listing_type, title, msg_id in to_expire:
+    for post_id, author_id, listing_type, title, msg_id, expiry_days in to_expire:
         await delete_published_message(client, listing_type, msg_id)
         embed = discord.Embed(
             title="Marketplace Listing Expired",
@@ -808,7 +941,7 @@ async def run_market_expiry(client):
         )
         await dm_user(client, author_id, embed)
 
-    for post_id, author_id, title, published_at in to_warn:
+    for post_id, author_id, title, published_at, expiry_days in to_warn:
         expires_at = datetime.fromisoformat(published_at) + timedelta(days=expiry_days)
         embed = discord.Embed(
             title="Your Listing Expires Soon",
@@ -847,7 +980,7 @@ def build_my_posts_embed(posts):
     )
 
 
-def build_post_detail_embed(post):
+def build_post_detail_embed(post, member=None):
     pid, _, listing_type, skills, title, desc, rates, portfolio, status, _, published_at = post
     embed = discord.Embed(title=f"Listing #{pid}: {title}", description=desc, color=discord.Color.blue())
     embed.add_field(name="Type", value=listing_type, inline=True)
@@ -855,7 +988,10 @@ def build_post_detail_embed(post):
     embed.add_field(name="Skills / Role", value=skills, inline=False)
     embed.add_field(name="Rates / Budget", value=rates, inline=True)
     embed.add_field(name="Portfolio / Contact", value=portfolio or "N/A", inline=True)
-    _, _, expiry_days = get_market_limits()
+    if member is not None:
+        _, _, expiry_days, _ = get_effective_market_limits(member)
+    else:
+        _, _, expiry_days = get_market_limits()
     if status == "ACCEPTED" and published_at and expiry_days > 0:
         expires_at = datetime.fromisoformat(published_at) + timedelta(days=expiry_days)
         embed.add_field(name="Expires", value=f"<t:{int(expires_at.timestamp())}:R>", inline=False)
@@ -960,7 +1096,7 @@ class ConfirmCloseView(discord.ui.View):
         post = get_post(self.post_id)
         if not post or post[1] != interaction.user.id or post[8] not in ("PENDING", "ACCEPTED"):
             return await interaction.response.edit_message(content="This listing is no longer available.", embed=None, view=None)
-        await interaction.response.edit_message(embed=build_post_detail_embed(post), view=MyPostActionView(post[0], post[8]))
+        await interaction.response.edit_message(embed=build_post_detail_embed(post, interaction.user), view=MyPostActionView(post[0], post[8]))
 
 
 class MyPostActionView(discord.ui.View):
@@ -996,7 +1132,7 @@ class MyPostActionView(discord.ui.View):
         post = get_post(self.post_id)
         if not renewed or not post:
             return await interaction.response.send_message("This listing can no longer be renewed.", ephemeral=True)
-        embed = build_post_detail_embed(post)
+        embed = build_post_detail_embed(post, interaction.user)
         embed.set_footer(text="Listing renewed.")
         await interaction.response.edit_message(embed=embed, view=self)
 
@@ -1032,7 +1168,7 @@ class MyPostSelect(discord.ui.Select):
         post = get_post(int(self.values[0]))
         if not post or post[1] != interaction.user.id or post[8] not in ("PENDING", "ACCEPTED"):
             return await interaction.response.send_message("This listing is no longer available.", ephemeral=True)
-        await interaction.response.edit_message(embed=build_post_detail_embed(post), view=MyPostActionView(post[0], post[8]))
+        await interaction.response.edit_message(embed=build_post_detail_embed(post, interaction.user), view=MyPostActionView(post[0], post[8]))
 
 
 class MyPostsView(discord.ui.View):
