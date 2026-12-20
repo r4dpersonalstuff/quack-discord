@@ -75,7 +75,7 @@ from ranking import (
     add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
     validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
     record_ticket_message, save_track_questions, clear_track_questions,
-    get_track_questions, get_tier, expire_stale_applications,
+    get_track_questions, TIER_KEYS, expire_stale_applications,
 )
 
 # RDS AI Instructor modules

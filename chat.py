@@ -1905,7 +1905,11 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
             return f"stage: {ch.name}"
         if t == discord.ChannelType.forum:
             return f"#{ch.name} (forum)"
-        if t == discord.ChannelType.thread:
+        if t in (
+            discord.ChannelType.public_thread,
+            discord.ChannelType.private_thread,
+            discord.ChannelType.news_thread,
+        ):
             return None
         return f"{t.name}: {ch.name}"
 
