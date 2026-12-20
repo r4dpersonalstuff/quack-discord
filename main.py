@@ -3547,6 +3547,7 @@ async def teacher_join(interaction: discord.Interaction):
     if not interaction.user.voice or not interaction.user.voice.channel:
         return await interaction.response.send_message("Join a voice channel first.", ephemeral=True)
     channel = interaction.user.voice.channel
+    await interaction.response.defer(ephemeral=True, thinking=True)
     async def on_utterance(user, text):
         if rds_instructor._state(channel.id).get("quiz"):
             reply = await rds_quiz.answer_quiz(channel.id, user, text)
@@ -3561,9 +3562,9 @@ async def teacher_join(interaction: discord.Interaction):
             pass
     try:
         await rds_voice.join(channel, on_utterance)
-        await interaction.response.send_message(f"Joined {channel.mention}.", ephemeral=True)
+        await interaction.followup.send(f"Joined {channel.mention}.", ephemeral=True)
     except Exception as e:
-        await interaction.response.send_message(f"Failed to join: {e}", ephemeral=True)
+        await interaction.followup.send(f"Failed to join: {e}", ephemeral=True)
 
 
 @bot.tree.command(name="teacher_leave", description="Make the RDS AI Instructor leave the voice channel")
@@ -3571,11 +3572,12 @@ async def teacher_join(interaction: discord.Interaction):
 async def teacher_leave(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
     ok = await rds_voice.leave(interaction.guild.id)
     if ok:
-        await interaction.response.send_message("Left the voice channel.", ephemeral=True)
+        await interaction.followup.send("Left the voice channel.", ephemeral=True)
     else:
-        await interaction.response.send_message("Not in a voice channel.", ephemeral=True)
+        await interaction.followup.send("Not in a voice channel.", ephemeral=True)
 
 
 @bot.tree.command(name="teacher_ask", description="Ask the RDS AI Instructor a question")
@@ -3622,6 +3624,7 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
     if not interaction.user.voice or not interaction.user.voice.channel:
         return await interaction.response.send_message("Join a voice channel first so the class has a room.", ephemeral=True)
     channel = interaction.user.voice.channel
+    await interaction.response.defer(ephemeral=True, thinking=True)
     material_text = ""
     if material_id:
         m = rds_kb.get_material(material_id)
@@ -3645,15 +3648,16 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
             pass
     try:
         await rds_voice.join(channel, on_utterance)
+        await interaction.followup.send(f"Class started in {channel.mention}. Mode: teaching.", ephemeral=True)
     except Exception as e:
-        await interaction.response.send_message(f"Could not join voice: {e}", ephemeral=True)
+        await interaction.followup.send(f"Could not join voice: {e}", ephemeral=True)
         return
     intro = await rds_instructor.respond(channel.id, interaction.user,
         f"Please introduce today's lesson on {subject} and greet the class.")
     session = rds_voice.get(interaction.guild.id)
     if session:
         await session.speak(intro, "en")
-    await interaction.response.send_message(
+    await interaction.followup.send(
         f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}", ephemeral=True
     )
 
@@ -3661,15 +3665,16 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
 @bot.tree.command(name="class_end", description="End the current RDS class session")
 @staff_only()
 async def class_end(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
     if interaction.channel and interaction.channel.id in rds_instructor._sessions:
         summary = await rds_instructor.respond(interaction.channel.id, interaction.user,
             "Summarize today's lesson in a few bullet points.")
         rds_instructor.end_lesson(interaction.channel.id)
         await rds_voice.leave(interaction.guild.id)
-        await interaction.response.send_message(f"Class ended.\n{summary}", ephemeral=True)
+        await interaction.followup.send(f"Class ended.\n{summary}", ephemeral=True)
     else:
         await rds_voice.leave(interaction.guild.id)
-        await interaction.response.send_message("No active class in this channel.", ephemeral=True)
+        await interaction.followup.send("No active class in this channel.", ephemeral=True)
 
 
 @bot.tree.command(name="material_upload", description="Upload a learning material for the RDS AI Instructor")
