@@ -47,6 +47,19 @@ def record_bot_conversation(user_id: int, user_text: str, bot_reply: str,
     })
 
 
+def record_bot_feedback(user_id: int, user_text: str, bot_reply: str, rating: str,
+                        guild_id: int | None = None, channel_id: int | None = None) -> None:
+    record_event({
+        "type": "bot_feedback",
+        "user_id": _hash_id(user_id),
+        "user_text": user_text,
+        "bot_reply": bot_reply,
+        "rating": rating,
+        "guild_id": _hash_id(guild_id),
+        "channel_id": _hash_id(channel_id),
+    })
+
+
 def record_user_message(author_id: int, content: str,
                         guild_id: int | None = None, channel_id: int | None = None) -> None:
     if not _log_all():

@@ -1,10 +1,10 @@
+import io
 import os
-import re
 import training_data
 import random
 import secrets
 import sqlite3
-import math
+import time
 import traceback
 from rank_card import generate_rank_card
 from datetime import datetime, timedelta
@@ -13,9 +13,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from chat import (
-    handle_chat, build_server_text, build_help_embed,
-    ServerInfoModal, get_text_setting, SERVER_INFO_KEY, ai_summary,
-    _get_user_memories, _clear_user_memories
+    handle_chat, build_server_text,
+    ai_summary, AI_ENABLED,
+    auto_reply_enabled, set_auto_reply_enabled,
+    _get_user_memories, _clear_user_memories,
+    handle_feedback_reaction,
 )
 from market import (
     OpenMarketRequestView, MarketReviewView, DB_NAME, RemovePostModal, get_setting, set_setting,
@@ -28,7 +30,7 @@ from market import (
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
-    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, BOBUX_CAP_KEY,
+    LEADERBOARD_CHANNEL_KEY, SHOP_CHANNEL_KEY, MOD_LOG_CHANNEL_KEY, HONEYPOT_CHANNEL_KEY, HONEYPOT_BAN_COUNT_KEY, HONEYPOT_MESSAGE_KEY, BOBUX_CAP_KEY,
     BOBUX_CAP_DEFAULT, get_guild_setting, set_guild_setting,
     update_work_config, format_work_config, format_bobux_cap, enforce_command_channel,
     get_balance, add_balance, get_bonuses, format_coins, CURRENCY_EMOJI,
@@ -36,7 +38,15 @@ from economy import (
     WORK_COOLDOWN_MINUTES, WORK_MIN, WORK_MAX,
     MAX_WORK_COOLDOWN_MINUTES, MAX_WORK_INCOME, MAX_TRANSFER
 )
-from guide import send_guide
+from guide import send_help
+from actions import (
+    get_allowed_users, allow_user, revoke_user,
+    get_event_reference, set_event_reference, clear_event_reference,
+    fetch_image, make_image_filename, MAX_IMAGE_BYTES,
+)
+import audit
+import automod
+import antiraid
 from panel import OwnerPanelView
 from shop import (
     migrate_shop_db, send_shop, send_buy, send_inventory, send_set_item_panel,
@@ -51,6 +61,7 @@ from level_rewards import (
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
 )
 from blackjack import send_blackjack, MIN_BET as BLACKJACK_MIN_BET, MAX_BET as BLACKJACK_MAX_BET
+from rps import send_rps, MIN_BET as RPS_MIN_BET, MAX_BET as RPS_MAX_BET
 from welcome import (
     migrate_welcome_db, send_welcome, send_welcome_panel, send_goodbye, send_goodbye_panel
 )
@@ -59,8 +70,12 @@ from achievements import (
     send_badge_panel, resolve_badge, format_unlock
 )
 from ranking import (
-    migrate_ranking_db, send_rank_setup, rank_apply_command, handle_rank_message,
-    RankApplyView, RankReviewView, RANK_REVIEW_CHANNEL_KEY
+    migrate_ranking_db, send_rank_setup, send_ticket_setup, handle_rank_message,
+    RankReviewView, TicketPanelView, TicketCloseView, RANK_REVIEW_CHANNEL_KEY,
+    add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
+    validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
+    record_ticket_message, save_track_questions, clear_track_questions,
+    get_track_questions, get_tier, expire_stale_applications,
 )
 
 intents = discord.Intents.default()
@@ -259,6 +274,21 @@ async def before_check_market_expiry():
     await bot.wait_until_ready()
 
 
+@tasks.loop(minutes=15)
+async def check_rank_timeouts():
+    try:
+        closed = await expire_stale_applications(bot)
+        if closed:
+            print(f"Closed {closed} inactive rank interview(s).")
+    except Exception as e:
+        print(f"Rank timeout check failed: {e}")
+
+
+@check_rank_timeouts.before_loop
+async def before_check_rank_timeouts():
+    await bot.wait_until_ready()
+
+
 @tasks.loop(seconds=TRIVIA_TICK_SECONDS)
 async def check_trivia_events():
     try:
@@ -274,14 +304,24 @@ async def before_check_trivia_events():
 
 FIRST_MESSAGE_XP = 10
 MESSAGE_XP_MIN, MESSAGE_XP_MAX = 15, 25
+# XP anti-spam: one member earns message XP at most once per this many seconds.
+XP_COOLDOWN_SECONDS = 30
+_xp_cooldowns: dict[tuple[int, int], float] = {}
 
 
 def award_message_xp(user_id: int, guild_id: int):
-    """Tambah XP untuk satu pesan secara atomik. Return (level, leveled_up).
+    """Add XP for one message atomically. Return (level, leveled_up).
 
-    Memakai BEGIN IMMEDIATE supaya dua pesan yang diproses hampir bersamaan
-    tidak saling menimpa XP (read-modify-write) atau membuat baris ganda.
+    Messages sent during the cooldown give no XP and return (None, False).
+    BEGIN IMMEDIATE keeps two messages processed at the same time from
+    overwriting each other's XP or creating a duplicate row.
     """
+    now = time.monotonic()
+    key = (guild_id, user_id)
+    last_award = _xp_cooldowns.get(key)
+    if last_award is not None and now - last_award < XP_COOLDOWN_SECONDS:
+        return None, False
+
     conn = sqlite3.connect(DB_NAME, timeout=10)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -309,6 +349,7 @@ def award_message_xp(user_id: int, guild_id: int):
             (user_id, guild_id, xp, level)
         )
         conn.commit()
+        _xp_cooldowns[key] = now
         return level, leveled_up
     except Exception:
         conn.rollback()
@@ -321,6 +362,66 @@ def award_message_xp(user_id: int, guild_id: int):
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
+
+    # --- HONEYPOT ---
+    # Pesan apa pun di channel honeypot = spammer; ban otomatis.
+    if message.guild:
+        try:
+            honeypot_id = get_guild_setting(message.guild.id, HONEYPOT_CHANNEL_KEY)
+        except Exception:
+            honeypot_id = 0
+        if honeypot_id and message.channel.id == honeypot_id:
+            member = message.author
+            if isinstance(member, discord.Member) and not (
+                member.guild_permissions.administrator or member.guild_permissions.manage_guild
+            ):
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    pass
+                try:
+                    await message.guild.ban(member, reason="Posted in honeypot channel")
+                except discord.HTTPException as e:
+                    print(f"Honeypot ban failed for {member.id}: {e}")
+                else:
+                    new_count = get_guild_setting(message.guild.id, HONEYPOT_BAN_COUNT_KEY) + 1
+                    set_guild_setting(message.guild.id, HONEYPOT_BAN_COUNT_KEY, new_count)
+                    honeypot_channel = message.channel
+                    stored_msg_id = get_guild_setting(message.guild.id, HONEYPOT_MESSAGE_KEY)
+                    if stored_msg_id and honeypot_channel:
+                        try:
+                            stored_msg = await honeypot_channel.fetch_message(stored_msg_id)
+                            updated_embed = discord.Embed(
+                                description=(
+                                    "# 🚨 DO NOT POST IN THIS CHANNEL 🚨\n"
+                                    "**This is a monitored spam-trap channel.**\n"
+                                    "Any message sent here triggers an automatic **BAN**.\n"
+                                    f"**bans triggered:** {new_count}"
+                                ),
+                                color=discord.Color.red(),
+                            )
+                            await stored_msg.edit(embed=updated_embed)
+                        except (discord.HTTPException, discord.NotFound):
+                            pass
+                    mod_log_id = get_guild_setting(message.guild.id, MOD_LOG_CHANNEL_KEY)
+                    if mod_log_id:
+                        ch = message.guild.get_channel(mod_log_id)
+                        if ch:
+                            try:
+                                await ch.send(
+                                    f"🍯 Honeypot ban: {member} ({member.id}) posted in <#{honeypot_id}>."
+                                )
+                            except discord.HTTPException:
+                                pass
+            return
+
+    # --- AUTO-MOD ---
+    if message.guild:
+        try:
+            if await automod.handle_message(bot, message):
+                return
+        except Exception as e:
+            print(f"Auto-Mod failed in {message.guild.id}: {e}")
 
     try:
         training_data.record_user_message(
@@ -341,8 +442,15 @@ async def on_message(message: discord.Message):
             await message.channel.send(embed=embed)
             return
 
-    # --- APPLIKASI RANK ANIMATOR ---
-    # Pesan di thread aplikasi ditangani lebih dulu, supaya tidak dapat XP.
+    # Save every message in an open ticket thread for the closing transcript.
+    if message.guild:
+        try:
+            record_ticket_message(message)
+        except Exception as e:
+            print(f"Ticket transcript message failed in {message.guild.id}: {e}")
+
+    # --- RANK APPLICATIONS ---
+    # Application thread messages are handled first, so they do not give XP.
     if message.guild:
         try:
             if await handle_rank_message(bot, message):
@@ -350,13 +458,13 @@ async def on_message(message: discord.Message):
         except Exception as e:
             print(f"Rank application message failed in {message.guild.id}: {e}")
 
-    # --- SISTEM XP ---
-    # XP dihitung dan disimpan dalam satu transaksi (tanpa await di tengahnya),
-    # lalu pengumuman level up dikirim setelah commit.
+    # --- XP SYSTEM ---
+    # XP is computed and saved in one transaction (no await in the middle),
+    # then the level-up announcement is sent after the commit.
     if message.guild:
         try:
             new_level, leveled_up = award_message_xp(message.author.id, message.guild.id)
-            if leveled_up:
+            if leveled_up and new_level is not None:
                 # Role reward untuk level ini dan semua level di bawahnya.
                 given = []
                 try:
@@ -400,7 +508,20 @@ async def on_message(message: discord.Message):
 
 
 @bot.event
+async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+    try:
+        await handle_feedback_reaction(bot, payload)
+    except Exception as e:
+        print(f"Feedback reaction failed: {e}")
+
+
+@bot.event
 async def on_member_join(member: discord.Member):
+    try:
+        if await antiraid.handle_member_join(bot, member):
+            return
+    except Exception as e:
+        print(f"Anti-Raid failed for {member.id} in {member.guild.id}: {e}")
     try:
         await send_welcome(member)
     except Exception as e:
@@ -554,6 +675,12 @@ class AutoMessageModal(discord.ui.Modal, title="Add an auto message"):
             )
 
         add_auto_msg(self.panel.channel_id, content, delay)
+        await audit.log_interaction(
+            interaction, "Auto message added",
+            [("Channel", f"<#{self.panel.channel_id}>"),
+             ("Interval", f"{delay} minute(s)" if delay else "kept current"),
+             ("Message", content[:500])],
+        )
         self.panel.reload()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -577,7 +704,13 @@ class AutoMessageIntervalModal(discord.ui.Modal, title="Change the interval"):
                 f"The interval must be a whole number from 1 to {AUTO_MSG_MAX_INTERVAL} minutes.",
                 ephemeral=True
             )
+        previous = self.panel.delay
         set_auto_msg_interval(self.panel.channel_id, int(text))
+        await audit.log_interaction(
+            interaction, "Auto message interval changed",
+            [("Channel", f"<#{self.panel.channel_id}>"),
+             ("Interval", f"`{previous}` → `{int(text)}` minute(s)")],
+        )
         self.panel.reload()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -605,6 +738,11 @@ class AutoMessageEditModal(discord.ui.Modal, title="Edit an auto message"):
             return await interaction.response.send_message(
                 f"Auto-message `#{self.msg_id}` was not found.", ephemeral=True
             )
+        await audit.log_interaction(
+            interaction, "Auto message edited",
+            [("Channel", f"<#{self.panel.channel_id}>"),
+             ("Message ID", f"#{self.msg_id}"), ("Message", content[:500])],
+        )
         self.panel.reload()
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -714,6 +852,10 @@ class AutoMessagePanelView(OwnerPanelView):
             return await interaction.response.send_message(
                 f"Auto-message `#{msg_id}` was not found.", ephemeral=True
             )
+        await audit.log_interaction(
+            interaction, "Auto message deleted",
+            [("Channel", f"<#{self.channel_id}>"), ("Message ID", f"#{msg_id}")],
+        )
         self.reload()
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
@@ -759,6 +901,10 @@ async def set_auto_interval(interaction: discord.Interaction, channel: discord.T
         )
         conn.commit()
 
+    await audit.log_interaction(
+        interaction, "Auto message interval changed",
+        [("Channel", channel.mention), ("Interval", f"`{delay_minutes}` minute(s)")],
+    )
     await interaction.response.send_message(
         f"Auto-message interval for {channel.mention} has been changed to every {delay_minutes} minutes."
     )
@@ -806,6 +952,10 @@ async def delete_auto_msg(interaction: discord.Interaction, msg_id: int):
 
         conn.commit()
 
+    await audit.log_interaction(
+        interaction, "Auto message deleted",
+        [("Channel", f"<#{ch_id}>"), ("Message ID", f"#{msg_id}")],
+    )
     await interaction.response.send_message(f"Deleted auto-message ID `#{msg_id}`.")
 
 
@@ -862,6 +1012,15 @@ class SayContentModal(discord.ui.Modal, title="Write your message"):
         )
         self.add_item(self.message_input)
 
+        self.image_input = discord.ui.TextInput(
+            label="Image URL (optional)",
+            placeholder="https://... (leave empty if not using an image)",
+            default=panel.image_url or None,
+            required=False,
+            max_length=1000,
+        )
+        self.add_item(self.image_input)
+
         # Title dan color hanya muncul untuk type embed, dan keduanya opsional.
         self.title_input = None
         self.color_input = None
@@ -900,6 +1059,7 @@ class SayContentModal(discord.ui.Modal, title="Write your message"):
                 )
             self.panel.embed_color = color_text
 
+        self.panel.image_url = self.image_input.value.strip()
         self.panel.message = content
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -924,7 +1084,7 @@ def _split_say_text(text: str, limit: int = 2000) -> list[str]:
 
 
 class SayPanelView(discord.ui.View):
-    def __init__(self, author_id: int, default_channel_id: int):
+    def __init__(self, author_id: int, default_channel_id: int, image=None):
         super().__init__(timeout=600)
         self.author_id = author_id
         self.channel_ids = [default_channel_id]
@@ -932,10 +1092,18 @@ class SayPanelView(discord.ui.View):
         self.message_type = SAY_TYPE_PLAIN
         self.embed_title = ""
         self.embed_color = ""
+        self.image = image
+        self.image_url = ""
 
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Channels to send the message to",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            channel_types=[
+                discord.ChannelType.text,
+                discord.ChannelType.news,
+                discord.ChannelType.public_thread,
+                discord.ChannelType.private_thread,
+                discord.ChannelType.news_thread,
+            ],
             default_values=[discord.Object(id=default_channel_id)],
             max_values=25,
             row=0,
@@ -973,6 +1141,8 @@ class SayPanelView(discord.ui.View):
         if self.message_type == SAY_TYPE_EMBED:
             lines.append(f"**Title:** {self.embed_title or '*none*'}")
             lines.append(f"**Color:** `#{self.resolve_color():06X}`")
+        image_text = self.image.filename if self.image is not None else self.image_url
+        lines.append(f"**Image:** {image_text or '*none*'}")
         lines.append(f"**Message:** {preview if preview else '*not written yet*'}")
         lines.append("")
         lines.append(
@@ -1019,10 +1189,36 @@ class SayPanelView(discord.ui.View):
             )
 
         await interaction.response.defer()
+
+        image_raw = None
+        image_name = None
+        image_failed = False
+        if self.image is not None:
+            try:
+                data = await self.image.read()
+            except Exception:
+                data = None
+            if data and len(data) <= MAX_IMAGE_BYTES:
+                image_name = make_image_filename(data, self.image.filename)
+                image_raw = data if image_name else None
+            image_failed = image_raw is None
+        elif self.image_url:
+            got = await fetch_image(self.image_url)
+            if got:
+                image_raw, image_name = got
+            image_failed = image_raw is None
+        if image_failed:
+            done = discord.Embed(
+                title="Message not sent",
+                description="The image could not be loaded. Use a PNG, JPEG, GIF or WebP image.",
+                color=discord.Color.red(),
+            )
+            return await interaction.edit_original_response(embed=done, view=None)
+
         sent = []
         failed = []
         for cid in self.channel_ids:
-            channel = interaction.guild.get_channel(cid)
+            channel = interaction.guild.get_channel_or_thread(cid)
             if channel is None:
                 try:
                     channel = await interaction.guild.fetch_channel(cid)
@@ -1031,10 +1227,16 @@ class SayPanelView(discord.ui.View):
             if channel is None:
                 failed.append(f"<#{cid}> (channel no longer exists)")
                 continue
+            files = []
+            if image_raw:
+                files.append(discord.File(io.BytesIO(image_raw), filename=image_name))
             try:
                 if self.message_type == SAY_TYPE_PLAIN:
-                    for part in _split_say_text(self.message):
-                        await channel.send(part)
+                    for i, part in enumerate(_split_say_text(self.message)):
+                        if i == 0 and files:
+                            await channel.send(part, files=files)
+                        else:
+                            await channel.send(part)
                 else:
                     embed = discord.Embed(
                         title=self.embed_title or None,
@@ -1043,7 +1245,9 @@ class SayPanelView(discord.ui.View):
                         timestamp=discord.utils.utcnow(),
                     )
                     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
-                    await channel.send(embed=embed)
+                    if files:
+                        embed.set_image(url=f"attachment://{image_name}")
+                    await channel.send(embed=embed, files=files)
                 sent.append(channel.mention)
             except discord.Forbidden:
                 failed.append(f"{channel.mention} (no permission)")
@@ -1061,6 +1265,13 @@ class SayPanelView(discord.ui.View):
             description="\n".join(parts),
             color=discord.Color.green() if sent and not failed else (discord.Color.red() if failed and not sent else discord.Color.orange()),
         )
+        await audit.log_interaction(
+            interaction, "Message sent as the bot",
+            [("Type", kind),
+             ("Sent to", ", ".join(sent) if sent else "none"),
+             ("Failed", "; ".join(failed) if failed else "none"),
+             ("Message", self.message[:500])],
+        )
         await interaction.edit_original_response(embed=done, view=None)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=2)
@@ -1071,9 +1282,94 @@ class SayPanelView(discord.ui.View):
 
 @bot.tree.command(name="say", description="Open a panel to send a custom message to one or more channels")
 @staff_only()
-async def say_custom(interaction: discord.Interaction):
-    view = SayPanelView(interaction.user.id, interaction.channel.id)
+@app_commands.describe(image="Image to attach to the message (optional)")
+async def say_custom(interaction: discord.Interaction, image: discord.Attachment = None):
+    view = SayPanelView(interaction.user.id, interaction.channel.id, image=image)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
+
+
+@bot.tree.command(name="bot_actions_access", description="Allow or remove a member who can ask the bot to do tasks")
+@staff_only()
+@app_commands.describe(
+    member="Member to allow or remove (leave empty to see the list)",
+    remove="Remove the member's access instead of adding it",
+)
+async def bot_actions_access(
+    interaction: discord.Interaction,
+    member: discord.Member = None,
+    remove: bool = False,
+):
+    guild_id = interaction.guild.id
+    if member is None:
+        ids = get_allowed_users(guild_id)
+        if not ids:
+            return await interaction.response.send_message(
+                "No extra members are allowed yet. Members with Manage Messages can always use these tasks.",
+                ephemeral=True,
+            )
+        lines = [f"- <@{uid}>" for uid in ids]
+        return await interaction.response.send_message(
+            "Allowed members:\n" + "\n".join(lines), ephemeral=True
+        )
+    if member.bot:
+        return await interaction.response.send_message(
+            "Bots cannot use these tasks.", ephemeral=True
+        )
+    if remove:
+        changed = revoke_user(guild_id, member.id)
+        msg = (
+            f"Removed {member.mention} from the allowed list."
+            if changed else f"{member.mention} was not on the allowed list."
+        )
+    else:
+        changed = allow_user(guild_id, member.id)
+        msg = (
+            f"{member.mention} can now ask the bot to do tasks."
+            if changed else f"{member.mention} is already allowed."
+        )
+    await audit.log_interaction(
+        interaction, "Bot actions access changed",
+        [("Member", f"{member.mention} (`{member.id}`)"),
+         ("Action", "Removed" if remove else "Allowed"),
+         ("Result", "Changed" if changed else "No change")],
+    )
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+@bot.tree.command(name="event_reference", description="View, set or clear the reference format for event announcements")
+@staff_only()
+@app_commands.describe(text="Reference text to save (leave empty to view; type 'clear' to clear)")
+async def event_reference_command(interaction: discord.Interaction, text: str = None):
+    guild_id = interaction.guild.id
+    if text is None or not text.strip():
+        ref = get_event_reference(guild_id)
+        if not ref:
+            return await interaction.response.send_message(
+                "No reference format is set yet. Use `/event_reference <text>` to save one.",
+                ephemeral=True,
+            )
+        preview = ref if len(ref) <= 1900 else ref[:1900] + "..."
+        return await interaction.response.send_message(
+            f"Current reference format:\n\n{preview}", ephemeral=True
+        )
+    if text.strip().lower() == "clear":
+        clear_event_reference(guild_id)
+        await audit.log_interaction(
+            interaction, "Event reference cleared",
+            [("Guild", str(guild_id))],
+        )
+        return await interaction.response.send_message(
+            "Event reference format cleared.", ephemeral=True
+        )
+    set_event_reference(guild_id, text.strip())
+    await audit.log_interaction(
+        interaction, "Event reference set",
+        [("Guild", str(guild_id)), ("Length", str(len(text.strip())))],
+    )
+    await interaction.response.send_message(
+        "Saved the event reference format. The bot will follow it when hosting events.",
+        ephemeral=True,
+    )
 
 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
@@ -1082,6 +1378,10 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
     embed = discord.Embed(title=f"Devlog [{version}]: {title}", description=changes, color=discord.Color.blue(), timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
     await channel.send(embed=embed)
+    await audit.log_interaction(
+        interaction, "Devlog posted",
+        [("Version", version), ("Title", title), ("Channel", channel.mention)],
+    )
     await interaction.response.send_message(f"Devlog posted to {channel.mention}.")
 
 
@@ -1129,14 +1429,9 @@ async def rate_command(interaction: discord.Interaction, thing: str):
     await interaction.response.send_message(f"I rate {thing} a {random.randint(0, 100)}%")
 
 
-@bot.tree.command(name="help", description="See what the bot can do")
+@bot.tree.command(name="help", description="See every feature, command and panel")
 async def help_command(interaction: discord.Interaction):
-    await interaction.response.send_message(embed=build_help_embed(), ephemeral=True)
-
-
-@bot.tree.command(name="guide", description="How the bot works: every feature, system and command")
-async def guide_command(interaction: discord.Interaction):
-    await send_guide(interaction)
+    await send_help(interaction)
 
 
 @bot.tree.command(name="serverinfo", description="Learn about this server")
@@ -1145,14 +1440,10 @@ async def serverinfo_command(interaction: discord.Interaction):
     await interaction.response.send_message(build_server_text(interaction.guild))
 
 
-@bot.tree.command(name="set_server_info", description="Set the server description the bot shows to members")
-@staff_only()
-async def set_server_info_command(interaction: discord.Interaction):
-    await interaction.response.send_modal(ServerInfoModal(get_text_setting(SERVER_INFO_KEY)))
 
 @bot.tree.command(name="rank", description="Show the XP rank card of you or another member")
 @app_commands.guild_only()
-@discord.app_commands.describe(user="Select user (opsional)")
+@discord.app_commands.describe(user="Select user (optional)")
 async def rank_command(interaction: discord.Interaction, user: discord.Member = None):
     target_user = user or interaction.user
     await interaction.response.defer() # Loading state karena generate gambar butuh waktu
@@ -1163,7 +1454,9 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         row = cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?", (target_user.id, interaction.guild.id)).fetchone()
         
         if not row:
-            return await interaction.followup.send(f"{target_user.mention} belum punya XP. Mulai ngobrol dong!")
+            return await interaction.followup.send(
+                f"{target_user.mention} does not have any XP yet. Start chatting to earn XP!"
+            )
         
         current_xp, current_level = row
         max_xp = get_xp_for_level(current_level)
@@ -1223,8 +1516,8 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
             (user.id, interaction.guild.id)
         ).fetchone()
 
-        current_xp, current_level = row if row else (0, 0)
-        new_xp, new_level = apply_xp_gain(current_xp, current_level, amount)
+        old_xp, old_level = row if row else (0, 0)
+        new_xp, new_level = apply_xp_gain(old_xp, old_level, amount)
 
         cursor.execute(
             "INSERT INTO levels (user_id, guild_id, xp, level) VALUES (?, ?, ?, ?) "
@@ -1233,6 +1526,13 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
         )
         conn.commit()
 
+    await audit.log_interaction(
+        interaction, "XP granted",
+        [("Member", f"{user.mention} (`{user.id}`)"),
+         ("Amount", f"+{amount:,} XP"),
+         ("Level", f"`{old_level}` → `{new_level}`"),
+         ("XP", f"`{old_xp}` → `{new_xp}`")],
+    )
     await interaction.response.send_message(
         f"Gave **{amount:,} XP** to {user.mention}.\n"
         f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
@@ -1255,38 +1555,13 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
 
 
 async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
-    """Kirim salinan audit ke mod-log channel server, kalau sudah diatur."""
-    channel_id = get_guild_setting(interaction.guild.id, MOD_LOG_CHANNEL_KEY)
-    if not channel_id:
-        return
-    channel = interaction.guild.get_channel(channel_id)
-    if channel is None:
-        try:
-            channel = await interaction.guild.fetch_channel(channel_id)
-        except Exception as e:
-            print(f"Failed to fetch the mod-log channel {channel_id}: {e}")
-            return
-    try:
-        await channel.send(embed=embed)
-    except Exception as e:
-        print(f"Failed to send to the mod-log channel {channel_id}: {e}")
+    """Copy an audit embed to the server's mod-log channel, when one is set."""
+    return await audit.send_mod_log(interaction.client, interaction.guild, embed)
 
 
 async def log_setting_change(interaction: discord.Interaction, title: str, changes):
-    """Catat perubahan setelan ke mod-log, kalau channel-nya sudah diatur."""
-    audit = discord.Embed(
-        title=title,
-        color=discord.Color.orange(),
-        timestamp=discord.utils.utcnow()
-    )
-    audit.add_field(
-        name="Changed by",
-        value=f"{interaction.user.mention} (`{interaction.user.id}`)",
-        inline=False
-    )
-    for name, value in changes:
-        audit.add_field(name=name, value=value, inline=False)
-    await send_mod_log(interaction, audit)
+    """Log a setting change to the mod-log channel, when one is set."""
+    return await audit.log_interaction(interaction, title, changes)
 
 
 @bot.tree.command(name="bobux", description="Give Bobux to a member (moderator only)")
@@ -1425,6 +1700,9 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
 
     if role is None:
         if remove_level_reward(interaction.guild.id, level):
+            await audit.log_interaction(
+                interaction, "Level reward removed", [("Level", str(level))]
+            )
             return await interaction.response.send_message(
                 f"Removed the reward for **Level {level}**. Roles already given stay with the member."
             )
@@ -1442,6 +1720,10 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
         )
 
     set_level_reward(interaction.guild.id, level, role.id)
+    await audit.log_interaction(
+        interaction, "Level reward saved",
+        [("Level", str(level)), ("Role", role.mention)],
+    )
     embed = discord.Embed(
         title="Level reward saved",
         description=f"Members who reach **Level {level}** now get {role.mention}.",
@@ -1482,27 +1764,266 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
             f"Nothing to do: every member who reached a level already has the roles "
             f"from the {len(rewards)} reward(s)."
         )
+    await audit.log_interaction(
+        interaction, "Level rewards applied",
+        [("Members", str(members)), ("Roles given", str(roles))],
+    )
     await interaction.followup.send(
         f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level."
     )
 
 
-@bot.tree.command(name="rank_apply", description="Apply for an animator rank (newbie, intermediate, veteran)")
-@app_commands.guild_only()
-@discord.app_commands.describe(tier="Rank to apply for; leave empty to see all ranks")
+@bot.tree.command(name="rank_setup", description="Set the rank tracks, tier roles, criteria and review channel")
+@staff_only()
+async def rank_setup_command(interaction: discord.Interaction):
+    await send_rank_setup(interaction)
+
+
+@bot.tree.command(name="rank_track_add", description="Add a role track with Newbie, Intermediate and Veteran tiers")
+@staff_only()
+@discord.app_commands.describe(
+    name="Name of the role track, for example Artist",
+    description="Short description shown in the picker",
+    emoji="Emoji for the track (optional)",
+)
+async def rank_track_add_command(interaction: discord.Interaction, name: str, description: str = "", emoji: str = "🎨"):
+    key, error = add_track(interaction.guild.id, name, description, emoji or "🎨")
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank track added",
+        [("Track", f"`{key}`"), ("Name", name.strip()), ("Description", description)],
+    )
+    await interaction.response.send_message(
+        f"Track **{name.strip()}** added (`{key}`) with three tiers: Newbie, Intermediate and Veteran. "
+        "Set the roles with `/rank_setup` or `/rank_tier_set`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_track_remove", description="Remove a role track and its three tiers")
+@staff_only()
+@discord.app_commands.describe(track="Track to remove")
+@discord.app_commands.autocomplete(track=track_autocomplete)
+async def rank_track_remove_command(interaction: discord.Interaction, track: str):
+    error = delete_track(interaction.guild.id, track)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank track removed", [("Track", f"`{track}`")]
+    )
+    await interaction.response.send_message(f"Track `{track}` removed.", ephemeral=True)
+
+
+@bot.tree.command(name="rank_tier_set", description="Set the role, name or requirements of one rank tier")
+@staff_only()
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier",
+    role="Role given for this tier (optional)",
+    label="Name shown for this tier (optional)",
+    criteria="What this tier needs (optional)",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
 @discord.app_commands.choices(tier=[
     discord.app_commands.Choice(name="Newbie", value="newbie"),
     discord.app_commands.Choice(name="Intermediate", value="intermediate"),
     discord.app_commands.Choice(name="Veteran", value="veteran"),
 ])
-async def rank_apply(interaction: discord.Interaction, tier: discord.app_commands.Choice[str] = None):
-    await rank_apply_command(interaction, tier.value if tier else None)
+async def rank_tier_set_command(
+    interaction: discord.Interaction, track: str, tier: str,
+    role: discord.Role = None, label: str = None, criteria: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    if role is None and label is None and criteria is None:
+        return await interaction.response.send_message(
+            "Give at least one of: role, label or criteria.", ephemeral=True
+        )
+    if role is not None:
+        error = validate_rank_role(interaction.guild, role)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
+    changes = {}
+    if role is not None:
+        changes["role_id"] = role.id
+    if label is not None:
+        label = label.strip()[:80]
+        if not label:
+            return await interaction.response.send_message("The label is empty.", ephemeral=True)
+        changes["label"] = label
+    if criteria is not None:
+        criteria = criteria.strip()[:1000]
+        if not criteria:
+            return await interaction.response.send_message("The criteria is empty.", ephemeral=True)
+        changes["criteria"] = criteria
+    save_tier(interaction.guild.id, track, tier, **changes)
+    await audit.log_interaction(
+        interaction, "Rank tier updated",
+        [("Track", f"`{track}`"), ("Tier", tier),
+         ("Changes", ", ".join(f"{k}={v}" for k, v in changes.items()))],
+    )
+    await interaction.response.send_message(
+        f"Updated **{tier.title()}** in track `{track}`.", ephemeral=True
+    )
 
 
-@bot.tree.command(name="rank_setup", description="Set the animator rank roles, criteria and review channel")
+@bot.tree.command(name="rank_question_bank_set", description="Set interview questions for a track and tier")
 @staff_only()
-async def rank_setup_command(interaction: discord.Interaction):
-    await send_rank_setup(interaction)
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier",
+    questions="One question per line",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_set_command(
+    interaction: discord.Interaction, track: str, tier: str, questions: str,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    qs = [line.strip() for line in (questions or "").splitlines() if line.strip()]
+    error = save_track_questions(interaction.guild.id, track, tier, qs)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank question bank updated",
+        [("Track", f"`{track}`"), ("Tier", tier), ("Questions", str(len(qs)))],
+    )
+    await interaction.response.send_message(
+        f"Saved {len(qs)} questions for **{tier.title()}** in track `{track}`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_question_bank_clear", description="Remove saved interview questions for a track and tier")
+@staff_only()
+@discord.app_commands.describe(
+    track="Role track",
+    tier="Rank tier (optional; leave empty to clear the whole track)",
+)
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_clear_command(
+    interaction: discord.Interaction, track: str, tier: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    error = clear_track_questions(interaction.guild.id, track, tier)
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Rank question bank cleared",
+        [("Track", f"`{track}`"), ("Tier", tier or "all")],
+    )
+    await interaction.response.send_message(
+        f"Cleared saved questions for `{track}`" + (f" / {tier}" if tier else "") + ".",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="rank_question_bank_view", description="Show saved interview questions for a track")
+@staff_only()
+@discord.app_commands.describe(track="Role track", tier="Rank tier (optional)")
+@discord.app_commands.autocomplete(track=track_autocomplete)
+@discord.app_commands.choices(tier=[
+    discord.app_commands.Choice(name="Newbie", value="newbie"),
+    discord.app_commands.Choice(name="Intermediate", value="intermediate"),
+    discord.app_commands.Choice(name="Veteran", value="veteran"),
+])
+async def rank_question_bank_view_command(
+    interaction: discord.Interaction, track: str, tier: str = None,
+):
+    if not any(t["track"] == track for t in get_tracks(interaction.guild.id)):
+        return await interaction.response.send_message("That role track does not exist.", ephemeral=True)
+    saved = get_track_questions(interaction.guild.id, track) or {}
+    if tier:
+        qs = saved.get(tier) or []
+        text = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(qs)) or "*none*"
+        return await interaction.response.send_message(
+            f"**{tier.title()}** questions for `{track}`:\n{text}", ephemeral=True
+        )
+    lines = []
+    for t in TIER_KEYS:
+        qs = saved.get(t) or []
+        lines.append(f"**{t.title()}** ({len(qs)}): " + ("; ".join(qs) if qs else "*none*")[:300])
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+
+@bot.tree.command(name="ticket_setup", description="Open the panel for ticket topics, staff roles and log channels")
+@staff_only()
+async def ticket_setup_command(interaction: discord.Interaction):
+    await send_ticket_setup(interaction)
+
+
+@bot.tree.command(name="ticket_add", description="Add a new button topic to the ticket panel")
+@staff_only()
+@discord.app_commands.describe(
+    name="Topic name shown on the button",
+    description="Short description shown in the ticket thread",
+    emoji="Emoji for the button (optional)",
+    kind="What the button opens",
+)
+@discord.app_commands.choices(kind=[
+    discord.app_commands.Choice(name="Private ticket", value="ticket"),
+    discord.app_commands.Choice(name="Rank application", value="rank"),
+])
+async def ticket_add_command(
+    interaction: discord.Interaction, name: str, description: str = "",
+    emoji: str = "🎟️", kind: discord.app_commands.Choice[str] = None,
+):
+    key, error = add_topic(
+        interaction.guild.id, name, description, emoji or "🎟️",
+        kind.value if kind else "ticket",
+    )
+    if error:
+        return await interaction.response.send_message(error, ephemeral=True)
+    await audit.log_interaction(
+        interaction, "Ticket topic added",
+        [("Topic", f"`{key}`"), ("Name", name.strip()), ("Kind", kind.value if kind else "ticket")],
+    )
+    await interaction.response.send_message(
+        f"Topic **{name.strip()}** added (`{key}`). Post the panel again with `/ticket_post`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="ticket_remove", description="Remove a topic from the ticket panel")
+@staff_only()
+@discord.app_commands.describe(topic="Topic to remove")
+@discord.app_commands.autocomplete(topic=topic_autocomplete)
+async def ticket_remove_command(interaction: discord.Interaction, topic: str):
+    if not any(t["key"] == topic for t in get_topics(interaction.guild.id)):
+        return await interaction.response.send_message("That topic does not exist.", ephemeral=True)
+    delete_topic(interaction.guild.id, topic)
+    await audit.log_interaction(
+        interaction, "Ticket topic removed", [("Topic", f"`{topic}`")]
+    )
+    await interaction.response.send_message(f"Topic `{topic}` removed.", ephemeral=True)
+
+
+@bot.tree.command(name="ticket_post", description="Post the ticket panel in a channel")
+@staff_only()
+@discord.app_commands.describe(channel="Channel for the panel (leave empty for this channel)")
+async def ticket_post_command(interaction: discord.Interaction, channel: discord.TextChannel = None):
+    target = channel or interaction.channel
+    if not hasattr(target, "send"):
+        return await interaction.response.send_message(
+            "Use this command in a text channel, or pick one.", ephemeral=True
+        )
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    message, error = await post_ticket_panel(interaction.client, interaction.guild, target)
+    if error:
+        return await interaction.followup.send(error, ephemeral=True)
+    await interaction.followup.send(f"Ticket panel posted in {target.mention}.", ephemeral=True)
 
 
 @bot.tree.command(name="blackjack", description="Play blackjack against the dealer with Bobux")
@@ -1512,6 +2033,15 @@ async def rank_setup_command(interaction: discord.Interaction):
 )
 async def blackjack_command(interaction: discord.Interaction, bet: int):
     await send_blackjack(interaction, bet)
+
+
+@bot.tree.command(name="rps", description="Play rock-paper-scissors against the bot with Bobux")
+@app_commands.guild_only()
+@discord.app_commands.describe(
+    bet=f"Bobux to bet ({RPS_MIN_BET:,} - {RPS_MAX_BET:,})"
+)
+async def rps_command(interaction: discord.Interaction, bet: int):
+    await send_rps(interaction, bet)
 
 
 @bot.tree.command(name="trivia", description="Schedule and run an automatic trivia event (moderator only)")
@@ -1686,6 +2216,11 @@ class EconomyConfigPanelView(OwnerPanelView):
         self.refresh_buttons()
         await interaction.response.send_modal(EconomyConfigModal(self))
 
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = SettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
     @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary)
     async def reset_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.confirm_reset:
@@ -1711,13 +2246,6 @@ class EconomyConfigPanelView(OwnerPanelView):
         ] or [("Result", "All values were already at their defaults.")]
         await log_setting_change(interaction, "Economy settings reset", changes)
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
-
-
-@bot.tree.command(name="economy_config", description="Open the panel for work cooldown, income and the /bobux cap")
-@staff_only()
-async def economy_config_command(interaction: discord.Interaction):
-    view = EconomyConfigPanelView(interaction.user.id, interaction.guild.id)
-    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
 def apply_xp_gain(current_xp, current_level, amount):
@@ -1845,6 +2373,12 @@ class RolePickerSetupView(discord.ui.View):
         except Exception as e:
             return await interaction.response.send_message(f"Error while sending: `{e}`", ephemeral=False)
 
+        await audit.log_interaction(
+            interaction, "Role picker panel posted",
+            [("Channel", target_ch.mention),
+             ("Roles", ", ".join(role.mention for role in self.selected_roles)),
+             ("Title", self.embed_title)],
+        )
         done_embed = discord.Embed(
             title="Role Picker Created Successfully",
             description=f"The role picker panel has been sent to {target_ch.mention} with {len(self.selected_roles)} role options.",
@@ -1928,6 +2462,10 @@ async def marketplaceban_command(interaction: discord.Interaction, user: discord
     except Exception:
         pass
 
+    await audit.log_interaction(
+        interaction, "Marketplace access revoked",
+        [("Member", f"{user.mention} (`{user.id}`)"), ("Reason", reason)],
+    )
     await interaction.response.send_message(f"{user.mention} has been banned from the Marketplace channels.\nReason: {reason}", ephemeral=False)
 
 
@@ -1967,6 +2505,10 @@ async def marketplaceunban_command(interaction: discord.Interaction, user: disco
     except Exception:
         pass
 
+    await audit.log_interaction(
+        interaction, "Marketplace access restored",
+        [("Member", f"{user.mention} (`{user.id}`)")],
+    )
     await interaction.response.send_message(f"{user.mention} can access the Marketplace channels again.", ephemeral=False)
 
 
@@ -2009,8 +2551,10 @@ SETTING_TARGETS = (
     {"key": LEADERBOARD_CHANNEL_KEY, "label": "Leaderboard Channel", "guild_scoped": True},
     {"key": SHOP_CHANNEL_KEY, "label": "Shop Channel", "guild_scoped": True},
     {"key": MOD_LOG_CHANNEL_KEY, "label": "Mod Log Channel", "guild_scoped": True},
+    {"key": HONEYPOT_CHANNEL_KEY, "label": "Honeypot Channel", "guild_scoped": True},
     {"key": TRIVIA_REMINDER_CHANNEL_KEY, "label": "Trivia Reminder Channel", "guild_scoped": True},
     {"key": RANK_REVIEW_CHANNEL_KEY, "label": "Rank Application Review Channel", "guild_scoped": True},
+    {"key": antiraid.ANTI_RAID_CHANNEL_KEY, "label": "Anti-Raid Announcement Channel", "guild_scoped": True},
 )
 
 
@@ -2042,23 +2586,40 @@ def channel_settings_summary(guild_id: int) -> str:
         f"Channels: {status(LEADERBOARD_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
         "Shop Channel (/shop, /buy)\n"
         f"Channels: {status(SHOP_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
-        "Mod Log Channel (/bobux audit, setting changes)\n"
+        "Mod Log Channel (full moderator audit log)\n"
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
+        "Honeypot Channel (auto-ban spammers)\n"
+        f"Channels: {status(HONEYPOT_CHANNEL_KEY, 'Not Set (disabled)')}\n\n"
         "Trivia Reminder Channel (/trivia reminder)\n"
         f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
-        "Rank Application Review Channel (/rank_apply)\n"
-        f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}"
+        "Rank Application Review Channel (/rank_setup)\n"
+        f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}\n\n"
+        "Anti-Raid Announcement Channel\n"
+        f"Channels: {status(antiraid.ANTI_RAID_CHANNEL_KEY, 'Not Set (no announcement)')}"
     )
 
 
 def build_settings_summary(guild_id: int) -> str:
     return (
         f"{channel_settings_summary(guild_id)}\n\n"
-        "Posting Limits (change with /market_limits)\n"
+        "Posting Limits (press **Marketplace Limits** below)\n"
         f"{format_market_limits()}\n\n"
-        "Economy (change with /economy_config)\n"
+        "Economy (press **Economy** below)\n"
         f"{format_work_config(guild_id)}\n"
-        f"Bobux grant cap: {format_bobux_cap(guild_id)}"
+        f"Bobux grant cap: {format_bobux_cap(guild_id)}\n\n"
+        "Auto-Mod (press **Auto-Mod** below)\n"
+        f"{format_automod_summary(guild_id)}"
+    )
+
+
+def format_automod_summary(guild_id: int) -> str:
+    cfg = automod.get_config(guild_id)
+    return (
+        f"Status: {'On' if cfg['enabled'] else 'Off'}\n"
+        f"Flood limit: {cfg['flood_limit']} messages / "
+        f"{automod.FLOOD_WINDOW_SECONDS} seconds\n"
+        f"Timeout: {cfg['timeout_minutes']} minute(s)\n"
+        f"Extra blocked domains: {len(cfg['extra_domains'])}"
     )
 
 
@@ -2128,15 +2689,51 @@ class ChannelSettingsPanelView(OwnerPanelView):
     async def assign_channel(self, interaction: discord.Interaction):
         spec = self.current_spec()
         channel_id = int(self.channel_select.values[0].id)
+        old_hp_channel_id = 0
+        old_hp_msg_id = 0
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            old_hp_channel_id = get_guild_setting(self.guild_id, HONEYPOT_CHANNEL_KEY)
+            old_hp_msg_id = get_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY)
         if spec["guild_scoped"]:
             set_guild_setting(self.guild_id, spec["key"], channel_id)
         else:
             set_setting(spec["key"], channel_id)
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            if old_hp_msg_id:
+                old_hp_channel = interaction.guild.get_channel(old_hp_channel_id) if interaction.guild else None
+                if old_hp_channel is not None:
+                    try:
+                        old_hp_msg = await old_hp_channel.fetch_message(old_hp_msg_id)
+                        await old_hp_msg.delete()
+                    except (discord.HTTPException, discord.NotFound):
+                        pass
+            hp_channel = interaction.guild.get_channel(channel_id) if interaction.guild else None
+            if hp_channel is not None:
+                hp_count = get_guild_setting(self.guild_id, HONEYPOT_BAN_COUNT_KEY)
+                hp_embed = discord.Embed(
+                    description=(
+                        "# 🚨 DO NOT POST IN THIS CHANNEL 🚨\n"
+                        "**This is a monitored spam-trap channel.**\n"
+                        "Any message sent here triggers an automatic **BAN**.\n"
+                        f"**bans triggered:** {hp_count}"
+                    ),
+                    color=discord.Color.red(),
+                )
+                try:
+                    hp_msg = await hp_channel.send(embed=hp_embed)
+                    set_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY, hp_msg.id)
+                except discord.HTTPException:
+                    pass
         await log_setting_change(
             interaction, "Server setting changed",
             [(spec["label"], f"Set to <#{channel_id}>")]
         )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=3)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = SettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
 
     @discord.ui.button(label="Clear Setting", style=discord.ButtonStyle.secondary, row=2)
     async def clear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2146,6 +2743,18 @@ class ChannelSettingsPanelView(OwnerPanelView):
                 "This setting needs a channel. Pick a guild-scoped setting to clear one.",
                 ephemeral=True
             )
+        if spec["key"] == HONEYPOT_CHANNEL_KEY:
+            old_msg_id = get_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY)
+            old_channel_id = get_guild_setting(self.guild_id, HONEYPOT_CHANNEL_KEY)
+            if old_msg_id and old_channel_id:
+                old_channel = interaction.guild.get_channel(old_channel_id) if interaction.guild else None
+                if old_channel is not None:
+                    try:
+                        old_msg = await old_channel.fetch_message(old_msg_id)
+                        await old_msg.delete()
+                    except (discord.HTTPException, discord.NotFound):
+                        pass
+            set_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY, 0)
         set_guild_setting(self.guild_id, spec["key"], 0)
         await log_setting_change(
             interaction, "Server setting cleared", [(spec["label"], "Cleared")]
@@ -2153,31 +2762,83 @@ class ChannelSettingsPanelView(OwnerPanelView):
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
 
-class SettingsPanelView(ChannelSettingsPanelView):
-    """Full server panel: channel settings, posting limits and the economy."""
+class SettingsPanelView(OwnerPanelView):
+    """One panel for every server setting: channels, posting limits and economy."""
 
     panel_title = "⚙️ Server settings"
 
-    def summary(self) -> str:
-        return build_settings_summary(self.guild_id)
+    def __init__(self, author_id: int, guild_id: int):
+        super().__init__(author_id, close_row=3)
+        self.guild_id = guild_id
+        self.refresh_auto_reply_button()
 
-    @discord.ui.button(label="Posting Limits", style=discord.ButtonStyle.primary, row=2)
+    def auto_reply_status(self) -> str:
+        if not AI_ENABLED:
+            return "Off (no AI provider is configured)"
+        return "On" if auto_reply_enabled(self.guild_id) else "Off"
+
+    def refresh_auto_reply_button(self):
+        on = AI_ENABLED and auto_reply_enabled(self.guild_id)
+        self.auto_reply_button.label = f"Auto-Reply: {'On' if on else 'Off'}"
+        self.auto_reply_button.style = (
+            discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+        )
+
+    def panel_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=(
+                f"{build_settings_summary(self.guild_id)}\n"
+                f"**AI auto-reply:** {self.auto_reply_status()}\n\n"
+                "Pick a section below. Every change is sent to the mod-log channel."
+            ),
+            color=discord.Color.dark_theme(),
+        )
+        embed.set_footer(text="Only this moderator can use this panel.")
+        return embed
+
+    @discord.ui.button(label="Auto-Reply: Off", style=discord.ButtonStyle.secondary, row=3)
+    async def auto_reply_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        new_state = not auto_reply_enabled(self.guild_id)
+        if new_state and not AI_ENABLED:
+            return await interaction.response.send_message(
+                "Auto-reply needs an AI provider. Set GROQ_API_KEY or GEMINI_API_KEY "
+                "on the bot host, restart the bot, then press this button again.",
+                ephemeral=True,
+            )
+        set_auto_reply_enabled(self.guild_id, new_state)
+        await log_setting_change(
+            interaction, "AI auto-reply changed",
+            [("Auto-reply", "On" if new_state else "Off")],
+        )
+        self.refresh_auto_reply_button()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Channel Settings", style=discord.ButtonStyle.primary, row=2)
+    async def channel_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = ChannelSettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+    @discord.ui.button(label="Marketplace Limits", style=discord.ButtonStyle.primary, row=2)
     async def posting_limits(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = MarketLimitsPanelView(self.author_id)
+        view = MarketLimitsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+    @discord.ui.button(label="Economy", style=discord.ButtonStyle.primary, row=2)
+    async def economy_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = EconomyConfigPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+    @discord.ui.button(label="Auto-Mod", style=discord.ButtonStyle.primary, row=2)
+    async def automod_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = AutoModPanelView(self.author_id, self.guild_id)
         await interaction.response.edit_message(embed=view.panel_embed(), view=view)
 
 
-@bot.tree.command(name="settings", description="Open the panel for server channel settings")
+@bot.tree.command(name="settings", description="Open the panel for every server setting")
 @staff_only()
 async def settings_command(interaction: discord.Interaction):
     view = SettingsPanelView(interaction.user.id, interaction.guild.id)
-    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
-
-
-@bot.tree.command(name="set_channel", description="Open the panel for channel settings")
-@staff_only()
-async def set_channel_command(interaction: discord.Interaction):
-    view = ChannelSettingsPanelView(interaction.user.id, interaction.guild.id)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 
@@ -2265,8 +2926,9 @@ class MarketLimitsPanelView(OwnerPanelView):
 
     panel_title = "🛒 Marketplace posting limits"
 
-    def __init__(self, author_id: int):
+    def __init__(self, author_id: int, guild_id: int = None):
         super().__init__(author_id, close_row=1)
+        self.guild_id = guild_id
         self.confirm_reset = False
 
     def panel_embed(self) -> discord.Embed:
@@ -2303,6 +2965,15 @@ class MarketLimitsPanelView(OwnerPanelView):
         self.refresh_buttons()
         await interaction.response.send_modal(MarketLimitsModal(self))
 
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=2)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.guild_id is None:
+            return await interaction.response.send_message(
+                "Run `/settings` to open the full settings panel.", ephemeral=True
+            )
+        view = SettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
     @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary)
     async def reset_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.confirm_reset:
@@ -2324,11 +2995,293 @@ class MarketLimitsPanelView(OwnerPanelView):
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
 
-@bot.tree.command(name="market_limits", description="Open the panel for marketplace posting limits")
+# AUTO-MOD PANEL
+class AutoModLimitsModal(discord.ui.Modal, title="Auto-Mod limits"):
+    def __init__(self, panel: "AutoModPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        cfg = automod.get_config(panel.guild_id)
+        self.flood_input = discord.ui.TextInput(
+            label=f"Flood limit (messages per {automod.FLOOD_WINDOW_SECONDS} seconds)",
+            default=str(cfg["flood_limit"]),
+            required=True,
+            max_length=2,
+        )
+        self.timeout_input = discord.ui.TextInput(
+            label="Timeout duration in minutes",
+            default=str(cfg["timeout_minutes"]),
+            required=True,
+            max_length=5,
+        )
+        self.add_item(self.flood_input)
+        self.add_item(self.timeout_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        flood_text = self.flood_input.value.strip()
+        timeout_text = self.timeout_input.value.strip()
+        if not flood_text.isdigit() or not (
+            automod.MIN_FLOOD_LIMIT <= int(flood_text) <= automod.MAX_FLOOD_LIMIT
+        ):
+            return await interaction.response.send_message(
+                f"**Flood limit** must be a whole number from {automod.MIN_FLOOD_LIMIT} "
+                f"to {automod.MAX_FLOOD_LIMIT}.",
+                ephemeral=True,
+            )
+        if not timeout_text.isdigit() or not (
+            automod.MIN_TIMEOUT_MINUTES <= int(timeout_text) <= automod.MAX_TIMEOUT_MINUTES
+        ):
+            return await interaction.response.send_message(
+                f"**Timeout** must be a whole number of minutes from "
+                f"{automod.MIN_TIMEOUT_MINUTES} to {automod.MAX_TIMEOUT_MINUTES:,}.",
+                ephemeral=True,
+            )
+
+        before = automod.get_config(self.panel.guild_id)
+        automod.update_config(
+            self.panel.guild_id,
+            flood_limit=int(flood_text),
+            timeout_minutes=int(timeout_text),
+        )
+        after = automod.get_config(self.panel.guild_id)
+        changes = []
+        if before["flood_limit"] != after["flood_limit"]:
+            changes.append((
+                "Flood limit",
+                f"`{before['flood_limit']}` → `{after['flood_limit']}` messages / "
+                f"{automod.FLOOD_WINDOW_SECONDS} seconds",
+            ))
+        if before["timeout_minutes"] != after["timeout_minutes"]:
+            changes.append((
+                "Timeout",
+                f"`{before['timeout_minutes']}` → `{after['timeout_minutes']}` minute(s)",
+            ))
+        if changes:
+            await log_setting_change(interaction, "Auto-Mod settings changed", changes)
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(
+            embed=self.panel.panel_embed(), view=self.panel
+        )
+
+
+class AutoModDomainsModal(discord.ui.Modal, title="Auto-Mod extra blocked domains"):
+    def __init__(self, panel: "AutoModPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        domains = automod.get_extra_domains(panel.guild_id)
+        self.domains_input = discord.ui.TextInput(
+            label="Domains (one per line or comma separated)",
+            style=discord.TextStyle.paragraph,
+            default="\n".join(domains),
+            required=False,
+            max_length=2000,
+        )
+        self.add_item(self.domains_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        domains, invalid = automod.parse_domains_text(self.domains_input.value)
+        if invalid:
+            return await interaction.response.send_message(
+                "Invalid domain(s): " + ", ".join(f"`{token}`" for token in invalid[:10]),
+                ephemeral=True,
+            )
+        before = automod.get_extra_domains(self.panel.guild_id)
+        automod.set_extra_domains(self.panel.guild_id, domains)
+        after = automod.get_extra_domains(self.panel.guild_id)
+        if before == after:
+            changes = [("Result", "No domains changed.")]
+        else:
+            changes = [(
+                "Extra blocked domains",
+                f"`{', '.join(before) or 'None'}` → `{', '.join(after) or 'None'}`",
+            )]
+        await log_setting_change(interaction, "Auto-Mod settings changed", changes)
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(
+            embed=self.panel.panel_embed(), view=self.panel
+        )
+
+
+class AutoModPanelView(OwnerPanelView):
+    """Setup panel for automatic spam and dangerous-link moderation."""
+
+    panel_title = "🛡️ Auto-Mod"
+
+    def __init__(self, author_id: int, guild_id: int):
+        super().__init__(author_id, close_row=4)
+        self.guild_id = guild_id
+
+        self.channel_select = discord.ui.ChannelSelect(
+            placeholder="Pick channels to exclude (replaces the list)",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            min_values=1,
+            max_values=25,
+            row=0,
+        )
+        self.channel_select.callback = self.pick_channels
+        self.add_item(self.channel_select)
+
+        self.role_select = discord.ui.RoleSelect(
+            placeholder="Pick roles to exclude (replaces the list)",
+            min_values=1,
+            max_values=25,
+            row=1,
+        )
+        self.role_select.callback = self.pick_roles
+        self.add_item(self.role_select)
+        self.refresh_buttons()
+
+    def panel_embed(self) -> discord.Embed:
+        cfg = automod.get_config(self.guild_id)
+        text = automod.describe_config(cfg)
+        text += (
+            "\n\nAdministrators and members with Manage Messages are always exempt. "
+            "Pick channels or roles below to replace the excluded lists. "
+            "Spam gets deleted, a timeout and a mod-log entry. Dangerous links get "
+            "deleted, a reply and a mod-log entry."
+        )
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=text,
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(
+            text="Only this moderator can use this panel. Every change is sent to the mod-log channel."
+        )
+        return embed
+
+    def refresh_buttons(self):
+        cfg = automod.get_config(self.guild_id)
+        if cfg["enabled"]:
+            self.toggle_button.label = "Turn Off"
+            self.toggle_button.style = discord.ButtonStyle.danger
+        else:
+            self.toggle_button.label = "Turn On"
+            self.toggle_button.style = discord.ButtonStyle.success
+
+    @staticmethod
+    def _format_ids(ids, kind: str) -> str:
+        if not ids:
+            return "None"
+        prefix = "#" if kind == "channel" else "@&"
+        return ", ".join(f"<{prefix}{item}>" if kind == "role" else f"<#{item}>" for item in ids)
+
+    async def pick_channels(self, interaction: discord.Interaction):
+        before = automod.get_config(self.guild_id)["excluded_channels"]
+        selected = [int(value.id) for value in self.channel_select.values]
+        automod.update_config(self.guild_id, excluded_channels=selected)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Excluded channels", f"{self._format_ids(before, 'channel')} → {self._format_ids(selected, 'channel')}")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    async def pick_roles(self, interaction: discord.Interaction):
+        before = automod.get_config(self.guild_id)["excluded_roles"]
+        selected = [int(value.id) for value in self.role_select.values]
+        automod.update_config(self.guild_id, excluded_roles=selected)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Excluded roles", f"{self._format_ids(before, 'role')} → {self._format_ids(selected, 'role')}")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Turn Off", style=discord.ButtonStyle.danger, row=2)
+    async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = automod.get_config(self.guild_id)
+        new_state = not cfg["enabled"]
+        automod.update_config(self.guild_id, enabled=new_state)
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Status", "On" if new_state else "Off")],
+        )
+        self.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Change Limits", style=discord.ButtonStyle.primary, row=2)
+    async def limits_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoModLimitsModal(self))
+
+    @discord.ui.button(label="Extra Domains", style=discord.ButtonStyle.secondary, row=2)
+    async def domains_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoModDomainsModal(self))
+
+    @discord.ui.button(label="Clear Exclusions", style=discord.ButtonStyle.secondary, row=3)
+    async def clear_exclusions(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = automod.get_config(self.guild_id)
+        if not cfg["excluded_channels"] and not cfg["excluded_roles"]:
+            return await interaction.response.send_message(
+                "No excluded channels or roles.", ephemeral=True
+            )
+        automod.update_config(self.guild_id, excluded_channels=[], excluded_roles=[])
+        await log_setting_change(
+            interaction, "Auto-Mod settings changed",
+            [("Exclusions", "Cleared all excluded channels and roles")],
+        )
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=3)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = SettingsPanelView(self.author_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.panel_embed(), view=view)
+
+
+@bot.tree.command(name="automod_blocklist", description="View, add, or remove Auto-Mod blocked domains")
+@app_commands.describe(
+    action="View the blocklist, add a domain, or remove a domain",
+    domain="Domain to add or remove (for Add and Remove)",
+)
+@app_commands.choices(action=[
+    app_commands.Choice(name="View", value="view"),
+    app_commands.Choice(name="Add", value="add"),
+    app_commands.Choice(name="Remove", value="remove"),
+])
 @staff_only()
-async def market_limits_command(interaction: discord.Interaction):
-    view = MarketLimitsPanelView(interaction.user.id)
-    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
+async def automod_blocklist_command(
+    interaction: discord.Interaction,
+    action: app_commands.Choice[str],
+    domain: str = None,
+):
+    act = action.value
+    description = "Pick **Add** or **Remove** and give a domain."
+    if act in ("add", "remove"):
+        if not domain:
+            return await interaction.response.send_message(
+                "Give a domain. Example: `/automod_blocklist action:Add domain:example.com`.",
+                ephemeral=True,
+            )
+        if act == "add":
+            ok, description, clean = automod.add_blocked_domain(interaction.guild.id, domain)
+        else:
+            ok, description, clean = automod.remove_blocked_domain(interaction.guild.id, domain)
+        if not ok:
+            return await interaction.response.send_message(description, ephemeral=True)
+        extra_now = automod.get_extra_domains(interaction.guild.id)
+        await audit.log_interaction(
+            interaction, "Auto-Mod blocklist changed",
+            [
+                ("Action", "Add" if act == "add" else "Remove"),
+                ("Domain", f"`{clean}`"),
+                ("Extra domains", ", ".join(f"`{d}`" for d in extra_now) or "None"),
+            ],
+        )
+
+    extra = automod.get_extra_domains(interaction.guild.id)
+    embed = discord.Embed(
+        title="Auto-Mod blocklist",
+        description=description,
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="Built-in domains",
+        value=", ".join(f"`{d}`" for d in sorted(automod.BUILTIN_DOMAINS))[:1024] or "None",
+        inline=False,
+    )
+    embed.add_field(
+        name="Extra domains",
+        value=", ".join(f"`{d}`" for d in extra)[:1024] or "None",
+        inline=False,
+    )
+    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 # MARKETPLACE ROLE LIMITS PANEL
@@ -2462,7 +3415,7 @@ class MarketRoleLimitsPanelView(OwnerPanelView):
         else:
             selected_text = "Pick a role below to view or edit its limits."
         text = (
-            f"**Server defaults** (change with `/market_limits`)\n{default_lines}\n\n"
+            f"**Server defaults** (change in `/settings` > **Marketplace Limits**)\n{default_lines}\n\n"
             f"**Role limits in this server**\n{self.overrides_summary()}\n\n"
             f"{selected_text}\n\n"
             "If a member has more than one role with limits, the highest role in the server role list wins."
@@ -2527,8 +3480,12 @@ async def on_ready():
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
-    bot.add_view(RankApplyView())
     bot.add_view(RankReviewView())
+    bot.add_view(TicketCloseView())
+    for guild in bot.guilds:
+        topics = get_topics(guild.id)
+        if topics:
+            bot.add_view(TicketPanelView(guild.id, topics))
     # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
     # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
     bot.add_view(RolePickerDropdownView())
@@ -2545,6 +3502,13 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
+    if not check_rank_timeouts.is_running():
+        check_rank_timeouts.start()
+
+    try:
+        await antiraid.restore_lockdowns(bot)
+    except Exception as e:
+        print(f"Anti-Raid restore failed: {e}")
 
 
 TOKEN = os.getenv("DISCORD_TOKEN")

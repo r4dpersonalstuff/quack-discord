@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 import discord
 
+import audit
 from panel import OwnerPanelView
 
 
@@ -381,6 +382,12 @@ class MarketDenyModal(discord.ui.Modal, title="Deny Marketplace Post"):
                 except Exception as e:
                     print(f"Failed to send DM to user {author_id}: {e}")
 
+                await audit.log_interaction(
+                    interaction, "Marketplace listing denied",
+                    [("Post", f"#{self.post_id} {title}"), ("Author", f"<@{author_id}>"),
+                     ("Reason", self.reason.value)],
+                    color=discord.Color.red(),
+                )
         embed = self.review_msg.embeds[0]
         embed.color = discord.Color.red()
         embed.add_field(name="Status", value=f"Denied by {interaction.user.mention}\nReason: {self.reason.value}", inline=False)
@@ -428,7 +435,7 @@ class MarketReviewView(discord.ui.View):
         if not ch:
             return await interaction.response.send_message(
                 f"The target channel for **{listing_type}** is not configured. "
-                "Set it with `/set_channel` first; this post was not published.",
+                "Set it in `/settings` > **Channel Settings** first; this post was not published.",
                 ephemeral=True
             )
 
@@ -488,6 +495,12 @@ class MarketReviewView(discord.ui.View):
         except Exception:
             pass
 
+        await audit.log_interaction(
+            interaction, "Marketplace listing accepted",
+            [("Post", f"#{post_id} {title}"), ("Author", f"<@{author_id}>"),
+             ("Channel", f"<#{target_id}>")],
+            color=discord.Color.green(),
+        )
         embed = interaction.message.embeds[0]
         embed.color = discord.Color.green()
         embed.add_field(name="Status", value=f"Accepted by {interaction.user.mention} (<#{target_id}>)", inline=False)
@@ -599,6 +612,13 @@ class RemovePostModal(discord.ui.Modal, title="Remove Marketplace Post"):
         except Exception as e:
             print(f"Failed to send DM to user {author_id}: {e}")
 
+        await audit.log_interaction(
+            interaction, "Marketplace listing removed",
+            [("Post", f"#{self.post_id} {title}"), ("Author", f"<@{author_id}>"),
+             ("Reason", self.reason.value),
+             ("Public message deleted", "yes" if msg_deleted else f"no ({delete_error})")],
+            color=discord.Color.red(),
+        )
         if msg_deleted:
             await interaction.response.send_message(
                 f"Post #{self.post_id} ({title}) has been successfully DELETED from <#{target_id}> and a DM has been sent to the user.\nReason: {self.reason.value}",
@@ -1339,6 +1359,12 @@ class MarketPanelTextModal(discord.ui.Modal, title="Marketplace panel text"):
         set_text_setting("MARKET_PANEL_TITLE", self.title_field.value.strip())
         set_text_setting("MARKET_PANEL_DESCRIPTION", self.description_field.value.strip())
         set_text_setting("MARKET_PANEL_FOOTER", self.footer_field.value.strip())
+        await audit.log_interaction(
+            interaction, "Marketplace panel text changed",
+            [("Title", self.title_field.value.strip()),
+             ("Description", self.description_field.value.strip()[:500]),
+             ("Footer", self.footer_field.value.strip())],
+        )
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
@@ -1366,9 +1392,12 @@ class MarketListingTypesModal(discord.ui.Modal, title="Marketplace listing types
             self.add_item(desc_field)
 
     async def on_submit(self, interaction: discord.Interaction):
+        changes = []
         for suffix, label_field, desc_field in self.fields:
             set_text_setting(f"MARKET_TYPE_LABEL_{suffix}", label_field.value.strip())
             set_text_setting(f"MARKET_TYPE_DESC_{suffix}", desc_field.value.strip())
+            changes.append((suffix, f"{label_field.value.strip()} - {desc_field.value.strip()}"))
+        await audit.log_interaction(interaction, "Marketplace listing types changed", changes)
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
@@ -1398,6 +1427,10 @@ class MarketSkillsModal(discord.ui.Modal, title="Marketplace survey skills"):
                 ephemeral=True,
             )
         set_text_setting(MARKET_SKILLS_KEY, "\n".join(f"{name} | {desc}" if desc else name for name, desc in pairs))
+        await audit.log_interaction(
+            interaction, "Marketplace survey skills changed",
+            [("Skills", ", ".join(name for name, _ in pairs))],
+        )
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
 
@@ -1461,6 +1494,10 @@ class MarketSetupPanelView(OwnerPanelView):
     @discord.ui.button(label="Post Panel", style=discord.ButtonStyle.success, row=1)
     async def post_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.channel.send(embed=market_panel_embed(), view=OpenMarketRequestView())
+        await audit.log_interaction(
+            interaction, "Marketplace panel posted",
+            [("Channel", interaction.channel.mention)],
+        )
         await interaction.response.send_message(
             f"Marketplace panel posted in {interaction.channel.mention}.", ephemeral=True
         )
@@ -1468,4 +1505,8 @@ class MarketSetupPanelView(OwnerPanelView):
     @discord.ui.button(label="Reset to Defaults", style=discord.ButtonStyle.secondary, row=1)
     async def reset_defaults(self, interaction: discord.Interaction, button: discord.ui.Button):
         reset_market_panel_settings()
+        await audit.log_interaction(
+            interaction, "Marketplace panel reset to defaults",
+            [("Result", "Panel text, listing types and skills restored")],
+        )
         await interaction.response.edit_message(embed=self.panel_embed(), view=self)

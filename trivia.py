@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 import discord
 
+import audit
 from market import DB_NAME
 from economy import get_guild_setting, set_guild_setting
 from trivia_data import CATEGORIES, QUESTIONS
@@ -647,6 +648,13 @@ class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
         event = get_event(event_id)
 
         await _send_channel(interaction.client, self.channel_id, content=_event_summary_text(event))
+        await audit.log_interaction(
+            interaction, "Trivia event scheduled",
+            [("Event", f"#{event_id} {title}"),
+             ("Channel", f"<#{self.channel_id}>"),
+             ("Category", CATEGORIES.get(self.category, self.category)),
+             ("Questions", str(count)), ("Starts", _format_when(starts_at))],
+        )
 
         await interaction.response.send_message(
             f"Trivia **{title}** is scheduled (event #{event_id}) in <#{self.channel_id}>.\n"
@@ -670,6 +678,10 @@ class TriviaCancelSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction):
         event_id = int(self.values[0])
         if cancel_event(event_id):
+            await audit.log_interaction(
+                interaction, "Trivia event cancelled", [("Event", f"#{event_id}")],
+                color=discord.Color.red(),
+            )
             await interaction.response.send_message(
                 f"Event #{event_id} has been cancelled.", ephemeral=True
             )
