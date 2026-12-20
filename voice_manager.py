@@ -50,15 +50,19 @@ try:
     _vr_reader.AudioReader.callback = _diag_callback
 
     _orig_dave = _vr_reader.AudioReader._dave_decrypt
+    _dave_drop_count = {"n": 0}
     def _diag_dave(self, packet):
         res = _orig_dave(self, packet)
         if not res:
-            try:
-                session = getattr(self.voice_client._connection, "dave_session", None)
-                uid = self.voice_client._get_id_from_ssrc(packet.ssrc)
-                print(f"[voice][dave] DROP ssrc={packet.ssrc} user={uid} session_ready={getattr(session, 'ready', None)}", flush=True)
-            except Exception as e:
-                print(f"[voice][dave] DROP err {e}", flush=True)
+            _dave_drop_count["n"] += 1
+            n = _dave_drop_count["n"]
+            if n <= 10 or n % 100 == 0:
+                try:
+                    session = getattr(self.voice_client._connection, "dave_session", None)
+                    uid = self.voice_client._get_id_from_ssrc(packet.ssrc)
+                    print(f"[voice][dave] DROP #{n} ssrc={packet.ssrc} user={uid} session_ready={getattr(session, 'ready', None)}", flush=True)
+                except Exception as e:
+                    print(f"[voice][dave] DROP #{n} err {e}", flush=True)
         return res
     _vr_reader.AudioReader._dave_decrypt = _diag_dave
 except Exception as _e:
