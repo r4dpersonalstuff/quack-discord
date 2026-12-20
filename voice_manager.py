@@ -13,6 +13,15 @@ import time
 import discord
 import discord.ext.voice_recv as voice_recv
 
+# Load a bundled libopus on Linux hosts that do not have it installed system-wide.
+try:
+    import discord.opus as _opus
+    _opus_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "libopus.so.0")
+    if os.path.exists(_opus_path) and not _opus.is_loaded():
+        _opus.load_opus(_opus_path)
+except Exception as _e:
+    print(f"Opus load skipped/failed: {type(_e).__name__}: {_e}")
+
 from chat import _ffmpeg_exe
 from stt_service import transcribe
 from tts_service import synthesize

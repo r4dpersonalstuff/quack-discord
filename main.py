@@ -3547,6 +3547,7 @@ async def teacher_join(interaction: discord.Interaction):
     if not interaction.user.voice or not interaction.user.voice.channel:
         return await interaction.response.send_message("Join a voice channel first.", ephemeral=True)
     channel = interaction.user.voice.channel
+    await interaction.response.defer(ephemeral=True, thinking=True)
     async def on_utterance(user, text):
         if rds_instructor._state(channel.id).get("quiz"):
             reply = await rds_quiz.answer_quiz(channel.id, user, text)
@@ -3561,9 +3562,9 @@ async def teacher_join(interaction: discord.Interaction):
             pass
     try:
         await rds_voice.join(channel, on_utterance)
-        await interaction.response.send_message(f"Joined {channel.mention}.", ephemeral=True)
+        await interaction.followup.send(f"Joined {channel.mention}.", ephemeral=True)
     except Exception as e:
-        await interaction.response.send_message(f"Failed to join: {e}", ephemeral=True)
+        await interaction.followup.send(f"Failed to join: {e}", ephemeral=True)
 
 
 @bot.tree.command(name="teacher_leave", description="Make the RDS AI Instructor leave the voice channel")
@@ -3571,11 +3572,12 @@ async def teacher_join(interaction: discord.Interaction):
 async def teacher_leave(interaction: discord.Interaction):
     if not interaction.guild:
         return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
     ok = await rds_voice.leave(interaction.guild.id)
     if ok:
-        await interaction.response.send_message("Left the voice channel.", ephemeral=True)
+        await interaction.followup.send("Left the voice channel.", ephemeral=True)
     else:
-        await interaction.response.send_message("Not in a voice channel.", ephemeral=True)
+        await interaction.followup.send("Not in a voice channel.", ephemeral=True)
 
 
 @bot.tree.command(name="teacher_ask", description="Ask the RDS AI Instructor a question")
