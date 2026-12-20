@@ -1081,7 +1081,13 @@ class SayPanelView(discord.ui.View):
 
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Channels to send the message to",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            channel_types=[
+                discord.ChannelType.text,
+                discord.ChannelType.news,
+                discord.ChannelType.public_thread,
+                discord.ChannelType.private_thread,
+                discord.ChannelType.news_thread,
+            ],
             default_values=[discord.Object(id=default_channel_id)],
             max_values=25,
             row=0,
@@ -1168,7 +1174,7 @@ class SayPanelView(discord.ui.View):
         sent = []
         failed = []
         for cid in self.channel_ids:
-            channel = interaction.guild.get_channel(cid)
+            channel = interaction.guild.get_channel_or_thread(cid)
             if channel is None:
                 try:
                     channel = await interaction.guild.fetch_channel(cid)

@@ -242,18 +242,19 @@ async def _resolve_channels(message: discord.Message, refs) -> tuple[list, list[
     for cid, name in refs:
         channel = None
         if cid:
-            channel = message.guild.get_channel(int(cid))
+            channel = message.guild.get_channel_or_thread(int(cid))
             if channel is None:
                 try:
                     channel = await message.guild.fetch_channel(int(cid))
                 except Exception:
                     channel = None
         else:
-            for ch in message.guild.channels:
-                if isinstance(ch, (discord.TextChannel, discord.TextChannel)) and ch.name.lower() == name.lower():
+            candidates = list(message.guild.channels) + list(getattr(message.guild, "threads", []) or [])
+            for ch in candidates:
+                if isinstance(ch, (discord.TextChannel, discord.Thread)) and ch.name.lower() == name.lower():
                     channel = ch
                     break
-        if channel is None or not isinstance(channel, (discord.TextChannel, discord.TextChannel)):
+        if channel is None or not isinstance(channel, (discord.TextChannel, discord.Thread)):
             missing.append(f"#{name}" if name else f"<#{cid}>")
             continue
         if channel not in channels:
