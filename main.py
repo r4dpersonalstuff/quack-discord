@@ -22,7 +22,9 @@ from market import (
     migrate_market_db, run_market_expiry, send_my_posts, send_market_search, format_market_limits,
     LISTING_TYPES, ContactPosterView, market_skill_names,
     MarketSetupPanelView,
-    DEFAULT_COOLDOWN_HOURS, DEFAULT_MAX_ACTIVE_POSTS, DEFAULT_EXPIRY_DAYS
+    DEFAULT_COOLDOWN_HOURS, DEFAULT_MAX_ACTIVE_POSTS, DEFAULT_EXPIRY_DAYS,
+    get_market_role_overrides, get_market_role_override, set_market_role_override,
+    remove_market_role_override,
 )
 from economy import (
     migrate_economy_db, send_balance, send_daily, send_work, send_pay, send_leaderboard,
@@ -2275,7 +2277,9 @@ class MarketLimitsPanelView(OwnerPanelView):
         text = "\n".join(lines)
         text += (
             "\n\nA value of **0** turns that limit off. "
-            "Press **Change Limits** to edit all three values at once."
+            "Press **Change Limits** to edit all three values at once. "
+            "These defaults apply to every member who has no role override. "
+            "Use `/market_role_limits` to set different limits for a role."
         )
         if self.confirm_reset:
             text += "\n\n**Press Confirm reset again to restore the default values.**"
@@ -2324,6 +2328,191 @@ class MarketLimitsPanelView(OwnerPanelView):
 @staff_only()
 async def market_limits_command(interaction: discord.Interaction):
     view = MarketLimitsPanelView(interaction.user.id)
+    await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
+
+
+# MARKETPLACE ROLE LIMITS PANEL
+def format_role_limit_value(spec: dict, value) -> str:
+    if value is None:
+        return f"Server default ({get_market_limit_value(spec)} {spec['unit']})"
+    if value == 0:
+        return "**Off** (0)"
+    return f"**{value} {spec['unit']}**"
+
+
+def format_role_limit_change(spec: dict, value) -> str:
+    if value is None:
+        return f"Server default (`{get_market_limit_value(spec)}` {spec['unit']})"
+    if value == 0:
+        return "Off (0)"
+    return f"`{value}` {spec['unit']}"
+
+
+class MarketRoleLimitModal(discord.ui.Modal, title="Marketplace limits for this role"):
+    def __init__(self, panel: "MarketRoleLimitsPanelView"):
+        super().__init__(timeout=600)
+        self.panel = panel
+        current = panel.current_override_values()
+        self.inputs = []
+        for spec, value in zip(MARKET_LIMIT_FIELDS, current):
+            field = discord.ui.TextInput(
+                label=spec["field"],
+                placeholder=f"Empty = server default ({get_market_limit_value(spec)}). 0 = off.",
+                default="" if value is None else str(value),
+                required=False,
+                max_length=5,
+            )
+            self.inputs.append(field)
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        new_values = []
+        for spec, field in zip(MARKET_LIMIT_FIELDS, self.inputs):
+            text = field.value.strip()
+            if not text:
+                new_values.append(None)
+                continue
+            if not text.isdigit() or int(text) > spec["max"]:
+                return await interaction.response.send_message(
+                    f"**{spec['field']}** must be a whole number from 0 to {spec['max']}, or empty.",
+                    ephemeral=True
+                )
+            new_values.append(int(text))
+
+        before = self.panel.current_override_values()
+        if all(value is None for value in new_values):
+            remove_market_role_override(self.panel.role_id)
+        else:
+            set_market_role_override(self.panel.role_id, self.panel.guild_id, *new_values)
+        changes = []
+        for spec, old, new in zip(MARKET_LIMIT_FIELDS, before, new_values):
+            if old == new:
+                continue
+            changes.append(
+                (spec["label"], f"{format_role_limit_change(spec, old)} → {format_role_limit_change(spec, new)}")
+            )
+        if changes:
+            await log_setting_change(
+                interaction, "Marketplace role limits changed",
+                [("Role", f"<@&{self.panel.role_id}>")] + changes
+            )
+
+        self.panel.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
+
+
+class MarketRoleLimitsPanelView(OwnerPanelView):
+    """Private panel for marketplace limits that apply to one role."""
+
+    panel_title = "🛒 Marketplace role limits"
+
+    def __init__(self, author_id: int, guild: discord.Guild):
+        super().__init__(author_id, close_row=2)
+        self.guild = guild
+        self.guild_id = guild.id
+        self.role_id = None
+        self.role_select = discord.ui.RoleSelect(placeholder="Pick a role to set limits", row=0)
+        self.role_select.callback = self.pick_role
+        self.add_item(self.role_select)
+        self.refresh_buttons()
+
+    def current_override_values(self):
+        if not self.role_id:
+            return (None, None, None)
+        row = get_market_role_override(self.role_id)
+        return row[1:] if row else (None, None, None)
+
+    def role_limits_lines(self, role_id: int) -> str:
+        row = get_market_role_override(role_id)
+        values = row[1:] if row else (None, None, None)
+        return "\n".join(
+            f"- {spec['label']}: {format_role_limit_value(spec, value)}"
+            for spec, value in zip(MARKET_LIMIT_FIELDS, values)
+        )
+
+    def overrides_summary(self) -> str:
+        overrides = get_market_role_overrides(self.guild_id)
+        if not overrides:
+            return "No role limits yet."
+        lines = []
+        for role_id, cooldown, max_active, expiry in overrides:
+            role = self.guild.get_role(role_id)
+            name = role.mention if role else f"Deleted role (`{role_id}`)"
+            parts = []
+            for spec, value in zip(MARKET_LIMIT_FIELDS, (cooldown, max_active, expiry)):
+                if value is None:
+                    continue
+                parts.append("Off" if value == 0 else f"{value} {spec['unit']}")
+            lines.append(f"- {name}: " + (", ".join(parts) if parts else "Server default"))
+        return "\n".join(lines)
+
+    def panel_embed(self) -> discord.Embed:
+        default_lines = "\n".join(
+            f"- {spec['label']}: {format_market_limit(spec)}" for spec in MARKET_LIMIT_FIELDS
+        )
+        if self.role_id:
+            role = self.guild.get_role(self.role_id)
+            selected = role.mention if role else f"`{self.role_id}`"
+            selected_text = (
+                f"**Selected role:** {selected}\n"
+                f"{self.role_limits_lines(self.role_id)}\n\n"
+                "Press **Edit Limits** to change this role. Leave a field empty to use the server default. "
+                "Set a value to `0` to turn that limit off for this role."
+            )
+        else:
+            selected_text = "Pick a role below to view or edit its limits."
+        text = (
+            f"**Server defaults** (change with `/market_limits`)\n{default_lines}\n\n"
+            f"**Role limits in this server**\n{self.overrides_summary()}\n\n"
+            f"{selected_text}\n\n"
+            "If a member has more than one role with limits, the highest role in the server role list wins."
+        )
+        embed = discord.Embed(
+            title=self.panel_title,
+            description=text,
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(
+            text="Only this moderator can use this panel. Every change is sent to the mod-log channel."
+        )
+        return embed
+
+    def refresh_buttons(self):
+        self.edit_button.disabled = not self.role_id
+        self.remove_button.disabled = not self.role_id or get_market_role_override(self.role_id) is None
+
+    async def pick_role(self, interaction: discord.Interaction):
+        self.role_id = int(self.role_select.values[0].id)
+        self.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+    @discord.ui.button(label="Edit Limits", style=discord.ButtonStyle.primary, row=1)
+    async def edit_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.role_id:
+            return await interaction.response.send_message("Pick a role first.", ephemeral=True)
+        await interaction.response.send_modal(MarketRoleLimitModal(self))
+
+    @discord.ui.button(label="Remove Role Limits", style=discord.ButtonStyle.danger, row=1)
+    async def remove_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.role_id:
+            return await interaction.response.send_message("Pick a role first.", ephemeral=True)
+        if get_market_role_override(self.role_id) is None:
+            return await interaction.response.send_message(
+                "This role has no limits to remove.", ephemeral=True
+            )
+        remove_market_role_override(self.role_id)
+        await log_setting_change(
+            interaction, "Marketplace role limits removed",
+            [("Role", f"<@&{self.role_id}> now uses the server defaults again.")]
+        )
+        self.refresh_buttons()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
+
+@bot.tree.command(name="market_role_limits", description="Open the panel for marketplace limits per role")
+@staff_only()
+async def market_role_limits_command(interaction: discord.Interaction):
+    view = MarketRoleLimitsPanelView(interaction.user.id, interaction.guild)
     await interaction.response.send_message(embed=view.panel_embed(), view=view, ephemeral=True)
 
 

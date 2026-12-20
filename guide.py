@@ -8,6 +8,16 @@ CURRENCY_EMOJI = "🅱️"
 # Setiap push/update: tambahkan entri baru di urutan PALING ATAS daftar ini.
 UPDATES = [
     {
+        "version": "2026-12-20",
+        "title": "Marketplace limits for each role",
+        "items": [
+            "**`/market_role_limits`** is a new private panel (Manage Messages). Pick a role, then press **Edit Limits** to set the cooldown between listings, the max pending + live listings and the listing lifetime for that role.",
+            "A field left empty uses the server default from `/market_limits`. Set a value to `0` to turn that limit off for the role. **Remove Role Limits** makes the role use the server defaults again.",
+            "Example: the server cooldown is 24 hours. Give the VIP role a cooldown of 12 hours, and members with VIP can post again after 12 hours.",
+            "If a member has more than one role with limits, the highest role in the server role list wins. Every change is copied to the mod-log channel.",
+        ],
+    },
+    {
         "version": "2026-12-15",
         "title": "A full Marketplace guide",
         "items": [
@@ -308,7 +318,13 @@ def _page_contents():
             "24 hours, maximum 8,760), the maximum pending + live listings per user (default 3, maximum 100) and "
             "the lifetime of a live listing (default 14 days, maximum 3,650). Set a value to `0` to turn that "
             "limit off. **Reset to Defaults** asks once, then restores 24 hours, 3 listings and 14 days.\n"
-            "4. `/settings` — a private panel with the channel of each setting, **Clear Setting**, the posting "
+            "4. `/market_role_limits` — a private panel for limits that apply to one role, for example a VIP "
+            "role with a 12 hour cooldown while the server default is 24 hours. Pick a role, then press "
+            "**Edit Limits** to set the cooldown, max pending + live listings and listing lifetime for that "
+            "role. Leave a field empty to use the server default; set `0` to turn that limit off. **Remove "
+            "Role Limits** makes the role use the server defaults again. If a member has more than one role "
+            "with limits, the highest role in the server role list wins.\n"
+            "5. `/settings` — a private panel with the channel of each setting, **Clear Setting**, the posting "
             "limits, the economy values and a button for the limits panel. Changes are copied to the mod-log "
             "channel.\n\n"
             "**Review**\n"
@@ -331,7 +347,9 @@ def _page_contents():
             "**Expiry**\n"
             "The bot checks live listings at a regular interval. It sends a reminder DM 2 days before a listing "
             "expires. When the listing expires, the bot deletes the public post and sends the author a DM. "
-            "Authors renew a listing from `/mypost`. Set the expiry to `0` to turn expiry off.",
+            "Authors renew a listing from `/mypost`. Set the expiry to `0` to turn expiry off. When a role "
+            "sets its own listing lifetime with `/market_role_limits`, the bot uses that lifetime for the "
+            "listings of members with that role.",
         ),
         (
             "🧩 Roles, automation & announcements",
@@ -454,6 +472,7 @@ def _page_contents():
             "`/settings` — panel to change a channel setting, clear a lock or open the posting limits\n"
             "`/set_channel` — panel for the channel of each setting, with **Clear Setting**\n"
             "`/market_limits` — panel for the posting cooldown, max active posts and listing expiry\n"
+            "`/market_role_limits` — panel for marketplace limits that apply to one role\n"
             "`/trivia` — open the trivia event panel (moderator)\n"
             "`/welcome` — set the welcome message for new members\n"
             "`/goodbye` — set the goodbye message for members who leave\n"
