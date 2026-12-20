@@ -172,7 +172,7 @@ def _page_contents():
             "pick the channel, **Add Message**, **Change Interval**, and edit or delete messages from the dropdowns. "
             "The panel shows the next post time. `/set_auto_interval`, `/list_auto_msgs` and `/delete_auto_msg` also work.\n\n"
             "**Announcements**\n"
-            "- `/say` (Manage Messages) — pick channels, write a message and send it as a plain message or an embed.\n"
+            "- `/say` (Manage Messages) — pick channels, write a message and send it as a plain message or an embed. Add an image with the `image` option or an image URL.\n"
             "- `/devlog <version> <title> <changes> <channel>` (Manage Messages) — post a formatted update announcement.\n"
             "- `/bot_actions_access [member] [remove]` (Manage Messages) — let a member ask the bot to run text tasks such as "
             "`RaDS, say \"Hello\" in #general`.\n\n"

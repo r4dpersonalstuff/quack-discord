@@ -4,13 +4,20 @@ When a moderator talks to the bot, they can ask it to do tasks such as:
     RaDS, say "What do you mean" in #general
     RaDS, embed "Server update" title "News" in #announcements
 
+An attached image, an image on the replied-to message, or `image <url>` in the
+text is sent with the message. In an embed, the image shows inside the card.
+
 Only members with Manage Messages can use these actions, plus any member
 a moderator adds with /bot_actions_access.
 """
+import io
 import json
+import os
 import re
 import sqlite3
+from urllib.parse import unquote, urlparse
 
+import aiohttp
 import discord
 
 from market import DB_NAME
@@ -30,6 +37,78 @@ _QUOTE_PAIRS = {'"': '"', "\u201c": "\u201d", "\u201d": "\u201d", "'": "'", "\u2
 _CHANNEL_RE = re.compile(r"<#(\d+)>|#([A-Za-z0-9_\-]+)")
 _TARGET_RE = re.compile(r"\s+(?:in|to|ke|di)\s+(?=(?:<#\d+>|#[\w-]+))", re.I)
 _TITLE_RE = re.compile(r"\btitle\s+([\"\u201c'\u2018])(.+?)\1", re.I)
+_IMAGE_URL_RE = re.compile(r"\b(?:image|img|gambar)\s+(https?://\S+)", re.I)
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+# ========== IMAGES ==========
+
+def _sniff_image_ext(raw: bytes) -> str | None:
+    """Return the file extension when the bytes are a PNG, JPEG, GIF or WebP image."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def make_image_filename(raw: bytes, preferred: str = "") -> str | None:
+    """Return a safe filename for image bytes, or None when the bytes are not an image."""
+    ext = _sniff_image_ext(raw)
+    if ext is None:
+        return None
+    name = os.path.basename(preferred or "")
+    if name.lower().endswith(_IMAGE_EXTS):
+        return name
+    return "image" + ext
+
+
+async def fetch_image(url: str, filename: str = ""):
+    """Download an image URL. Return (bytes, filename), or None if it is not a usable image."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                raw = await resp.read()
+    except Exception as e:
+        print(f"Image download failed: {e}")
+        return None
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        return None
+    if not filename:
+        filename = os.path.basename(unquote(urlparse(url).path))
+    name = make_image_filename(raw, filename)
+    if name is None:
+        return None
+    return raw, name
+
+
+async def message_images(message: discord.Message) -> list[tuple[str, str]]:
+    """Return (url, filename) for image attachments on a message and on the message it replies to."""
+    import chat
+    sources = [message]
+    ref = getattr(message, "reference", None)
+    if ref is not None and getattr(ref, "message_id", None):
+        resolved = getattr(ref, "resolved", None)
+        if resolved is None:
+            try:
+                resolved = await message.channel.fetch_message(ref.message_id)
+            except Exception:
+                resolved = None
+        if resolved is not None:
+            sources.append(resolved)
+    out = []
+    for src in sources:
+        for att in chat.image_attachments(src):
+            out.append((att.url, att.filename))
+    return out
 
 
 # ========== ACCESS LIST ==========
@@ -197,6 +276,12 @@ def parse_action(text: str):
     if not content:
         return None
 
+    image_url = None
+    im = _IMAGE_URL_RE.search(tail)
+    if im:
+        image_url = im.group(1).rstrip(".,)")
+        tail = (tail[:im.start()] + " " + tail[im.end():]).strip()
+
     title = None
     if kind == "embed":
         tm = _TITLE_RE.search(tail)
@@ -212,6 +297,7 @@ def parse_action(text: str):
         "kind": kind,
         "content": content,
         "title": title,
+        "image_url": image_url,
         "channels": refs,  # list of (id or "", name or "")
     }
 
@@ -289,9 +375,18 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
         )
         return True
 
+    sources = [(action["image_url"], "")] if action["image_url"] else await message_images(message)
+    image_data = []
+    for url, filename in sources[:MAX_IMAGES]:
+        got = await fetch_image(url, filename)
+        if got:
+            image_data.append(got)
+    image_failed = bool(sources) and not image_data
+
     sent = []
     failed = []
     for channel in channels:
+        files = [discord.File(io.BytesIO(raw), filename=name) for raw, name in image_data]
         try:
             if action["kind"] == "embed":
                 embed = discord.Embed(
@@ -301,10 +396,16 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
                     timestamp=discord.utils.utcnow(),
                 )
                 embed.set_footer(text=f"Posted by {message.author.display_name}")
-                await channel.send(embed=embed)
+                if files:
+                    embed.set_image(url=f"attachment://{files[0].filename}")
+                await channel.send(embed=embed, files=files)
             else:
-                for part in _split_text(action["content"]):
-                    await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+                parts = _split_text(action["content"])
+                for i, part in enumerate(parts):
+                    if i == 0 and files:
+                        await channel.send(part, files=files, allowed_mentions=discord.AllowedMentions.none())
+                    else:
+                        await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
             sent.append(channel.mention)
         except discord.Forbidden:
             failed.append(f"{channel.mention} (no permission)")
@@ -314,7 +415,11 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
     notes = []
     if sent:
         kind = "embed" if action["kind"] == "embed" else "message"
+        if image_data:
+            kind += " with image"
         notes.append(f"Sent the {kind} to {', '.join(sent)}.")
+    if image_failed:
+        notes.append("The image could not be loaded. Use a PNG, JPEG, GIF or WebP image.")
     if failed:
         notes.append("Failed in: " + "; ".join(failed))
     if missing:

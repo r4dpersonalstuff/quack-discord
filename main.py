@@ -1,3 +1,4 @@
+import io
 import os
 import training_data
 import random
@@ -39,6 +40,7 @@ from guide import send_help
 from actions import (
     get_allowed_users, allow_user, revoke_user,
     get_event_reference, set_event_reference, clear_event_reference,
+    fetch_image, make_image_filename, MAX_IMAGE_BYTES,
 )
 import audit
 import automod
@@ -1008,6 +1010,15 @@ class SayContentModal(discord.ui.Modal, title="Write your message"):
         )
         self.add_item(self.message_input)
 
+        self.image_input = discord.ui.TextInput(
+            label="Image URL (optional)",
+            placeholder="https://... (leave empty if not using an image)",
+            default=panel.image_url or None,
+            required=False,
+            max_length=1000,
+        )
+        self.add_item(self.image_input)
+
         # Title dan color hanya muncul untuk type embed, dan keduanya opsional.
         self.title_input = None
         self.color_input = None
@@ -1046,6 +1057,7 @@ class SayContentModal(discord.ui.Modal, title="Write your message"):
                 )
             self.panel.embed_color = color_text
 
+        self.panel.image_url = self.image_input.value.strip()
         self.panel.message = content
         await interaction.response.edit_message(embed=self.panel.panel_embed(), view=self.panel)
 
@@ -1070,7 +1082,7 @@ def _split_say_text(text: str, limit: int = 2000) -> list[str]:
 
 
 class SayPanelView(discord.ui.View):
-    def __init__(self, author_id: int, default_channel_id: int):
+    def __init__(self, author_id: int, default_channel_id: int, image=None):
         super().__init__(timeout=600)
         self.author_id = author_id
         self.channel_ids = [default_channel_id]
@@ -1078,6 +1090,8 @@ class SayPanelView(discord.ui.View):
         self.message_type = SAY_TYPE_PLAIN
         self.embed_title = ""
         self.embed_color = ""
+        self.image = image
+        self.image_url = ""
 
         self.channel_select = discord.ui.ChannelSelect(
             placeholder="Channels to send the message to",
@@ -1125,6 +1139,8 @@ class SayPanelView(discord.ui.View):
         if self.message_type == SAY_TYPE_EMBED:
             lines.append(f"**Title:** {self.embed_title or '*none*'}")
             lines.append(f"**Color:** `#{self.resolve_color():06X}`")
+        image_text = self.image.filename if self.image is not None else self.image_url
+        lines.append(f"**Image:** {image_text or '*none*'}")
         lines.append(f"**Message:** {preview if preview else '*not written yet*'}")
         lines.append("")
         lines.append(
@@ -1171,6 +1187,32 @@ class SayPanelView(discord.ui.View):
             )
 
         await interaction.response.defer()
+
+        image_raw = None
+        image_name = None
+        image_failed = False
+        if self.image is not None:
+            try:
+                data = await self.image.read()
+            except Exception:
+                data = None
+            if data and len(data) <= MAX_IMAGE_BYTES:
+                image_name = make_image_filename(data, self.image.filename)
+                image_raw = data if image_name else None
+            image_failed = image_raw is None
+        elif self.image_url:
+            got = await fetch_image(self.image_url)
+            if got:
+                image_raw, image_name = got
+            image_failed = image_raw is None
+        if image_failed:
+            done = discord.Embed(
+                title="Message not sent",
+                description="The image could not be loaded. Use a PNG, JPEG, GIF or WebP image.",
+                color=discord.Color.red(),
+            )
+            return await interaction.edit_original_response(embed=done, view=None)
+
         sent = []
         failed = []
         for cid in self.channel_ids:
@@ -1183,10 +1225,16 @@ class SayPanelView(discord.ui.View):
             if channel is None:
                 failed.append(f"<#{cid}> (channel no longer exists)")
                 continue
+            files = []
+            if image_raw:
+                files.append(discord.File(io.BytesIO(image_raw), filename=image_name))
             try:
                 if self.message_type == SAY_TYPE_PLAIN:
-                    for part in _split_say_text(self.message):
-                        await channel.send(part)
+                    for i, part in enumerate(_split_say_text(self.message)):
+                        if i == 0 and files:
+                            await channel.send(part, files=files)
+                        else:
+                            await channel.send(part)
                 else:
                     embed = discord.Embed(
                         title=self.embed_title or None,
@@ -1195,7 +1243,9 @@ class SayPanelView(discord.ui.View):
                         timestamp=discord.utils.utcnow(),
                     )
                     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
-                    await channel.send(embed=embed)
+                    if files:
+                        embed.set_image(url=f"attachment://{image_name}")
+                    await channel.send(embed=embed, files=files)
                 sent.append(channel.mention)
             except discord.Forbidden:
                 failed.append(f"{channel.mention} (no permission)")
@@ -1230,8 +1280,9 @@ class SayPanelView(discord.ui.View):
 
 @bot.tree.command(name="say", description="Open a panel to send a custom message to one or more channels")
 @staff_only()
-async def say_custom(interaction: discord.Interaction):
-    view = SayPanelView(interaction.user.id, interaction.channel.id)
+@app_commands.describe(image="Image to attach to the message (optional)")
+async def say_custom(interaction: discord.Interaction, image: discord.Attachment = None):
+    view = SayPanelView(interaction.user.id, interaction.channel.id, image=image)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
