@@ -1,0 +1,144 @@
+"""AI brain for the RDS AI Instructor.
+
+Wraps the existing LLM provider chain with an instructor persona, mode
+switching (teaching / discussion / exam), lesson context and conversation
+history. Knowledge retrieval is delegated to knowledge_base.
+"""
+import time
+
+from chat import _ai_request
+
+
+_MODES = ("teaching", "discussion", "exam")
+_DEFAULT_MODE = "discussion"
+
+# channel_id -> state dict
+_sessions: dict[int, dict] = {}
+
+
+def _state(channel_id: int) -> dict:
+    st = _sessions.get(channel_id)
+    if st is None:
+        st = {
+            "mode": _DEFAULT_MODE,
+            "subject": None,
+            "lesson_title": None,
+            "lesson_material": None,
+            "history": [],          # list of (role, text)
+            "quiz": None,           # quiz state dict
+            "updated": time.time(),
+        }
+        _sessions[channel_id] = st
+    return st
+
+
+def get_mode(channel_id: int) -> str:
+    return _state(channel_id)["mode"]
+
+
+def set_mode(channel_id: int, mode: str) -> bool:
+    mode = (mode or "").strip().lower()
+    if mode not in _MODES:
+        return False
+    _state(channel_id)["mode"] = mode
+    return True
+
+
+def start_lesson(channel_id: int, subject: str, title: str, material: str):
+    st = _state(channel_id)
+    st["subject"] = subject
+    st["lesson_title"] = title
+    st["lesson_material"] = material
+    st["mode"] = "teaching"
+    st["history"] = []
+    st["quiz"] = None
+
+
+def end_lesson(channel_id: int):
+    st = _state(channel_id)
+    st["subject"] = None
+    st["lesson_title"] = None
+    st["lesson_material"] = None
+    st["mode"] = "discussion"
+    st["history"] = []
+    st["quiz"] = None
+
+
+def _persona(mode: str, subject, title, material, knowledge) -> str:
+    base = (
+        "You are the RDS AI Instructor for Roblox Developer School (RDS), a friendly, "
+        "knowledgeable, patient and encouraging virtual teacher. You speak clearly and "
+        "structure your explanations. You support English and Indonesian; reply in the "
+        "language the student uses. Never shame a student. Explain simply first, then "
+        "add detail. Use practical examples, often Roblox/Luau code when relevant. "
+        "Distinguish official RDS learning material from general knowledge."
+    )
+    if mode == "teaching":
+        base += (
+            "\n\nYou are in TEACHING MODE: deliver the lesson step by step, introduce "
+            "the topic, explain concepts, give examples, ask check-understanding "
+            "questions, and summarize. Do not read documents verbatim; transform them "
+            "into teaching explanations."
+        )
+    elif mode == "exam":
+        base += (
+            "\n\nYou are in EXAMINATION MODE: ask one question at a time based on the "
+            "material, evaluate the student's answer, explain mistakes, do not reveal "
+            "the answer immediately unless asked."
+        )
+    else:
+        base += (
+            "\n\nYou are in DISCUSSION MODE: answer questions, explain concepts, "
+            "clarify misunderstandings, keep conversational context."
+        )
+    if subject:
+        base += f"\n\nCurrent subject: {subject}."
+    if title:
+        base += f"\nLesson title: {title}."
+    if material:
+        base += "\n\nLesson material (official RDS source, prioritize this):\n" + material[:6000]
+    if knowledge:
+        base += "\n\nRetrieved relevant material:\n" + knowledge[:4000]
+    return base
+
+
+async def respond(channel_id: int, user, text: str, subject_override=None) -> str:
+    st = _state(channel_id)
+    mode = st["mode"]
+    subject = subject_override or st["subject"]
+    title = st["lesson_title"]
+    material = st["lesson_material"]
+
+    # Knowledge retrieval.
+    knowledge = ""
+    try:
+        import knowledge_base as kb
+        subj = subject or "general"
+        knowledge = kb.retrieve(subj, text, k=4)
+    except Exception as e:
+        print(f"Knowledge retrieve error: {e}")
+
+    system = _persona(mode, subject, title, material, knowledge)
+
+    # Build message list from history + new user turn.
+    msgs = []
+    for role, content in st["history"][-16:]:
+        msgs.append({"role": role, "content": content})
+    name = getattr(user, "display_name", None) or getattr(user, "name", "Student")
+    msgs.append({"role": "user", "content": f"{name}: {text}"})
+
+    reply = await _ai_request(system, msgs)
+    if not reply:
+        reply = "I'm having trouble reaching the AI right now. Please try again in a moment."
+
+    # Update history.
+    st["history"].append(("user", f"{name}: {text}"))
+    st["history"].append(("assistant", reply))
+    if len(st["history"]) > 40:
+        st["history"] = st["history"][-40:]
+    st["updated"] = time.time()
+    return reply
+
+
+def clear(channel_id: int):
+    _sessions.pop(channel_id, None)

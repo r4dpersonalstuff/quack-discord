@@ -1,4 +1,7 @@
-discord.py
+discord.py[voice]
 Pillow
 aiohttp
 imageio-ffmpeg
+PyNaCl
+discord-ext-voice-recv
+edge-tts

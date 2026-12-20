@@ -78,6 +78,13 @@ from ranking import (
     get_track_questions, get_tier, expire_stale_applications,
 )
 
+# RDS AI Instructor modules
+import instructor as rds_instructor
+import knowledge_base as rds_kb
+import lesson_manager as rds_lessons
+import quiz_manager as rds_quiz
+import voice_manager as rds_voice_mod
+
 intents = discord.Intents.default()
 intents.message_content = True
 # Dibutuhkan agar welcome message bisa dikirim saat ada member baru masuk.
@@ -85,6 +92,9 @@ intents.members = True
 # Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+# RDS AI Instructor voice manager
+rds_voice = rds_voice_mod.VoiceManager(bot)
 
 
 def migrate_levels_db(cursor):
@@ -3529,6 +3539,226 @@ async def market_role_limits_command(interaction: discord.Interaction):
 
 
 # BOT EVENTS
+@bot.tree.command(name="teacher_join", description="Make the RDS AI Instructor join your voice channel")
+@staff_only()
+async def teacher_join(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        return await interaction.response.send_message("Join a voice channel first.", ephemeral=True)
+    channel = interaction.user.voice.channel
+    async def on_utterance(user, text):
+        if rds_instructor._state(channel.id).get("quiz"):
+            reply = await rds_quiz.answer_quiz(channel.id, user, text)
+        else:
+            reply = await rds_instructor.respond(channel.id, user, text)
+        session = rds_voice.get(interaction.guild.id)
+        if session:
+            await session.speak(reply, "en")
+        try:
+            await channel.send(f"**{getattr(user,'display_name',user)}:** {text}\n**Instructor:** {reply}")
+        except Exception:
+            pass
+    try:
+        await rds_voice.join(channel, on_utterance)
+        await interaction.response.send_message(f"Joined {channel.mention}.", ephemeral=True)
+    except Exception as e:
+        await interaction.response.send_message(f"Failed to join: {e}", ephemeral=True)
+
+
+@bot.tree.command(name="teacher_leave", description="Make the RDS AI Instructor leave the voice channel")
+@staff_only()
+async def teacher_leave(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    ok = await rds_voice.leave(interaction.guild.id)
+    if ok:
+        await interaction.response.send_message("Left the voice channel.", ephemeral=True)
+    else:
+        await interaction.response.send_message("Not in a voice channel.", ephemeral=True)
+
+
+@bot.tree.command(name="teacher_ask", description="Ask the RDS AI Instructor a question")
+@discord.app_commands.describe(question="Your question")
+async def teacher_ask(interaction: discord.Interaction, question: str):
+    await interaction.response.defer()
+    channel_id = interaction.channel.id
+    reply = await rds_instructor.respond(channel_id, interaction.user, question)
+    try:
+        await interaction.followup.send(reply)
+    except Exception as e:
+        await interaction.followup.send(f"Error: {e}")
+
+
+@bot.tree.command(name="teacher_mode", description="Change the AI Instructor mode")
+@discord.app_commands.describe(mode="teaching, discussion, or exam")
+@staff_only()
+async def teacher_mode(interaction: discord.Interaction, mode: str):
+    ok = rds_instructor.set_mode(interaction.channel.id, mode)
+    if ok:
+        await interaction.response.send_message(f"Mode set to **{mode}**.", ephemeral=True)
+    else:
+        await interaction.response.send_message("Invalid mode. Use: teaching, discussion, exam.", ephemeral=True)
+
+
+@bot.tree.command(name="teacher_status", description="Show RDS AI Instructor status")
+async def teacher_status(interaction: discord.Interaction):
+    mode = rds_instructor.get_mode(interaction.channel.id)
+    session = rds_voice.get(interaction.guild.id) if interaction.guild else None
+    in_voice = bool(session and session.vc and session.vc.is_connected())
+    embed = discord.Embed(title="RDS AI Instructor Status", color=discord.Color.blurple())
+    embed.add_field(name="Mode", value=mode, inline=True)
+    embed.add_field(name="In voice", value="Yes" if in_voice else "No", inline=True)
+    embed.add_field(name="AI enabled", value="Yes" if __import__("chat").AI_ENABLED else "No", inline=True)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(name="class_start", description="Start an RDS AI Instructor class session")
+@discord.app_commands.describe(subject="Subject name", material_id="Optional material ID from /material list", title="Lesson title")
+@staff_only()
+async def class_start(interaction: discord.Interaction, subject: str, material_id: int = 0, title: str = ""):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        return await interaction.response.send_message("Join a voice channel first so the class has a room.", ephemeral=True)
+    channel = interaction.user.voice.channel
+    material_text = ""
+    if material_id:
+        m = rds_kb.get_material(material_id)
+        if m:
+            material_text = m["content"]
+            subject = subject or m["subject"]
+    lesson_title = title or subject
+    rds_instructor.start_lesson(channel.id, subject, lesson_title, material_text)
+    rds_lessons.record_attendance(interaction.guild.id, channel.id, interaction.user.id)
+    async def on_utterance(user, text):
+        if rds_instructor._state(channel.id).get("quiz"):
+            reply = await rds_quiz.answer_quiz(channel.id, user, text)
+        else:
+            reply = await rds_instructor.respond(channel.id, user, text)
+        session = rds_voice.get(interaction.guild.id)
+        if session:
+            await session.speak(reply, "en")
+        try:
+            await channel.send(f"**{getattr(user,'display_name',user)}:** {text}\n**Instructor:** {reply}")
+        except Exception:
+            pass
+    try:
+        await rds_voice.join(channel, on_utterance)
+    except Exception as e:
+        await interaction.response.send_message(f"Could not join voice: {e}", ephemeral=True)
+        return
+    intro = await rds_instructor.respond(channel.id, interaction.user,
+        f"Please introduce today's lesson on {subject} and greet the class.")
+    session = rds_voice.get(interaction.guild.id)
+    if session:
+        await session.speak(intro, "en")
+    await interaction.response.send_message(
+        f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}", ephemeral=True
+    )
+
+
+@bot.tree.command(name="class_end", description="End the current RDS class session")
+@staff_only()
+async def class_end(interaction: discord.Interaction):
+    if interaction.channel and interaction.channel.id in rds_instructor._sessions:
+        summary = await rds_instructor.respond(interaction.channel.id, interaction.user,
+            "Summarize today's lesson in a few bullet points.")
+        rds_instructor.end_lesson(interaction.channel.id)
+        await rds_voice.leave(interaction.guild.id)
+        await interaction.response.send_message(f"Class ended.\n{summary}", ephemeral=True)
+    else:
+        await rds_voice.leave(interaction.guild.id)
+        await interaction.response.send_message("No active class in this channel.", ephemeral=True)
+
+
+@bot.tree.command(name="material_upload", description="Upload a learning material for the RDS AI Instructor")
+@discord.app_commands.describe(subject="Subject name", title="Material title", file="Text file (txt/md)")
+@staff_only()
+async def material_upload(interaction: discord.Interaction, subject: str, title: str, file: discord.Attachment):
+    await interaction.response.defer(ephemeral=True)
+    try:
+        data = await file.read()
+        text = data.decode("utf-8", errors="replace")
+    except Exception as e:
+        return await interaction.followup.send(f"Could not read file: {e}", ephemeral=True)
+    mid = rds_kb.add_material(subject, title, text)
+    await interaction.followup.send(f"Material uploaded (ID {mid}) for subject **{subject}**.", ephemeral=True)
+
+
+@bot.tree.command(name="material_list", description="List RDS learning materials")
+@discord.app_commands.describe(subject="Optional subject filter")
+async def material_list(interaction: discord.Interaction, subject: str = ""):
+    mats = rds_kb.list_materials(subject or None)
+    if not mats:
+        return await interaction.response.send_message("No materials found.", ephemeral=True)
+    lines = [f"`{m['id']}` [{m['subject']}] {m['title']}" for m in mats]
+    text = "\n".join(lines)
+    if len(text) > 1900:
+        text = text[:1900] + "..."
+    await interaction.response.send_message(text, ephemeral=True)
+
+
+@bot.tree.command(name="material_remove", description="Remove a learning material by ID")
+@discord.app_commands.describe(material_id="Material ID")
+@staff_only()
+async def material_remove(interaction: discord.Interaction, material_id: int):
+    ok = rds_kb.remove_material(material_id)
+    if ok:
+        await interaction.response.send_message(f"Removed material {material_id}.", ephemeral=True)
+    else:
+        await interaction.response.send_message("Material not found.", ephemeral=True)
+
+
+@bot.tree.command(name="quiz_start", description="Start a quiz in the current channel")
+@discord.app_commands.describe(subject="Subject", material_id="Optional material ID")
+@staff_only()
+async def quiz_start(interaction: discord.Interaction, subject: str, material_id: int = 0):
+    await interaction.response.defer()
+    material_text = ""
+    if material_id:
+        m = rds_kb.get_material(material_id)
+        if m:
+            material_text = m["content"]
+            subject = subject or m["subject"]
+    q = await rds_quiz.start_quiz(interaction.channel.id, subject, material_text)
+    await interaction.followup.send(q)
+
+
+@bot.tree.command(name="quiz_stop", description="Stop the current quiz")
+@staff_only()
+async def quiz_stop(interaction: discord.Interaction):
+    msg = rds_quiz.stop_quiz(interaction.channel.id)
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+@bot.tree.command(name="quiz_results", description="Show quiz results")
+async def quiz_results(interaction: discord.Interaction):
+    msg = rds_quiz.results(interaction.channel.id)
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+@bot.tree.command(name="quiz_answer", description="Submit a quiz answer")
+@discord.app_commands.describe(answer="Your answer")
+async def quiz_answer(interaction: discord.Interaction, answer: str):
+    await interaction.response.defer()
+    reply = await rds_quiz.answer_quiz(interaction.channel.id, interaction.user, answer)
+    await interaction.followup.send(reply)
+
+
+@bot.tree.command(name="material_assign", description="Assign a material to a subject")
+@discord.app_commands.describe(material_id="Material ID", subject="Subject name")
+@staff_only()
+async def material_assign(interaction: discord.Interaction, material_id: int, subject: str):
+    m = rds_kb.get_material(material_id)
+    if not m:
+        return await interaction.response.send_message("Material not found.", ephemeral=True)
+    # Update subject by re-inserting? Simpler: remove and re-add with new subject.
+    rds_kb.remove_material(material_id)
+    new_id = rds_kb.add_material(subject, m["title"], m["content"])
+    await interaction.response.send_message(f"Material reassigned to **{subject}** (new ID {new_id}).", ephemeral=True)
+
+
 @bot.event
 async def on_ready():
     print("===========================")
