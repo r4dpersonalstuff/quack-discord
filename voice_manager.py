@@ -130,6 +130,7 @@ class VoiceSession:
                 st["buffer"] = bytearray()
                 st["frames"] = 0
                 st["silence"] = 0
+                print(f"[voice] speech start user={getattr(user,'id',user)} rms={level:.0f}", flush=True)
             st["buffer"].extend(pcm)
             st["frames"] += 1
             st["silence"] = 0
@@ -157,6 +158,7 @@ class VoiceSession:
             print(f"Transcription error: {e}")
             text = ""
         text = (text or "").strip()
+        print(f"[voice] transcribed user={getattr(user,'id',user)}: {text!r}", flush=True)
         if not text:
             return
         try:
