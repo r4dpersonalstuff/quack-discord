@@ -1,8 +1,4 @@
-discord.py[voice]
+discord.py
 Pillow
 aiohttp
 imageio-ffmpeg
-PyNaCl
-davey>=0.1.0,<0.2.0
-discord-ext-voice-recv @ git+https://github.com/imayhaveborkedit/discord-ext-voice-recv.git@refs/pull/62/head
-edge-tts
