@@ -26,48 +26,6 @@ from chat import _ffmpeg_exe
 from stt_service import transcribe
 from tts_service import synthesize
 
-# --- Diagnostic instrumentation for DAVE receive path ---
-try:
-    import discord.ext.voice_recv.reader as _vr_reader
-    import discord.ext.voice_recv.rtp as _vr_rtp
-
-    _rtp_count = {"n": 0}
-    _orig_callback = _vr_reader.AudioReader.callback
-    def _diag_callback(self, packet_data):
-        try:
-            if not _vr_rtp.is_rtcp(packet_data):
-                _rtp_count["n"] += 1
-                if _rtp_count["n"] <= 5 or _rtp_count["n"] % 50 == 0:
-                    try:
-                        pkt = _vr_rtp.decode_rtp(packet_data)
-                        uid = self.voice_client._get_id_from_ssrc(pkt.ssrc)
-                        print(f"[voice][rtp] #{_rtp_count['n']} ssrc={pkt.ssrc} user={uid}", flush=True)
-                    except Exception as e:
-                        print(f"[voice][rtp] #{_rtp_count['n']} decode err {e}", flush=True)
-        except Exception:
-            pass
-        return _orig_callback(self, packet_data)
-    _vr_reader.AudioReader.callback = _diag_callback
-
-    _orig_dave = _vr_reader.AudioReader._dave_decrypt
-    _dave_drop_count = {"n": 0}
-    def _diag_dave(self, packet):
-        res = _orig_dave(self, packet)
-        if not res:
-            _dave_drop_count["n"] += 1
-            n = _dave_drop_count["n"]
-            if n <= 10 or n % 100 == 0:
-                try:
-                    session = getattr(self.voice_client._connection, "dave_session", None)
-                    uid = self.voice_client._get_id_from_ssrc(packet.ssrc)
-                    print(f"[voice][dave] DROP #{n} ssrc={packet.ssrc} user={uid} session_ready={getattr(session, 'ready', None)}", flush=True)
-                except Exception as e:
-                    print(f"[voice][dave] DROP #{n} err {e}", flush=True)
-        return res
-    _vr_reader.AudioReader._dave_decrypt = _diag_dave
-except Exception as _e:
-    print(f"Diag patch skipped: {type(_e).__name__}: {_e}", flush=True)
-
 # Tunable VAD parameters.
 RMS_THRESHOLD = 400          # int16 RMS above this counts as speech
 SILENCE_FRAMES_TO_END = 25   # consecutive silent chunks before utterance ends
@@ -268,18 +226,6 @@ class VoiceManager:
     def __init__(self, bot):
         self.bot = bot
         self.sessions: dict[int, VoiceSession] = {}
-        async def _diag_speaking(member, ssrc, state):
-            print(f"[voice][speak-state] member={getattr(member,'id',member)} ssrc={ssrc} state={state}", flush=True)
-        try:
-            self.bot.add_listener(_diag_speaking, "on_voice_member_speaking_state")
-        except Exception as e:
-            print(f"speak-state listener reg failed: {e}", flush=True)
-        async def _diag_connect(member):
-            print(f"[voice][client-connect] member={getattr(member,'id',member)}", flush=True)
-        try:
-            self.bot.add_listener(_diag_connect, "on_voice_member_connect")
-        except Exception as e:
-            print(f"connect listener reg failed: {e}", flush=True)
 
     def get(self, guild_id: int):
         return self.sessions.get(guild_id)
