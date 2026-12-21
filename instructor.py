@@ -56,8 +56,49 @@ MATERIAL_CHAR_LIMIT = 24000
 # channel_id -> state dict
 _sessions: dict[int, dict] = {}
 
+# Saved state so a bot restart does not lose active classes.
+_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "instructor_state.json")
+_state_loaded = False
+
+
+def _load_saved_state():
+    global _state_loaded
+    if _state_loaded:
+        return
+    _state_loaded = True
+    try:
+        if not os.path.exists(_STATE_FILE):
+            return
+        with open(_STATE_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        for key, st in raw.items():
+            if not isinstance(st, dict):
+                continue
+            st["history"] = [
+                tuple(item) for item in st.get("history", [])
+                if isinstance(item, (list, tuple)) and len(item) == 2
+            ]
+            _sessions[int(key)] = st
+    except Exception as e:
+        print(f"Instructor state load error: {e}")
+
+
+def save_state():
+    """Write all channel sessions to disk so classes survive a restart."""
+    try:
+        directory = os.path.dirname(_STATE_FILE)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp = _STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({str(k): v for k, v in _sessions.items()}, f, ensure_ascii=False)
+        os.replace(tmp, _STATE_FILE)
+    except Exception as e:
+        print(f"Instructor state save error: {e}")
+
 
 def _state(channel_id: int) -> dict:
+    _load_saved_state()
     st = _sessions.get(channel_id)
     if st is None:
         st = {
@@ -83,6 +124,7 @@ def set_mode(channel_id: int, mode: str) -> bool:
     if mode not in _MODES:
         return False
     _state(channel_id)["mode"] = mode
+    save_state()
     return True
 
 
@@ -95,6 +137,7 @@ def start_lesson(channel_id: int, subject: str, title: str, material: str):
     st["history"] = []
     st["quiz"] = None
     st["last_quiz"] = None
+    save_state()
 
 
 def end_lesson(channel_id: int):
@@ -106,6 +149,7 @@ def end_lesson(channel_id: int):
     st["history"] = []
     st["quiz"] = None
     st["last_quiz"] = None
+    save_state()
 
 
 def _persona(mode: str, subject, title, material, knowledge, web_results: str = "") -> str:
@@ -173,18 +217,25 @@ async def respond(channel_id: int, user, text: str, subject_override=None) -> st
 
     # Knowledge retrieval.
     knowledge = ""
+    knowledge_score = 0.0
+    kb = None
     try:
         import knowledge_base as kb
         subj = subject or "general"
-        knowledge = kb.retrieve(subj, text, k=4)
+        knowledge, knowledge_score = kb.retrieve_scored(subj, text, k=4)
     except Exception as e:
         print(f"Knowledge retrieve error: {e}")
 
     # Web search for up-to-date facts, like the main AI chat. Keep it efficient:
-    # only search when the question is factual and not sensitive.
+    # only search when the question is factual, not sensitive, and no built-in
+    # material already matches the question strongly.
     web_results = ""
+    strong_material = bool(
+        kb is not None and knowledge
+        and knowledge_score >= getattr(kb, "STRONG_MATCH_SCORE", float("inf"))
+    )
     try:
-        if not _is_sensitive(text) and _should_search(text):
+        if not strong_material and not _is_sensitive(text) and _should_search(text):
             web_results = await _web_search(text, max_results=3)
     except Exception as e:
         print(f"Instructor web search error: {e}")
@@ -211,8 +262,10 @@ async def respond(channel_id: int, user, text: str, subject_override=None) -> st
     if len(st["history"]) > 40:
         st["history"] = st["history"][-40:]
     st["updated"] = time.time()
+    save_state()
     return reply
 
 
 def clear(channel_id: int):
     _sessions.pop(channel_id, None)
+    save_state()
