@@ -81,6 +81,7 @@ class VoiceSession:
         self._bot_speaking_until = 0.0
         self._play_queue = asyncio.Queue()
         self._play_task = None
+        self._process_lock = asyncio.Lock()
         self._closed = False
 
     # ---------- lifecycle ----------
@@ -160,12 +161,15 @@ class VoiceSession:
             text = ""
         text = (text or "").strip()
         print(f"[voice] transcribed user={getattr(user,'id',user)}: {text!r}", flush=True)
-        if not text:
+        if not text or self._closed:
             return
-        try:
-            await self.on_utterance(user, text)
-        except Exception as e:
-            print(f"on_utterance error: {type(e).__name__}: {e}")
+        # Handle one utterance at a time so two speakers cannot race on the same
+        # quiz question or instructor history.
+        async with self._process_lock:
+            try:
+                await self.on_utterance(user, text)
+            except Exception as e:
+                print(f"on_utterance error: {type(e).__name__}: {e}")
 
     # ---------- playback ----------
 

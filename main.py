@@ -3539,6 +3539,19 @@ async def market_role_limits_command(interaction: discord.Interaction):
 
 
 # BOT EVENTS
+
+def _instructor_channel_id(interaction: discord.Interaction) -> int:
+    """Channel id that holds the active Instructor state.
+
+    A class started with /class_start is stored under the voice channel id, so
+    while the bot is in voice we use that channel; otherwise the text channel.
+    """
+    session = rds_voice.get(interaction.guild.id) if interaction.guild else None
+    if session and session.channel is not None:
+        return session.channel.id
+    return interaction.channel.id
+
+
 @bot.tree.command(name="teacher_join", description="Make the RDS AI Instructor join your voice channel")
 @staff_only()
 async def teacher_join(interaction: discord.Interaction):
@@ -3596,7 +3609,7 @@ async def teacher_ask(interaction: discord.Interaction, question: str):
 @discord.app_commands.describe(mode="teaching, discussion, or exam")
 @staff_only()
 async def teacher_mode(interaction: discord.Interaction, mode: str):
-    ok = rds_instructor.set_mode(interaction.channel.id, mode)
+    ok = rds_instructor.set_mode(_instructor_channel_id(interaction), mode)
     if ok:
         await interaction.response.send_message(f"Mode set to **{mode}**.", ephemeral=True)
     else:
@@ -3605,7 +3618,7 @@ async def teacher_mode(interaction: discord.Interaction, mode: str):
 
 @bot.tree.command(name="teacher_status", description="Show RDS AI Instructor status")
 async def teacher_status(interaction: discord.Interaction):
-    mode = rds_instructor.get_mode(interaction.channel.id)
+    mode = rds_instructor.get_mode(_instructor_channel_id(interaction))
     session = rds_voice.get(interaction.guild.id) if interaction.guild else None
     in_voice = bool(session and session.vc and session.vc.is_connected())
     embed = discord.Embed(title="RDS AI Instructor Status", color=discord.Color.blurple())
@@ -3665,11 +3678,14 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
 @bot.tree.command(name="class_end", description="End the current RDS class session")
 @staff_only()
 async def class_end(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if interaction.channel and interaction.channel.id in rds_instructor._sessions:
-        summary = await rds_instructor.respond(interaction.channel.id, interaction.user,
+    channel_id = _instructor_channel_id(interaction)
+    if channel_id in rds_instructor._sessions:
+        summary = await rds_instructor.respond(channel_id, interaction.user,
             "Summarize today's lesson in a few bullet points.")
-        rds_instructor.end_lesson(interaction.channel.id)
+        rds_instructor.end_lesson(channel_id)
         await rds_voice.leave(interaction.guild.id)
         await interaction.followup.send(f"Class ended.\n{summary}", ephemeral=True)
     else:

@@ -85,7 +85,8 @@ async def answer_quiz(channel_id: int, user, answer_text: str) -> str:
     feedback = await _ai_request(system, [{"role": "user", "content": msg}])
     if not feedback:
         feedback = "Noted."
-    correct = feedback.lower().startswith("correct")
+    clean = re.sub(r"^[\s*#`_>\"']+", "", feedback.lower())
+    correct = clean.startswith("correct")
     if correct:
         quiz["score"] += 1
     quiz["answers"].append({"q": q["question"], "a": answer_text, "feedback": feedback})
@@ -94,6 +95,11 @@ async def answer_quiz(channel_id: int, user, answer_text: str) -> str:
         score = quiz["score"]
         total = quiz["total"]
         summary = f"Quiz finished! Score: {score}/{total}."
+        # Clear the active quiz so voice/text input goes back to the instructor,
+        # but keep the result for /quiz_results.
+        st["last_quiz"] = quiz
+        st["quiz"] = None
+        st["mode"] = "teaching" if st.get("lesson_title") else "discussion"
         return feedback + "\n" + summary
     next_q = quiz["questions"][quiz["index"]]["question"]
     return feedback + f"\n\nQuestion {quiz['index']+1}: {next_q}"
@@ -107,16 +113,16 @@ def stop_quiz(channel_id: int) -> str:
         return "No quiz is running."
     score = quiz["score"]
     total = quiz["index"]
+    st["last_quiz"] = quiz
     st["quiz"] = None
-    st["mode"] = "discussion"
+    st["mode"] = "teaching" if st.get("lesson_title") else "discussion"
     return f"Quiz stopped. Progress: {score}/{total} correct so far."
 
 
 def results(channel_id: int) -> str:
     import instructor as ins
     st = ins._state(channel_id)
-    quiz = st.get("quiz")
+    quiz = st.get("quiz") or st.get("last_quiz")
     if quiz is None:
-        # Allow viewing last? We cleared; report none.
         return "No quiz data available."
     return f"Score so far: {quiz['score']}/{quiz['index']} (of {quiz['total']})."

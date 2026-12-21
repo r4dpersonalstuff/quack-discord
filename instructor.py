@@ -25,7 +25,8 @@ def _state(channel_id: int) -> dict:
             "lesson_title": None,
             "lesson_material": None,
             "history": [],          # list of (role, text)
-            "quiz": None,           # quiz state dict
+            "quiz": None,           # active quiz state dict
+            "last_quiz": None,      # last finished/stopped quiz, for /quiz_results
             "updated": time.time(),
         }
         _sessions[channel_id] = st
@@ -52,6 +53,7 @@ def start_lesson(channel_id: int, subject: str, title: str, material: str):
     st["mode"] = "teaching"
     st["history"] = []
     st["quiz"] = None
+    st["last_quiz"] = None
 
 
 def end_lesson(channel_id: int):
@@ -62,6 +64,7 @@ def end_lesson(channel_id: int):
     st["mode"] = "discussion"
     st["history"] = []
     st["quiz"] = None
+    st["last_quiz"] = None
 
 
 def _persona(mode: str, subject, title, material, knowledge) -> str:
