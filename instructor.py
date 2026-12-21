@@ -76,7 +76,12 @@ def _persona(mode: str, subject, title, material, knowledge) -> str:
         "structure your explanations. You support English and Indonesian; reply in the "
         "language the student uses. Never shame a student. Explain simply first, then "
         "add detail. Use practical examples, often Roblox/Luau code when relevant. "
-        "Distinguish official RDS learning material from general knowledge."
+        "Distinguish official RDS learning material from general knowledge. "
+        "Never use emoji. Your replies are often read aloud by TTS, so write "
+        "natural spoken sentences: no markdown, no headings, no #, *, _, backticks, "
+        "bullet symbols, tables, URLs or other symbols that sound wrong when spoken. "
+        "Never read lesson material or retrieved material verbatim; always restate "
+        "it in your own simple words."
     )
     if mode == "teaching":
         base += (
