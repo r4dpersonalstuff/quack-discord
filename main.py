@@ -3646,7 +3646,12 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
             subject = subject or m["subject"]
     lesson_title = title or subject
     rds_instructor.start_lesson(channel.id, subject, lesson_title, material_text)
-    rds_lessons.record_attendance(interaction.guild.id, channel.id, interaction.user.id)
+    material_warning = ""
+    if len(material_text) > rds_instructor.MATERIAL_CHAR_LIMIT:
+        material_warning = (
+            f"\nNote: the material has {len(material_text)} characters. Only the first "
+            f"{rds_instructor.MATERIAL_CHAR_LIMIT} characters are sent to the AI."
+        )
     async def on_utterance(user, text):
         if rds_instructor._state(channel.id).get("quiz"):
             reply = await rds_quiz.answer_quiz(channel.id, user, text)
@@ -3660,18 +3665,28 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
         except Exception:
             pass
     try:
-        await rds_voice.join(channel, on_utterance)
-        await interaction.followup.send(f"Class started in {channel.mention}. Mode: teaching.", ephemeral=True)
+        session = await rds_voice.join(channel, on_utterance)
     except Exception as e:
         await interaction.followup.send(f"Could not join voice: {e}", ephemeral=True)
         return
+    # Record attendance for everyone already in the class voice channel.
+    session.attended.clear()
+    for member in list(channel.members):
+        if member.bot or member.id in session.attended:
+            continue
+        try:
+            rds_lessons.record_attendance(interaction.guild.id, channel.id, member.id)
+            session.attended.add(member.id)
+        except Exception as e:
+            print(f"Attendance record failed for {member.id}: {e}")
     intro = await rds_instructor.respond(channel.id, interaction.user,
         f"Please introduce today's lesson on {subject} and greet the class.")
     session = rds_voice.get(interaction.guild.id)
     if session:
         await session.speak(intro, "en")
     await interaction.followup.send(
-        f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}", ephemeral=True
+        f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}{material_warning}",
+        ephemeral=True
     )
 
 
@@ -3693,6 +3708,62 @@ async def class_end(interaction: discord.Interaction):
         await interaction.followup.send("No active class in this channel.", ephemeral=True)
 
 
+async def _end_instructor_session(guild_id: int, channel_id: int | None = None):
+    """End the class, clear its state and make the bot leave voice."""
+    session = rds_voice.get(guild_id)
+    cid = channel_id
+    if session and session.channel is not None:
+        cid = session.channel.id
+    if cid is not None and cid in rds_instructor._sessions:
+        rds_instructor.end_lesson(cid)
+    if session is not None:
+        await rds_voice.leave(guild_id)
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    guild = member.guild
+    if guild is None:
+        return
+    session = rds_voice.get(guild.id)
+    if session is None or session.channel is None:
+        return
+    channel_id = session.channel.id
+
+    # Bot kicked, disconnected or moved to another channel.
+    if member.id == bot.user.id:
+        if after.channel is None or after.channel.id != channel_id:
+            print(f"[instructor] bot left voice unexpectedly in guild {guild.id}; ending session")
+            await _end_instructor_session(guild.id, channel_id)
+        return
+
+    channel = guild.get_channel(channel_id) or session.channel
+    channel_id = channel.id
+
+    joined = after.channel is not None and after.channel.id == channel_id and (
+        before.channel is None or before.channel.id != channel_id
+    )
+    left = before.channel is not None and before.channel.id == channel_id and (
+        after.channel is None or after.channel.id != channel_id
+    )
+
+    if joined:
+        st = rds_instructor._sessions.get(channel_id)
+        if st and st.get("lesson_title") and member.id not in session.attended:
+            try:
+                rds_lessons.record_attendance(guild.id, channel_id, member.id)
+                session.attended.add(member.id)
+            except Exception as e:
+                print(f"Attendance record failed for {member.id}: {e}")
+        return
+
+    if left:
+        remaining = [m for m in channel.members if not m.bot]
+        if not remaining:
+            print(f"[instructor] voice channel {channel_id} is empty; ending session")
+            await _end_instructor_session(guild.id, channel_id)
+
+
 @bot.tree.command(name="material_upload", description="Upload a learning material for the RDS AI Instructor")
 @discord.app_commands.describe(subject="Subject name", title="Material title", file="Text file (txt/md)")
 @staff_only()
@@ -3704,7 +3775,13 @@ async def material_upload(interaction: discord.Interaction, subject: str, title:
     except Exception as e:
         return await interaction.followup.send(f"Could not read file: {e}", ephemeral=True)
     mid = rds_kb.add_material(subject, title, text)
-    await interaction.followup.send(f"Material uploaded (ID {mid}) for subject **{subject}**.", ephemeral=True)
+    msg = f"Material uploaded (ID {mid}) for subject **{subject}**."
+    if len(text) > rds_instructor.MATERIAL_CHAR_LIMIT:
+        msg += (
+            f"\nNote: the file has {len(text)} characters. Only the first "
+            f"{rds_instructor.MATERIAL_CHAR_LIMIT} characters are sent to the AI."
+        )
+    await interaction.followup.send(msg, ephemeral=True)
 
 
 @bot.tree.command(name="material_list", description="List RDS learning materials")

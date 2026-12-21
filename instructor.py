@@ -11,6 +11,8 @@ from chat import _ai_request
 
 _MODES = ("teaching", "discussion", "exam")
 _DEFAULT_MODE = "discussion"
+# Maximum lesson material characters sent to the AI in the system prompt.
+MATERIAL_CHAR_LIMIT = 24000
 
 # channel_id -> state dict
 _sessions: dict[int, dict] = {}
@@ -99,7 +101,7 @@ def _persona(mode: str, subject, title, material, knowledge) -> str:
     if title:
         base += f"\nLesson title: {title}."
     if material:
-        base += "\n\nLesson material (official RDS source, prioritize this):\n" + material[:6000]
+        base += "\n\nLesson material (official RDS source, prioritize this):\n" + material[:MATERIAL_CHAR_LIMIT]
     if knowledge:
         base += "\n\nRetrieved relevant material:\n" + knowledge[:4000]
     return base

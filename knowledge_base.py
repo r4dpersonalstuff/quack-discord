@@ -66,7 +66,7 @@ def list_materials(subject: str | None = None) -> list[dict]:
     with sqlite3.connect(DB_NAME) as conn:
         if subject:
             rows = conn.execute(
-                "SELECT id, subject, title, created_at FROM rds_materials WHERE subject=? ORDER BY id",
+                "SELECT id, subject, title, created_at FROM rds_materials WHERE subject=? COLLATE NOCASE ORDER BY id",
                 (subject,),
             ).fetchall()
         else:
@@ -108,7 +108,7 @@ def retrieve(subject: str, query: str, k: int = 4) -> str:
     with sqlite3.connect(DB_NAME) as conn:
         if subject and subject != "general":
             rows = conn.execute(
-                "SELECT title, content FROM rds_materials WHERE subject=?", (subject,)
+                "SELECT title, content FROM rds_materials WHERE subject=? COLLATE NOCASE", (subject,)
             ).fetchall()
         else:
             rows = conn.execute("SELECT title, content FROM rds_materials").fetchall()

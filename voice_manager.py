@@ -27,10 +27,11 @@ from stt_service import transcribe
 from tts_service import synthesize
 
 # Tunable VAD parameters.
-RMS_THRESHOLD = 400          # int16 RMS above this counts as speech
-SILENCE_FRAMES_TO_END = 25   # consecutive silent chunks before utterance ends
-MIN_SPEECH_FRAMES = 4        # ignore utterances shorter than this
-POST_SPEECH_COOLDOWN = 0.6   # seconds to keep ignoring input after bot speaks
+RMS_THRESHOLD = 1200         # int16 RMS above this counts as speech
+SPEECH_START_FRAMES = 3      # consecutive loud chunks needed to start speech
+SILENCE_FRAMES_TO_END = 30   # consecutive silent chunks before utterance ends
+MIN_SPEECH_FRAMES = 8        # ignore utterances shorter than this
+POST_SPEECH_COOLDOWN = 0.8   # seconds to keep ignoring input after bot speaks
 
 
 def _rms(pcm: bytes) -> float:
@@ -83,6 +84,7 @@ class VoiceSession:
         self._play_task = None
         self._process_lock = asyncio.Lock()
         self._closed = False
+        self.attended = set()  # user ids already recorded for this class
 
     # ---------- lifecycle ----------
 
@@ -124,10 +126,13 @@ class VoiceSession:
             return
         uid = user.id
         st = self._state.setdefault(uid, {"buffer": bytearray(), "speaking": False,
-                                          "silence": 0, "frames": 0})
+                                          "silence": 0, "frames": 0, "loud": 0})
         level = _rms(pcm)
         if level >= RMS_THRESHOLD:
+            st["loud"] = st.get("loud", 0) + 1
             if not st["speaking"]:
+                if st["loud"] < SPEECH_START_FRAMES:
+                    return
                 st["speaking"] = True
                 st["buffer"] = bytearray()
                 st["frames"] = 0
@@ -137,6 +142,7 @@ class VoiceSession:
             st["frames"] += 1
             st["silence"] = 0
         else:
+            st["loud"] = 0
             if st["speaking"]:
                 st["buffer"].extend(pcm)
                 st["silence"] += 1

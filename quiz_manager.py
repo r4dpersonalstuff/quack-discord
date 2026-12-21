@@ -63,6 +63,20 @@ async def start_quiz(channel_id: int, subject: str, material: str | None = None)
     return f"Quiz started ({len(questions)} questions). Question 1: {q}"
 
 
+_META_REQUEST_RE = re.compile(
+    r"^\s*(?:(?:can|could|would|will)\s+you\s+|please\s+|sir\s+|miss\s+)*"
+    r"(?:repeat|say\s+(?:that|it)\s+again|come\s+again|pardon|what(?:'s|\s+was|\s+is)\s+the\s+question|"
+    r"read\s+(?:the\s+question\s+)?again|explain\s+(?:that|it|the\s+question)|"
+    r"clarify|i\s+don'?t\s+understand|i\s+do\s+not\s+understand|speak\s+slower)"
+    r"(?:\b|[?.!]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_meta_request(text: str) -> bool:
+    return bool(_META_REQUEST_RE.match(text or ""))
+
+
 async def answer_quiz(channel_id: int, user, answer_text: str) -> str:
     import instructor as ins
     st = ins._state(channel_id)
@@ -73,20 +87,36 @@ async def answer_quiz(channel_id: int, user, answer_text: str) -> str:
     if idx >= len(quiz["questions"]):
         return "The quiz has already ended. Use /quiz results."
     q = quiz["questions"][idx]
+    # Requests to repeat or clarify the question are not answers.
+    if _is_meta_request(answer_text):
+        return f"Sure. Question {idx + 1}: {q['question']}"
     # Evaluate.
     system = (
-        "You are grading a student answer for RDS. Given the question and expected "
-        "answer, decide if the student's answer is correct or partially correct. "
-        "Reply with one short line: 'Correct' or 'Incorrect' followed by a brief "
-        "explanation. Do not reveal the full model answer unless needed."
+        "You are grading a student answer for RDS. First decide whether the "
+        "student's message is an answer attempt. If it is NOT an answer attempt "
+        "(for example: asks to repeat the question, asks for clarification, says "
+        "they do not understand, or talks about something else), reply on the "
+        "first line with 'NOT_ANSWER', then on the next lines give a short "
+        "helpful reply to the student. Do not reveal the answer. Otherwise, "
+        "reply on the first line with 'CORRECT' or 'INCORRECT', then on the next "
+        "lines give a brief explanation. Do not reveal the full model answer "
+        "unless needed."
     )
     msg = (f"Question: {q['question']}\nExpected: {q['answer']}\n"
            f"Student answer: {answer_text}")
     feedback = await _ai_request(system, [{"role": "user", "content": msg}])
     if not feedback:
         feedback = "Noted."
-    clean = re.sub(r"^[\s*#`_>\"']+", "", feedback.lower())
-    correct = clean.startswith("correct")
+    raw = feedback.strip()
+    meta = re.match(
+        r"^[\s*#`_>\"']*(?:not[ _-]?an[ _-]?answer|not_answer|notanswer)\b[ :\-]*(.*)",
+        raw, re.IGNORECASE | re.DOTALL,
+    )
+    if meta:
+        body = re.sub(r"^[\s*#`_>\"']+", "", meta.group(1)).strip()
+        return body or f"Sure. Question {idx + 1}: {q['question']}"
+    first = re.sub(r"^[\s*#`_>\"']+", "", raw.splitlines()[0]).lower()
+    correct = first.startswith("correct")
     if correct:
         quiz["score"] += 1
     quiz["answers"].append({"q": q["question"], "a": answer_text, "feedback": feedback})
