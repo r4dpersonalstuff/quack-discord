@@ -102,6 +102,35 @@ def subjects() -> list[str]:
     return [r[0] for r in rows]
 
 
+def seed_from_file(path: str) -> int:
+    """Load built-in knowledge entries (JSONL) into the table, skipping titles that already exist. Return how many were added."""
+    import json
+    import os
+    _ensure_table()
+    if not os.path.exists(path):
+        return 0
+    with sqlite3.connect(DB_NAME) as conn:
+        existing = {r[0] for r in conn.execute("SELECT title FROM rds_materials").fetchall()}
+    added = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            title = (row.get("title") or "").strip()
+            content = (row.get("content") or "").strip()
+            if not title or not content or title in existing:
+                continue
+            add_material(row.get("subject") or "general", title, content)
+            existing.add(title)
+            added += 1
+    return added
+
+
 def retrieve(subject: str, query: str, k: int = 4) -> str:
     """Return a concatenated string of the most relevant chunks."""
     _ensure_table()

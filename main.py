@@ -3864,6 +3864,15 @@ async def on_ready():
     print(f"AI: {ai_summary()}")
     print("===========================")
 
+    try:
+        import os as _os
+        _seed = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "rds_knowledge.jsonl")
+        _added = rds_kb.seed_from_file(_seed)
+        if _added:
+            print(f"[knowledge] loaded {_added} built-in entries")
+    except Exception as e:
+        print(f"[knowledge] seed error: {e}")
+
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
