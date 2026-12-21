@@ -3733,7 +3733,7 @@ async def on_voice_state_update(member, before, after):
     # Bot kicked, disconnected or moved to another channel.
     if member.id == bot.user.id:
         if after.channel is None or after.channel.id != channel_id:
-            print(f"[instructor] bot left voice unexpectedly in guild {guild.id}; ending session")
+            print(f"[instructor] bot left voice unexpectedly in guild {guild.id}; ending session", flush=True)
             await _end_instructor_session(guild.id, channel_id)
         return
 
@@ -3760,7 +3760,7 @@ async def on_voice_state_update(member, before, after):
     if left:
         remaining = [m for m in channel.members if not m.bot]
         if not remaining:
-            print(f"[instructor] voice channel {channel_id} is empty; ending session")
+            print(f"[instructor] voice channel {channel_id} is empty; ending session", flush=True)
             await _end_instructor_session(guild.id, channel_id)
 
 

@@ -8,6 +8,7 @@ import io
 import os
 import struct
 import tempfile
+import threading
 import time
 
 import discord
@@ -32,6 +33,8 @@ SPEECH_START_FRAMES = 3      # consecutive loud chunks needed to start speech
 SILENCE_FRAMES_TO_END = 30   # consecutive silent chunks before utterance ends
 MIN_SPEECH_FRAMES = 8        # ignore utterances shorter than this
 POST_SPEECH_COOLDOWN = 0.8   # seconds to keep ignoring input after bot speaks
+END_SILENCE_SECONDS = 0.8    # seconds without packets before an utterance ends
+WATCH_INTERVAL = 0.1         # seconds between silence checks
 
 
 def _rms(pcm: bytes) -> float:
@@ -82,7 +85,9 @@ class VoiceSession:
         self._bot_speaking_until = 0.0
         self._play_queue = asyncio.Queue()
         self._play_task = None
+        self._watch_task = None
         self._process_lock = asyncio.Lock()
+        self._state_lock = threading.Lock()
         self._closed = False
         self.attended = set()  # user ids already recorded for this class
 
@@ -93,6 +98,7 @@ class VoiceSession:
         self.vc = await self.channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False, self_mute=False)
         self.vc.listen(self.sink)
         self._play_task = self.loop.create_task(self._playback_loop())
+        self._watch_task = self.loop.create_task(self._silence_watcher())
 
     async def leave(self):
         self._closed = True
@@ -108,7 +114,38 @@ class VoiceSession:
             pass
         if self._play_task:
             self._play_task.cancel()
+        if self._watch_task:
+            self._watch_task.cancel()
         self.vc = None
+
+    def _finalize_utterance(self, user, st):
+        """End an utterance and schedule transcription if it is long enough."""
+        buf = bytes(st["buffer"])
+        frames = st["frames"]
+        st["speaking"] = False
+        st["buffer"] = bytearray()
+        st["silence"] = 0
+        st["frames"] = 0
+        st["loud"] = 0
+        if frames >= MIN_SPEECH_FRAMES and len(buf) > 0:
+            asyncio.run_coroutine_threadsafe(
+                self._process_utterance(user, buf), self.loop
+            )
+
+    async def _silence_watcher(self):
+        """End utterances when a speaker stops sending packets.
+
+        Discord stops sending RTP packets when a user stops transmitting, so we
+        cannot rely on silent frames to detect the end of an utterance.
+        """
+        while not self._closed:
+            await asyncio.sleep(WATCH_INTERVAL)
+            now = time.monotonic()
+            with self._state_lock:
+                for uid, st in list(self._state.items()):
+                    user = st.get("user")
+                    if st["speaking"] and user is not None and now - st["last"] >= END_SILENCE_SECONDS:
+                        self._finalize_utterance(user, st)
 
     # ---------- audio receive ----------
 
@@ -125,39 +162,32 @@ class VoiceSession:
         if not pcm:
             return
         uid = user.id
-        st = self._state.setdefault(uid, {"buffer": bytearray(), "speaking": False,
-                                          "silence": 0, "frames": 0, "loud": 0})
-        level = _rms(pcm)
-        if level >= RMS_THRESHOLD:
-            st["loud"] = st.get("loud", 0) + 1
-            if not st["speaking"]:
-                if st["loud"] < SPEECH_START_FRAMES:
-                    return
-                st["speaking"] = True
-                st["buffer"] = bytearray()
-                st["frames"] = 0
-                st["silence"] = 0
-                print(f"[voice] speech start user={getattr(user,'id',user)} rms={level:.0f}", flush=True)
-            st["buffer"].extend(pcm)
-            st["frames"] += 1
-            st["silence"] = 0
-        else:
-            st["loud"] = 0
-            if st["speaking"]:
-                st["buffer"].extend(pcm)
-                st["silence"] += 1
-                if st["silence"] >= SILENCE_FRAMES_TO_END:
-                    # utterance ended
-                    buf = bytes(st["buffer"])
-                    frames = st["frames"]
-                    st["speaking"] = False
+        with self._state_lock:
+            st = self._state.setdefault(uid, {"buffer": bytearray(), "speaking": False,
+                                              "silence": 0, "frames": 0, "loud": 0})
+            st["user"] = user
+            st["last"] = time.monotonic()
+            level = _rms(pcm)
+            if level >= RMS_THRESHOLD:
+                st["loud"] = st.get("loud", 0) + 1
+                if not st["speaking"]:
+                    if st["loud"] < SPEECH_START_FRAMES:
+                        return
+                    st["speaking"] = True
                     st["buffer"] = bytearray()
-                    st["silence"] = 0
                     st["frames"] = 0
-                    if frames >= MIN_SPEECH_FRAMES and len(buf) > 0:
-                        asyncio.run_coroutine_threadsafe(
-                            self._process_utterance(user, buf), self.loop
-                        )
+                    st["silence"] = 0
+                    print(f"[voice] speech start user={getattr(user,'id',user)} rms={level:.0f}", flush=True)
+                st["buffer"].extend(pcm)
+                st["frames"] += 1
+                st["silence"] = 0
+            else:
+                st["loud"] = 0
+                if st["speaking"]:
+                    st["buffer"].extend(pcm)
+                    st["silence"] += 1
+                    if st["silence"] >= SILENCE_FRAMES_TO_END:
+                        self._finalize_utterance(user, st)
 
     async def _process_utterance(self, user, pcm_bytes):
         try:
