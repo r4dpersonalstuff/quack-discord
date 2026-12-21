@@ -9,6 +9,7 @@ import os
 import json
 
 from chat import _ai_request, _should_search, _web_search, _is_sensitive
+from market import DB_NAME
 
 _INSTRUCTOR_EXAMPLES_CACHE = {"mtime": None, "text": ""}
 
@@ -57,7 +58,8 @@ MATERIAL_CHAR_LIMIT = 24000
 _sessions: dict[int, dict] = {}
 
 # Saved state so a bot restart does not lose active classes.
-_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "instructor_state.json")
+# Stored beside the database (in production /data, a permanent volume).
+_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(DB_NAME)), "instructor_state.json")
 _state_loaded = False
 
 
