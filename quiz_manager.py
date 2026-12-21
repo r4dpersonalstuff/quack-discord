@@ -37,7 +37,7 @@ async def start_quiz(channel_id: int, subject: str, material: str | None = None)
     import instructor as ins
     st = ins._state(channel_id)
     system = (
-        "You are generating a short quiz for Roblox Developer School students. "
+        "You are generating a short quiz for RoSchool students. "
         "Return ONLY a JSON array of 5 objects with keys 'question' and 'answer' "
         "(the expected correct answer). Questions should be based on the provided "
         "material/subject. Keep questions clear and concise."

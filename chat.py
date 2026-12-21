@@ -214,7 +214,7 @@ def _normalize_typos(text: str) -> str:
 def build_server_text(guild: discord.Guild) -> str:
     if guild.description:
         return guild.description
-    return ("Roblox Developer School is a discord server for people to learn, show, or sell their skills. "
+    return ("RoSchool is a discord server for people to learn, show, or sell their skills. "
             "This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, "
             "Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event "
             "challenges that hosted every months. Making the server active and fun!")
@@ -1959,7 +1959,7 @@ def _channel_directory(guild: discord.Guild, limit: int = 6000) -> str:
 
 def _ai_system_prompt() -> str:
     return (
-        f"You are {BOT_NAME}, the friendly Discord bot of the server \"Roblox Developer School\". "
+        f"You are {BOT_NAME}, the friendly Discord bot of the server \"RoSchool\". "
         "Chat casually, like a warm and witty member of the community.\n"
         "Tone and style:\n"
         "- Write like a warm, casual friend: relaxed and friendly, and serious when the topic needs it.\n"
@@ -2119,7 +2119,7 @@ def _ai_knowledge_prompt(guild: discord.Guild, text: str = "") -> str:
     parts = []
     if _KNOWLEDGE_SERVER_RE.search(low):
         parts.append(
-            "Server description (background only, do not bring it up unprompted): Roblox Developer School is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!"
+            "Server description (background only, do not bring it up unprompted): RoSchool is a discord server for people to learn, show, or sell their skills. This server cover pretty much skills such as Animation, Art, Modeling, Game Builder, UI/UX, Scripting, VFX, and SFX. We always keep the server friendly as possible. There's also event challenges that hosted every months. Making the server active and fun!"
         )
     if _KNOWLEDGE_MARKET_RE.search(low):
         parts.append(
