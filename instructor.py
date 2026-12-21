@@ -5,8 +5,47 @@ switching (teaching / discussion / exam), lesson context and conversation
 history. Knowledge retrieval is delegated to knowledge_base.
 """
 import time
+import os
+import json
 
 from chat import _ai_request, _should_search, _web_search, _is_sensitive
+
+_INSTRUCTOR_EXAMPLES_CACHE = {"mtime": None, "text": ""}
+
+
+def _instructor_example_prompt() -> str:
+    """Load a few high-quality instructor examples as style reference."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instructor_examples.jsonl")
+    try:
+        st = os.stat(path)
+        if _INSTRUCTOR_EXAMPLES_CACHE["mtime"] == st.st_mtime:
+            return _INSTRUCTOR_EXAMPLES_CACHE["text"]
+        pairs = []
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                user = (obj.get("user") or "").strip()
+                bot = (obj.get("bot") or "").strip()
+                if user and bot:
+                    pairs.append((user, bot))
+        # Keep the prompt small: use a rotating slice is not needed; take first 8.
+        chosen = pairs[:8]
+        text = ""
+        if chosen:
+            text = ("\n\nStyle reference (high quality instructor replies; match tone and "
+                    "clarity, do not copy exact words):\n"
+                    + "\n\n".join(f"Student: {u}\nInstructor: {b}" for u, b in chosen))
+        _INSTRUCTOR_EXAMPLES_CACHE["mtime"] = st.st_mtime
+        _INSTRUCTOR_EXAMPLES_CACHE["text"] = text
+        return text
+    except Exception:
+        return ""
 
 
 _MODES = ("teaching", "discussion", "exam")
@@ -73,8 +112,8 @@ def _persona(mode: str, subject, title, material, knowledge, web_results: str = 
     base = (
         "You are the RDS AI Instructor for RoSchool (RDS), a friendly, "
         "knowledgeable, patient and encouraging virtual teacher. You speak clearly and "
-        "structure your explanations. You support English and Indonesian; reply in the "
-        "language the student uses. Never shame a student. Explain simply first, then "
+        "structure your explanations. Always reply in English only, even if the "
+        "student speaks another language. Never shame a student. Explain simply first, then "
         "add detail. Use practical examples, often Roblox/Luau code when relevant. "
         "Distinguish official RDS learning material from general knowledge. "
         "Never use emoji. Your replies are often read aloud by TTS, so write "
@@ -82,6 +121,11 @@ def _persona(mode: str, subject, title, material, knowledge, web_results: str = 
         "bullet symbols, tables, URLs or other symbols that sound wrong when spoken. "
         "Never read lesson material or retrieved material verbatim; always restate "
         "it in your own simple words.\n"
+        "The student's message may come from speech-to-text and contain misheard "
+        "words. Before answering, silently predict the most likely intended "
+        "meaning of the message. If that prediction is plausible, use the "
+        "predicted meaning as the context for your answer. Do not mention the "
+        "prediction or any transcription error unless the student asks.\n"
         "When web search results are provided, treat them as raw facts only: read "
         "them, understand their meaning, then explain the answer in your own "
         "natural, conversational words, as a friendly teacher would. Never copy "
@@ -146,6 +190,9 @@ async def respond(channel_id: int, user, text: str, subject_override=None) -> st
         print(f"Instructor web search error: {e}")
 
     system = _persona(mode, subject, title, material, knowledge, web_results)
+    examples_text = _instructor_example_prompt()
+    if examples_text:
+        system += examples_text
 
     # Build message list from history + new user turn.
     msgs = []
