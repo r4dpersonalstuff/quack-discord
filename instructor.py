@@ -6,7 +6,7 @@ history. Knowledge retrieval is delegated to knowledge_base.
 """
 import time
 
-from chat import _ai_request
+from chat import _ai_request, _should_search, _web_search, _is_sensitive
 
 
 _MODES = ("teaching", "discussion", "exam")
@@ -69,7 +69,7 @@ def end_lesson(channel_id: int):
     st["last_quiz"] = None
 
 
-def _persona(mode: str, subject, title, material, knowledge) -> str:
+def _persona(mode: str, subject, title, material, knowledge, web_results: str = "") -> str:
     base = (
         "You are the RDS AI Instructor for RoSchool (RDS), a friendly, "
         "knowledgeable, patient and encouraging virtual teacher. You speak clearly and "
@@ -81,7 +81,13 @@ def _persona(mode: str, subject, title, material, knowledge) -> str:
         "natural spoken sentences: no markdown, no headings, no #, *, _, backticks, "
         "bullet symbols, tables, URLs or other symbols that sound wrong when spoken. "
         "Never read lesson material or retrieved material verbatim; always restate "
-        "it in your own simple words."
+        "it in your own simple words.\n"
+        "When web search results are provided, treat them as raw facts only: read "
+        "them, understand their meaning, then explain the answer in your own "
+        "natural, conversational words, as a friendly teacher would. Never copy "
+        "a snippet word for word, never read URLs, titles or lists aloud, and "
+        "never sound robotic or like you are quoting a page. If several sources "
+        "disagree or a snippet does not fit, ignore it and say you are not sure."
     )
     if mode == "teaching":
         base += (
@@ -109,6 +115,8 @@ def _persona(mode: str, subject, title, material, knowledge) -> str:
         base += "\n\nLesson material (official RDS source, prioritize this):\n" + material[:MATERIAL_CHAR_LIMIT]
     if knowledge:
         base += "\n\nRetrieved relevant material:\n" + knowledge[:4000]
+    if web_results:
+        base += "\n\nWeb search results (raw facts only, rephrase naturally):\n" + web_results[:3000]
     return base
 
 
@@ -128,7 +136,16 @@ async def respond(channel_id: int, user, text: str, subject_override=None) -> st
     except Exception as e:
         print(f"Knowledge retrieve error: {e}")
 
-    system = _persona(mode, subject, title, material, knowledge)
+    # Web search for up-to-date facts, like the main AI chat. Keep it efficient:
+    # only search when the question is factual and not sensitive.
+    web_results = ""
+    try:
+        if not _is_sensitive(text) and _should_search(text):
+            web_results = await _web_search(text, max_results=3)
+    except Exception as e:
+        print(f"Instructor web search error: {e}")
+
+    system = _persona(mode, subject, title, material, knowledge, web_results)
 
     # Build message list from history + new user turn.
     msgs = []
