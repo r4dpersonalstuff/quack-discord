@@ -26,10 +26,13 @@ class KnowledgeBaseTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_seed_from_file_is_idempotent(self):
+        with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
+            expected = sum(1 for line in f if line.strip())
+        self.assertGreaterEqual(expected, 90)
         added = kb.seed_from_file(KNOWLEDGE_FILE)
-        self.assertEqual(added, 46)
+        self.assertEqual(added, expected)
         self.assertEqual(kb.seed_from_file(KNOWLEDGE_FILE), 0)
-        self.assertEqual(len(kb.list_materials()), 46)
+        self.assertEqual(len(kb.list_materials()), expected)
         for subj in ("programming", "drawing", "animation", "sound", "vfx", "modeling", "scripting"):
             self.assertIn(subj, kb.subjects())
 
