@@ -410,10 +410,33 @@ def _clean_name(raw: str) -> str:
     return s
 
 
+_COMMON_CHANNEL_WORDS = (
+    "general", "media", "share", "chat", "voice", "announcement", "help",
+    "showcase", "music", "gaming", "art", "dev", "staff", "welcome", "rules",
+    "news", "info", "lounge", "meeting", "support",
+)
+
+
 def _normalize_channel_name(name: str) -> str:
-    """Discord style text channel name: lowercase words joined with hyphens."""
+    """Discord style text channel name: lowercase words joined with hyphens.
+
+    Common typos in a single word are corrected to the nearest known word.
+    """
+    import difflib
     n = (name or "").strip().lower()
     n = re.sub(r"\s+", "-", n)
+    parts = [p for p in n.split("-") if p]
+    fixed = []
+    for part in parts:
+        if part in _COMMON_CHANNEL_WORDS:
+            fixed.append(part)
+            continue
+        if len(part) < 4 or any(c.isdigit() for c in part):
+            fixed.append(part)
+            continue
+        match = difflib.get_close_matches(part, _COMMON_CHANNEL_WORDS, n=1, cutoff=0.85)
+        fixed.append(match[0] if match else part)
+    n = "-".join(fixed)
     n = re.sub(r"-+", "-", n).strip("-")
     return n[:100] or "channel"
 
@@ -428,6 +451,63 @@ def _split_channel_names(text: str) -> list[str]:
         if p:
             out.append(p)
     return out
+
+
+_CHANNEL_EMOJI_HINTS = {
+    "announcement": "📢", "pengumuman": "📢", "news": "📢", "berita": "📢",
+    "help": "❓", "bantuan": "❓", "support": "❓",
+    "voice": "🔊", "suara": "🔊", "vc": "🔊",
+    "general": "💬", "umum": "💬", "chat": "💬", "obrolan": "💬",
+}
+
+
+def _pick_channel_emoji(name: str) -> str:
+    """Choose a sensible emoji for a channel name."""
+    low = (name or "").lower()
+    for key, emoji in _CHANNEL_EMOJI_HINTS.items():
+        if key in low:
+            return emoji
+    return "📌"
+
+
+def _apply_name_format(name: str, fmt: str) -> str:
+    """Apply a name format template to a base channel name."""
+    if not fmt:
+        return name
+    base = _clean_name(name) or (name or "").strip()
+    emoji = _pick_channel_emoji(base)
+    out = fmt
+
+    def repl(m):
+        key = m.group(1).lower().replace(" ", "").replace("-", "")
+        if any(k in key for k in ("emoji", "emot", "icon", "emo")):
+            return emoji
+        if any(k in key for k in ("name", "nama", "channel")):
+            return base
+        return m.group(0)
+
+    out = re.sub(r"[\[{]([^\]}]+)[\]}]", repl, out, flags=re.I)
+    # If no placeholder was present, append the base name to the literal format.
+    if out.strip() == fmt.strip() and base:
+        out = f"{fmt.strip()} {base}".strip()
+    return out.strip()
+
+
+def _extract_format(text: str):
+    """Find and remove a 'format ...' clause. Return (format, spans)."""
+    m = re.search(
+        r"(?:\b(?:dengan|with|ikuti|follow|sesuai|pakai|menggunakan)\s+)?"
+        r"\bformat\b\s*(?::|=)?\s*"
+        r"(?P<fmt>.+?)(?=\s+(?:private|public|privat|publik|topic|topik|slowmode|nsfw|"
+        r"read|only|lock|kunci|allow|deny|hide|move|pindah|rename|ganti|ubah)\b|$)",
+        text or "", re.I)
+    if not m:
+        return None, []
+    fmt = m.group("fmt").strip().rstrip(".,;:!?")
+    fmt = re.sub(r"^(?:seperti\s+ini|seperti|like\s+this|this|ini)\s*", "", fmt, flags=re.I).strip()
+    if not fmt:
+        return None, []
+    return fmt, [(m.start(), m.end())]
 
 
 # ---------- permission & channel setting phrases ----------
@@ -763,6 +843,12 @@ def parse_channel_setup(text: str):
     # Let the AI planner handle it instead of creating a badly named category.
     if _GOAL_HINT_RE.search(t):
         return None
+    # A requested format is handled by the AI planner for best results.
+    fmt, fmt_spans = _extract_format(t)
+    if fmt_spans:
+        t = _remove_spans(t, fmt_spans).strip()
+    if _GOAL_HINT_RE.search(t):
+        return None
     # "in <category id> create a channel #x" -> "create a channel #x in category <#id>".
     lead = _LEADING_CATEGORY_ID_RE.match(t)
     if lead:
@@ -808,7 +894,7 @@ def parse_channel_setup(text: str):
                              "type": "voice" if re.search(r"\b(voice|suara)\b", ch_part, re.I) else "text"})
         return {"action": "both" if channels else "category",
                 "category": cat_name[:100], "channels": channels,
-                "policy": policy, "settings": settings}
+                "policy": policy, "settings": settings, "format": fmt}
 
     # Channel: "create channel #info in category Events".
     chm = re.match(
@@ -847,7 +933,7 @@ def parse_channel_setup(text: str):
     if not channels and not cat_name:
         return None
     return {"action": "channel", "category": (cat_name[:100] if cat_name else None),
-            "channels": channels, "policy": policy, "settings": settings}
+            "channels": channels, "policy": policy, "settings": settings, "format": fmt}
 
 
 _IMPLICIT_CATEGORY_RE = re.compile(
@@ -1268,8 +1354,14 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_c
             failed.extend(cat_failed)
 
     made = []
+    fmt = parsed.get("format")
     for ch in parsed.get("channels") or []:
+        base_name = ch.get("raw") or ch["name"]
         name = ch["name"]
+        # Apply a requested name format, unless the name is already formatted.
+        if fmt and "┃" not in str(base_name) and "[" not in str(base_name):
+            name = _apply_name_format(base_name, fmt)
+        name = _normalize_channel_name(name)
         ch_type = ch.get("type", "text")
         existing = discord.utils.find(
             lambda c: getattr(c, "name", "").lower() == name.lower()
@@ -1384,11 +1476,11 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict, preset_ch
 def _is_channel_intent(text: str) -> bool:
     """True when a message is about making or changing categories/channels."""
     low = (text or "").lower()
-    if not re.search(r"\b(channel|saluran|kanal|category|kategori)\b", low):
+    if not re.search(r"\b(channels?|saluran|kanal|categories?|kategori)\b", low):
         return False
     if re.search(
         r"\b(create|make|add|new|buat|bikin|tambah|edit|ubah|atur|set|private|public|"
-        r"privat|publik|voice|suara|text|teks)\b", low):
+        r"privat|publik|voice|suara|text|teks|format|berapa)\b", low):
         return True
     if _GOAL_HINT_RE.search(low):
         return True
@@ -1431,9 +1523,11 @@ async def _plan_channel_actions(text: str, guild: discord.Guild):
         "Available operations:\n"
         "1. setup: create a category and/or channels. parsed fields: "
         'action ("category", "channel", or "both"), category (name, id, or null), '
-        'channels (list of {"name": "name-without-hash", "type": "text" or "voice"}), '
+        'channels (list of {"name": "final Discord name (may include emoji and ┃)", '
+        '"raw": "base name without format", "type": "text" or "voice"}), '
         'policy ({"private": bool, "public": bool, "roles": [role names or "@everyone"], '
-        '"allow": bool, "secure": [role names], "deny": {}}), settings ({}).\n'
+        '"allow": bool, "secure": [role names], "deny": {}}), settings ({}), '
+        'format (template string or null).\n'
         "2. edit: change an existing channel or category. parsed fields: "
         'target (["last", null] or ["here", null] or ["id", "123"] or ["name", "channel"]), '
         "policy, settings.\n\n"
@@ -1442,8 +1536,12 @@ async def _plan_channel_actions(text: str, guild: discord.Guild):
         'usually becomes a public category named "General" with #general and #showcase.\n'
         "- Add a voice channel only when the request clearly asks for voice or calls.\n"
         "- Reuse an existing category or channel when it fits; otherwise create new.\n"
-        "- Discord names use lowercase letters, numbers and hyphens.\n"
-        "- Keep the plan small: at most one category and a few channels.\n"
+        "- Discord names use lowercase letters, numbers, hyphens, emoji and ┃.\n"
+        "- If the request asks for a format such as [emoji]┃[name], apply it to every "
+        "channel name, choosing a fitting emoji for [emoji].\n"
+        "- If the request asks for many channels, create all of them (up to 20).\n"
+        "- If only a count is given, generate clear themed or numbered channel names.\n"
+        "- Keep the plan focused: at most one category and up to 20 channels.\n"
         "- Output ONLY valid JSON, no markdown: "
         '{"thought": "short plan in the user\'s language", "operations": [{"kind": "setup", "parsed": {...}}]}.\n'
         "- If the request is not about categories or channels, return "
@@ -1477,12 +1575,29 @@ async def _plan_channel_actions(text: str, guild: discord.Guild):
                 parsed["action"] = "both" if parsed.get("channels") else "category"
             if not isinstance(parsed.get("channels"), list):
                 parsed["channels"] = []
+            norm_channels = []
+            for ch in parsed["channels"]:
+                if not isinstance(ch, dict):
+                    continue
+                name = ch.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                ctype = str(ch.get("type") or "text").lower()
+                if ctype not in ("text", "voice"):
+                    ctype = "text"
+                raw = ch.get("raw")
+                if not isinstance(raw, str) or not raw.strip():
+                    raw = name
+                norm_channels.append({"name": name.strip(), "raw": raw.strip(), "type": ctype})
+            parsed["channels"] = norm_channels[:20]
             if not isinstance(parsed.get("policy"), dict):
                 parsed["policy"] = {}
             if not isinstance(parsed.get("settings"), dict):
                 parsed["settings"] = {}
             if parsed.get("category") is not None and not isinstance(parsed.get("category"), str):
                 parsed["category"] = str(parsed.get("category"))
+            if parsed.get("format") is not None and not isinstance(parsed.get("format"), str):
+                parsed["format"] = str(parsed.get("format"))
             ops.append({"kind": "setup", "parsed": parsed})
         elif kind == "edit" and isinstance(parsed, dict):
             target = parsed.get("target")
@@ -1499,6 +1614,27 @@ async def _plan_channel_actions(text: str, guild: discord.Guild):
         return None
     thought = str(data.get("thought") or "").strip()
     return thought, ops
+
+
+def _format_fallback_setup(text: str, fmt: str) -> dict | None:
+    """Build a small offline plan for a format-only channel request."""
+    if not fmt:
+        return None
+    count = 1
+    m = re.search(r"\b(\d+)\s*(?:channels?|saluran|kanal)\b", text or "", re.I)
+    if m:
+        try:
+            count = max(1, min(int(m.group(1)), 20))
+        except ValueError:
+            count = 1
+    ctype = "voice" if re.search(r"\b(voice|suara)\b", text or "", re.I) else "text"
+    if count == 1:
+        bases = ["general"]
+    else:
+        bases = [f"channel-{i}" for i in range(1, count + 1)]
+    channels = [{"name": base, "raw": base, "type": ctype} for base in bases]
+    return {"action": "channel", "category": None, "channels": channels,
+            "policy": {}, "settings": {}, "format": fmt}
 
 
 async def try_handle_action(message: discord.Message, text: str) -> bool:
@@ -1573,6 +1709,16 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
                         recalled = _recall_channel(message) or _recall_category(message)
                     await _handle_channel_edit(message, parsed, preset_channel=recalled)
             return True
+        # Offline fallback for format-only prompts when AI is unavailable.
+        fmt, _ = _extract_format(text)
+        if fmt is not None:
+            fallback = _format_fallback_setup(text, fmt)
+            if fallback is not None:
+                await message.reply(
+                    "AI tidak tersedia, jadi saya membuat channel dengan format yang diminta.",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return await _handle_channel_setup(message, fallback)
 
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
