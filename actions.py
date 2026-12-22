@@ -118,6 +118,12 @@ _VERBS = {
 
 _QUOTE_PAIRS = {'"': '"', "\u201c": "\u201d", "\u201d": "\u201d", "'": "'", "\u2018": "\u2019", "\u2019": "\u2019"}
 _CHANNEL_RE = re.compile(r"<#(\d+)>|#([A-Za-z0-9_\-]+)")
+
+# Phrases that show the user is describing a goal, not a literal name.
+_GOAL_HINT_RE = re.compile(
+    r"\b(?:agar|supaya|sehingga|untuk|bisa|dapat|ingin|mau|harus|perlu|"
+    r"so\s+that|so\s+members|so\s+people|to\s+let|to\s+allow|"
+    r"can\s+chat|can\s+talk|can\s+share|able\s+to)\b", re.I)
 _TARGET_RE = re.compile(r"\s+(?:in|to|ke|di)\s+(?=(?:<#\d+>|#[\w-]+))", re.I)
 _TITLE_RE = re.compile(r"\btitle\s+([\"\u201c'\u2018])(.+?)\1", re.I)
 _IMAGE_URL_RE = re.compile(r"\b(?:image|img|gambar)\s+(https?://\S+)", re.I)
@@ -753,6 +759,10 @@ def parse_channel_setup(text: str):
     t = _POLITE_PREFIX_RE.sub("", t).strip()
     t = _TRAILING_POLITE_RE.sub("", t).strip()
     t = _INSIDE_IT_RE.sub(" ", t)
+    # A vague goal ("so members can chat and share work") is not a literal name.
+    # Let the AI planner handle it instead of creating a badly named category.
+    if _GOAL_HINT_RE.search(t):
+        return None
     # "in <category id> create a channel #x" -> "create a channel #x in category <#id>".
     lead = _LEADING_CATEGORY_ID_RE.match(t)
     if lead:
@@ -856,6 +866,8 @@ def parse_category_followup(text: str):
     t = _POLITE_PREFIX_RE.sub("", t).strip()
     t = _TRAILING_POLITE_RE.sub("", t).strip()
     if not t:
+        return None
+    if _GOAL_HINT_RE.search(t):
         return None
     implicit = _IMPLICIT_CATEGORY_RE.search(t)
     if not implicit:
@@ -1369,6 +1381,126 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict, preset_ch
     return True
 
 
+def _is_channel_intent(text: str) -> bool:
+    """True when a message is about making or changing categories/channels."""
+    low = (text or "").lower()
+    if not re.search(r"\b(channel|saluran|kanal|category|kategori)\b", low):
+        return False
+    if re.search(
+        r"\b(create|make|add|new|buat|bikin|tambah|edit|ubah|atur|set|private|public|"
+        r"privat|publik|voice|suara|text|teks)\b", low):
+        return True
+    if _GOAL_HINT_RE.search(low):
+        return True
+    return False
+
+
+def _extract_json_object(text: str):
+    """Pull the first JSON object out of an AI reply."""
+    if not text:
+        return None
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+async def _plan_channel_actions(text: str, guild: discord.Guild):
+    """Ask the AI to turn a vague goal into a list of channel/category actions.
+
+    Returns (thought, operations) or None. Each operation is
+    {"kind": "setup"|"edit", "parsed": {...}}.
+    """
+    try:
+        import chat
+    except Exception:
+        return None
+    if not getattr(chat, "AI_ENABLED", False):
+        return None
+
+    cats = ", ".join(c.name for c in getattr(guild, "categories", [])[:20])
+    chs = ", ".join(f"#{c.name}" for c in getattr(guild, "text_channels", [])[:30])
+    system = (
+        "You are a planner for a Discord server bot. Turn a moderator's "
+        "natural-language goal into a JSON plan for creating or editing "
+        "categories and channels. Understand the meaning; do not copy the "
+        "request word for word.\n\n"
+        "Available operations:\n"
+        "1. setup: create a category and/or channels. parsed fields: "
+        'action ("category", "channel", or "both"), category (name, id, or null), '
+        'channels (list of {"name": "name-without-hash", "type": "text" or "voice"}), '
+        'policy ({"private": bool, "public": bool, "roles": [role names or "@everyone"], '
+        '"allow": bool, "secure": [role names], "deny": {}}), settings ({}).\n'
+        "2. edit: change an existing channel or category. parsed fields: "
+        'target (["last", null] or ["here", null] or ["id", "123"] or ["name", "channel"]), '
+        "policy, settings.\n\n"
+        "Rules:\n"
+        "- Infer sensible names. A request about members chatting and sharing work "
+        'usually becomes a public category named "General" with #general and #showcase.\n'
+        "- Add a voice channel only when the request clearly asks for voice or calls.\n"
+        "- Reuse an existing category or channel when it fits; otherwise create new.\n"
+        "- Discord names use lowercase letters, numbers and hyphens.\n"
+        "- Keep the plan small: at most one category and a few channels.\n"
+        "- Output ONLY valid JSON, no markdown: "
+        '{"thought": "short plan in the user\'s language", "operations": [{"kind": "setup", "parsed": {...}}]}.\n'
+        "- If the request is not about categories or channels, return "
+        '{"thought": "not applicable", "operations": []}.'
+    )
+    user_prompt = (
+        f"Existing categories: {cats or '(none)'}\n"
+        f"Existing channels: {chs or '(none)'}\n"
+        f"Request: {text}"
+    )
+    try:
+        reply = await chat._ai_request(system, [{"role": "user", "content": user_prompt}])
+    except Exception as e:
+        print(f"Channel planner AI failed: {e}")
+        return None
+    data = _extract_json_object(reply or "")
+    if not isinstance(data, dict):
+        return None
+    ops_raw = data.get("operations")
+    if not isinstance(ops_raw, list):
+        return None
+    ops = []
+    for item in ops_raw:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        parsed = item.get("parsed")
+        if kind == "setup" and isinstance(parsed, dict):
+            parsed.setdefault("action", "both" if parsed.get("channels") else "category")
+            if parsed.get("action") not in ("category", "channel", "both"):
+                parsed["action"] = "both" if parsed.get("channels") else "category"
+            if not isinstance(parsed.get("channels"), list):
+                parsed["channels"] = []
+            if not isinstance(parsed.get("policy"), dict):
+                parsed["policy"] = {}
+            if not isinstance(parsed.get("settings"), dict):
+                parsed["settings"] = {}
+            if parsed.get("category") is not None and not isinstance(parsed.get("category"), str):
+                parsed["category"] = str(parsed.get("category"))
+            ops.append({"kind": "setup", "parsed": parsed})
+        elif kind == "edit" and isinstance(parsed, dict):
+            target = parsed.get("target")
+            if isinstance(target, list) and len(target) == 2:
+                parsed["target"] = (target[0], target[1])
+            elif not isinstance(target, tuple):
+                parsed["target"] = ("last", None)
+            if not isinstance(parsed.get("policy"), dict):
+                parsed["policy"] = {}
+            if not isinstance(parsed.get("settings"), dict):
+                parsed["settings"] = {}
+            ops.append({"kind": "edit", "parsed": parsed})
+    if not ops:
+        return None
+    thought = str(data.get("thought") or "").strip()
+    return thought, ops
+
+
 async def try_handle_action(message: discord.Message, text: str) -> bool:
     """Run a natural-language moderator task. Return True if the message was handled."""
     # Create a channel in the recent category: "make a channel named #staff in it".
@@ -1413,6 +1545,34 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
             )
             return True
         return await _handle_channel_edit(message, edit, preset_channel=recalled)
+
+    # Understand a vague goal about categories/channels with an AI planner.
+    if _is_channel_intent(text):
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        planned = await _plan_channel_actions(text, message.guild)
+        if planned is not None:
+            thought, ops = planned
+            if thought:
+                await message.reply(
+                    f"Rencana saya: {thought}",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            for op in ops:
+                parsed = op["parsed"]
+                if op["kind"] == "setup":
+                    await _handle_channel_setup(message, parsed)
+                elif op["kind"] == "edit":
+                    recalled = None
+                    target = parsed.get("target", ("last", None))
+                    if isinstance(target, tuple) and target and target[0] == "last":
+                        recalled = _recall_channel(message) or _recall_category(message)
+                    await _handle_channel_edit(message, parsed, preset_channel=recalled)
+            return True
 
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
