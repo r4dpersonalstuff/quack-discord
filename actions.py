@@ -366,6 +366,16 @@ _CATEGORY_TARGET_RE = re.compile(
     r"(?:(?:the|a|an|new|baru)\s+)?(?:category|kategori)\b\s*(.*)$",
     re.I | re.S,
 )
+_CATEGORY_ID_RE = re.compile(
+    r"\b(?:in|into|inside|under|within|to|di\s+dalam|didalam|di|dalam|ke|masuk\s+ke)\s+"
+    r"(?:(?:category|kategori)\s+)?(?:<#(\d+)>|(\d{15,25})\b)",
+    re.I,
+)
+_LEADING_CATEGORY_ID_RE = re.compile(
+    r"^(?:in|into|inside|under|within|di\s+dalam|didalam|di|dalam|ke|masuk\s+ke)\s+"
+    r"(?:(?:category|kategori)\s+)?(?:<#(\d+)>|(\d{15,25})\b)[,:]?\s*(.+)$",
+    re.I | re.S,
+)
 _CATEGORY_AFTER_RE = re.compile(
     r"\b(?:in|inside|under|di\s+dalam|didalam|di|dalam)\s+(?:(?:the|a|an)\s+)?(.+?)\s+"
     r"(?:category|kategori)\b",
@@ -628,11 +638,11 @@ def _extract_settings(text: str) -> tuple[dict, list[tuple[int, int]]]:
 
     # Topic.
     m = re.search(
-        rf"\b(?:topic|topik)\b(?:\s+(?:(?:of|untuk|dari)\s+)?{ch})?\s*"
+        rf"\b(?:topic|topik)\b(?:\s+(?:(?:of|untuk|dari)\s+)?(?:{ch}|it|this|that))?\s*"
         rf"(?:to|jadi|menjadi|ke|=|:)\s*(?P<topic>.+)$", text, re.I | re.S)
     if not m:
         m = re.search(
-            rf"\b(?:set|ganti|ubah|change)\s+(?:the\s+)?(?:channel\s+)?{ch}?\s*"
+            rf"\b(?:set|ganti|ubah|change)\s+(?:the\s+)?(?:channel\s+)?(?:{ch}|it|this|that)?\s*"
             rf"(?:topic|topik)\s*(?:to|jadi|menjadi|ke|=|:)\s*(?P<topic>.+)$", text, re.I | re.S)
     if not m:
         m = re.search(
@@ -734,6 +744,11 @@ def parse_channel_setup(text: str):
     t = _POLITE_PREFIX_RE.sub("", t).strip()
     t = _TRAILING_POLITE_RE.sub("", t).strip()
     t = _INSIDE_IT_RE.sub(" ", t)
+    # "in <category id> create a channel #x" -> "create a channel #x in category <#id>".
+    lead = _LEADING_CATEGORY_ID_RE.match(t)
+    if lead:
+        lcid = lead.group(1) or lead.group(2)
+        t = lead.group(3).strip() + f" in category <#{lcid}>"
     if not re.match(
         r"^(?:create|make|add|new|buat|bikin|buatkan|bikinkan|tambah|tambahkan)\b\s*.+$",
         t, re.I | re.S,
@@ -787,15 +802,25 @@ def parse_channel_setup(text: str):
     ctype = "voice" if (chm.group(1) or "").lower() in ("voice", "suara") else "text"
     tail = re.sub(r"^(?:baru|new)(?:\s+|$)", "", chm.group(2).strip(), flags=re.I).strip()
     cat_name = None
-    cat_m = _CATEGORY_TARGET_RE.search(tail)
-    if cat_m:
-        cat_name = _clean_name(cat_m.group(1))
-        tail = tail[:cat_m.start()]
+    id_m = _CATEGORY_ID_RE.search(tail)
+    if id_m:
+        cat_name = id_m.group(1) or id_m.group(2)
+        tail = tail[:id_m.start()]
     else:
-        cat_m = _CATEGORY_AFTER_RE.search(tail)
+        cat_m = _CATEGORY_TARGET_RE.search(tail)
         if cat_m:
-            cat_name = _clean_name(cat_m.group(1))
+            raw_cat = cat_m.group(1).strip()
+            ref = re.match(r"^(?:<#(\d+)>|(\d{15,25}))\b", raw_cat)
+            if ref:
+                cat_name = ref.group(1) or ref.group(2)
+            else:
+                cat_name = _clean_name(raw_cat)
             tail = tail[:cat_m.start()]
+        else:
+            cat_m = _CATEGORY_AFTER_RE.search(tail)
+            if cat_m:
+                cat_name = _clean_name(cat_m.group(1))
+                tail = tail[:cat_m.start()]
     name_part = _NAME_INTRO_RE.sub("", tail.strip()).strip()
     channels = []
     for name in _split_channel_names(name_part):
@@ -1184,10 +1209,16 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_c
     category = preset_category
     cat_name = parsed.get("category") if category is None else None
     if cat_name:
-        existing = discord.utils.find(
-            lambda c: isinstance(c, discord.CategoryChannel) and c.name.lower() == cat_name.lower(),
-            guild.categories,
-        )
+        existing = None
+        if cat_name.isdigit():
+            found = guild.get_channel(int(cat_name))
+            if isinstance(found, discord.CategoryChannel):
+                existing = found
+        if existing is None:
+            existing = discord.utils.find(
+                lambda c: isinstance(c, discord.CategoryChannel) and c.name.lower() == cat_name.lower(),
+                guild.categories,
+            )
         if existing:
             category = existing
             notes.append(f"Category **{existing.name}** already exists, so I used it.")
@@ -1296,13 +1327,23 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict, preset_ch
     if applied:
         notes.append(f"Updated permissions in {channel.mention} for {', '.join(applied)}.")
     failed.extend(perm_failed)
-    setting_notes, setting_failed = await _apply_settings(channel, guild,
-                                                           parsed.get("settings") or {},
-                                                           message.author)
-    notes.extend(setting_notes)
-    failed.extend(setting_failed)
-    if applied or setting_notes:
-        _remember_channel(message, channel)
+    is_category = isinstance(channel, discord.CategoryChannel)
+    if is_category:
+        # Categories only support permissions; report settings that do not apply.
+        settings = parsed.get("settings") or {}
+        ignored = [k for k in settings if k != "name"]
+        if ignored:
+            failed.append("settings (only channels support topic, slowmode and nsfw)")
+    else:
+        setting_notes, setting_failed = await _apply_settings(channel, guild,
+                                                               parsed.get("settings") or {},
+                                                               message.author)
+        notes.extend(setting_notes)
+        failed.extend(setting_failed)
+        if applied or setting_notes:
+            _remember_channel(message, channel)
+    if is_category and applied:
+        _remember_category(message, channel)
     if failed:
         notes.append("Failed: " + "; ".join(failed))
     await reply("\n".join(notes) or "Nothing was changed.")
@@ -1311,35 +1352,8 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict, preset_ch
 
 async def try_handle_action(message: discord.Message, text: str) -> bool:
     """Run a natural-language moderator task. Return True if the message was handled."""
-    # Create a category and/or channels.
-    setup = parse_channel_setup(text)
-    if setup is not None:
-        if not can_manage_channels(message.author):
-            await message.reply(
-                "Only moderators with the Manage Channels permission can ask me to do that.",
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return True
-        return await _handle_channel_setup(message, setup)
-
-    # Edit an existing channel: permissions and settings.
-    edit = parse_channel_edit(text)
-    if edit is not None:
-        recalled = None
-        if edit["target"][0] == "last":
-            # Follow-up: use the moderator's recent channel. No context, no action.
-            recalled = _recall_channel(message)
-            if recalled is None:
-                return False
-        if not can_manage_channels(message.author):
-            await message.reply(
-                "Only moderators with the Manage Channels permission can ask me to do that.",
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return True
-        return await _handle_channel_edit(message, edit, preset_channel=recalled)
-
-    # Create a channel in the recent category: "make #general in it".
+    # Create a channel in the recent category: "make a channel named #staff in it".
+    # Checked before setup so the channel lands in the recent category, not at the top level.
     followup = parse_category_followup(text)
     if followup is not None:
         recalled_category = _recall_category(message)
@@ -1352,6 +1366,34 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
             )
             return True
         return await _handle_channel_setup(message, followup, preset_category=recalled_category)
+
+    # Create a category and/or channels.
+    setup = parse_channel_setup(text)
+    if setup is not None:
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        return await _handle_channel_setup(message, setup)
+
+    # Edit an existing channel (or category): permissions and settings.
+    edit = parse_channel_edit(text)
+    if edit is not None:
+        recalled = None
+        if edit["target"][0] == "last":
+            # Follow-up: use the moderator's recent channel, then recent category.
+            recalled = _recall_channel(message) or _recall_category(message)
+            if recalled is None:
+                return False
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        return await _handle_channel_edit(message, edit, preset_channel=recalled)
 
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
