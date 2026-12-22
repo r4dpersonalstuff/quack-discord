@@ -607,24 +607,33 @@ def _extract_policy(text: str) -> tuple[dict, list[tuple[int, int]]]:
         policy["allow"].setdefault("@everyone", set()).add("send_messages")
 
     # 7. Private and public.
+    # In "make a private category" the adjective describes the new channel or
+    # category, so only remove the adjective and keep the create verb.
+    channel_noun = r"(?:(?:text|teks|voice|suara)\s+)?(?:channels?|categories|category|kategori|saluran|kanal)\b"
     private_re = re.compile(
+        rf"\b(?:private|privat|tertutup)\b(?=\s+{channel_noun})|"
         rf"{_POLICY_PREFIX}(?:(?:make|set|ubah|jadikan|turn|bikin|buat)(?:\s+{_CHANNEL_ANY})*\s+"
-        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:private|privat|tertutup)\b|"
-        rf"(?:private|privat)\s+channel\b)", re.I)
+        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:private|privat|tertutup)\b"
+        rf"(?!\s+{channel_noun})|"
+        rf"(?:private|privat)\s+channel\b|"
+        rf"\b(?:kategori|channels?|kanal|saluran)\s+(private|privat|tertutup)\b)", re.I)
     for m in private_re.finditer(text):
         if not free(m):
             continue
-        spans.append((m.start(), m.end()))
+        spans.append((m.start(1), m.end(1)) if m.group(1) else (m.start(), m.end()))
         policy["private"] = True
 
     public_re = re.compile(
+        rf"\b(?:public|publik|terbuka)\b(?=\s+{channel_noun})|"
         rf"{_POLICY_PREFIX}(?:(?:make|set|ubah|jadikan|turn|bikin|buat)(?:\s+{_CHANNEL_ANY})*\s+"
-        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:public|publik|terbuka)\b|"
-        rf"(?:public|publik)\s+channel\b)", re.I)
+        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:public|publik|terbuka)\b"
+        rf"(?!\s+{channel_noun})|"
+        rf"(?:public|publik)\s+channel\b|"
+        rf"\b(?:kategori|channels?|kanal|saluran)\s+(public|publik|terbuka)\b)", re.I)
     for m in public_re.finditer(text):
         if not free(m):
             continue
-        spans.append((m.start(), m.end()))
+        spans.append((m.start(1), m.end(1)) if m.group(1) else (m.start(), m.end()))
         policy["public"] = True
 
     return policy, spans
@@ -1207,6 +1216,7 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_c
     notes = []
     failed = []
     category = preset_category
+    cat_created = False
     cat_name = parsed.get("category") if category is None else None
     if cat_name:
         existing = None
@@ -1226,6 +1236,7 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_c
             try:
                 category = await guild.create_category(
                     cat_name, reason=f"Requested by {message.author}")
+                cat_created = True
                 notes.append(f"Created category **{category.name}**.")
             except discord.Forbidden:
                 await reply("I could not create the category: missing permission.")
@@ -1235,6 +1246,14 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_c
                 return True
     if category is not None:
         _remember_category(message, category)
+        # "make a private category" sets permissions on the category itself.
+        # For "create a private channel in <category>" the policy is for the channel.
+        if parsed.get("action") == "category" or cat_created:
+            cat_applied, cat_failed = await _apply_policy(
+                category, guild, parsed.get("policy") or {}, message.author)
+            if cat_applied:
+                notes.append(f"Updated permissions in **{category.name}** for {', '.join(cat_applied)}.")
+            failed.extend(cat_failed)
 
     made = []
     for ch in parsed.get("channels") or []:
