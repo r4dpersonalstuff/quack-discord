@@ -322,13 +322,11 @@ async def send_daily_quiz(interaction, topic=""):
     channel = interaction.channel
     question, keywords = await _generate_quiz_question(topic or "")
     points = 10
-    embed = discord.Embed(
-        title="Daily Quiz",
-        description=question,
-        color=discord.Color.blurple(),
+    content = (
+        f"**Daily Quiz**\n{question}\n"
+        f"Reply to this message with your answer. {points} points for a correct answer."
     )
-    embed.set_footer(text=f"Reply to this message with your answer. {points} points for a correct answer.")
-    msg = await interaction.followup.send(embed=embed, wait=True)
+    msg = await interaction.followup.send(content, wait=True)
     if msg is not None:
         _store_quiz(guild.id, channel.id, msg.id, interaction.user.id, question, keywords, points)
     await interaction.followup.send("Quiz sent. Members can reply to the message above to answer.", ephemeral=True)
@@ -346,22 +344,19 @@ async def send_random_fun(interaction, kind="random"):
 
     if kind == "fact":
         content = await _generate_fact()
-        embed = discord.Embed(title="Fun Fact", description=content, color=discord.Color.green())
-        msg = await interaction.followup.send(embed=embed, wait=True)
+        msg = await interaction.followup.send(f"**Fun Fact**\n{content}", wait=True)
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "fact", content)
     elif kind == "riddle":
         riddle, answer, keywords = await _generate_riddle()
-        embed = discord.Embed(title="Riddle", description=riddle, color=discord.Color.gold())
-        embed.set_footer(text="Reply to this message with your guess.")
-        msg = await interaction.followup.send(embed=embed, wait=True)
+        text = f"**Riddle**\n{riddle}\nReply to this message with your guess."
+        msg = await interaction.followup.send(text, wait=True)
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "riddle", riddle, answer=answer, keywords=keywords)
     else:
         content = await _generate_opinion()
-        embed = discord.Embed(title="Opinion", description=content, color=discord.Color.purple())
-        embed.set_footer(text="Reply to this message with your thoughts.")
-        msg = await interaction.followup.send(embed=embed, wait=True)
+        text = f"**Opinion**\n{content}\nReply to this message with your thoughts."
+        msg = await interaction.followup.send(text, wait=True)
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "opinion", content)
     await interaction.followup.send(f"Sent a {kind} post.", ephemeral=True)
@@ -371,20 +366,15 @@ async def send_quiz_leaderboard(interaction):
     guild = interaction.guild
     month = _month_key()
     rows = _top_scores(guild.id, month, 10)
-    embed = discord.Embed(
-        title=f"Quiz Leaderboard - {month}",
-        color=discord.Color.gold(),
-    )
+    lines = [f"**Quiz Leaderboard - {month}**"]
     if not rows:
-        embed.description = "No scores yet this month."
+        lines.append("No scores yet this month.")
     else:
-        lines = []
         medals = ["🥇", "🥈", "🥉"]
         for i, row in enumerate(rows, start=1):
             prefix = medals[i - 1] if i <= 3 else f"**{i}.**"
             lines.append(f"{prefix} <@{row['user_id']}> - **{row['points']}** points ({row['correct']} correct)")
-        embed.description = "\n".join(lines)
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.send_message("\n".join(lines))
 
 
 # ---------- message handling ----------
