@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from urllib.parse import unquote, urlparse
 
 import aiohttp
@@ -29,6 +30,49 @@ import discord
 from market import DB_NAME
 
 _ALLOW_KEY = "bot_actions_users:{}"
+
+# Short-lived memory of the last channel a moderator created or edited.
+# Follow-ups like "make it private" then apply to that channel. Kept in memory
+# only, per server and per user, and dropped after the TTL.
+_RECENT_CONTEXT_TTL = 600
+try:
+    _RECENT_CONTEXT_TTL = max(1, int(os.getenv("CHANNEL_CONTEXT_TTL", "600")))
+except (TypeError, ValueError):
+    _RECENT_CONTEXT_TTL = 600
+_RECENT_CONTEXT_MAX = 5000
+_recent_channels: dict[tuple[int, int], tuple[float, int]] = {}
+
+
+def _remember_channel(message: discord.Message, channel) -> None:
+    """Remember the channel this moderator just touched, for a short time."""
+    if getattr(message, "guild", None) is None or channel is None:
+        return
+    key = (message.guild.id, message.author.id)
+    now = time.monotonic()
+    _recent_channels[key] = (now, channel.id)
+    if len(_recent_channels) > _RECENT_CONTEXT_MAX:
+        cutoff = now - _RECENT_CONTEXT_TTL
+        for k in [k for k, v in _recent_channels.items() if v[0] < cutoff]:
+            _recent_channels.pop(k, None)
+
+
+def _recall_channel(message: discord.Message):
+    """Return the moderator's recent channel, or None when missing or expired."""
+    if getattr(message, "guild", None) is None:
+        return None
+    key = (message.guild.id, message.author.id)
+    entry = _recent_channels.get(key)
+    if entry is None:
+        return None
+    ts, channel_id = entry
+    if time.monotonic() - ts > _RECENT_CONTEXT_TTL:
+        _recent_channels.pop(key, None)
+        return None
+    channel = message.guild.get_channel_or_thread(channel_id)
+    if channel is None:
+        _recent_channels.pop(key, None)
+        return None
+    return channel
 
 _VERBS = {
     "say": "plain",
@@ -761,7 +805,9 @@ def parse_channel_edit(text: str):
         elif re.search(r"\b(?:this\s+channel|channel\s+ini|here|disini|di\s+sini)\b", t, re.I):
             target = ("here", None)
     if target is None:
-        return None
+        # A follow-up such as "make it private" or "set the topic to X"
+        # uses the channel from the recent channel context.
+        target = ("last", None)
     return {"target": target, "policy": policy, "settings": settings}
 
 
@@ -1090,6 +1136,7 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict) -> bool:
                 s_notes, s_failed = await _apply_settings(created, guild, settings, message.author)
                 notes.extend(s_notes)
                 failed.extend(s_failed)
+            _remember_channel(message, created)
     if failed:
         notes.append("Failed: " + "; ".join(failed))
     await reply("\n".join(notes) or "Nothing was created.")
@@ -1116,7 +1163,7 @@ async def _resolve_edit_target(message: discord.Message, target):
     return None
 
 
-async def _handle_channel_edit(message: discord.Message, parsed: dict) -> bool:
+async def _handle_channel_edit(message: discord.Message, parsed: dict, preset_channel=None) -> bool:
     """Change permissions or settings on an existing channel."""
     guild = message.guild
 
@@ -1128,7 +1175,9 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict) -> bool:
         await reply("I need the Manage Channels permission to edit channels.")
         return True
 
-    channel = await _resolve_edit_target(message, parsed["target"])
+    channel = preset_channel
+    if channel is None:
+        channel = await _resolve_edit_target(message, parsed["target"])
     if channel is None:
         await reply("I could not find that channel.")
         return True
@@ -1145,6 +1194,8 @@ async def _handle_channel_edit(message: discord.Message, parsed: dict) -> bool:
                                                            message.author)
     notes.extend(setting_notes)
     failed.extend(setting_failed)
+    if applied or setting_notes:
+        _remember_channel(message, channel)
     if failed:
         notes.append("Failed: " + "; ".join(failed))
     await reply("\n".join(notes) or "Nothing was changed.")
@@ -1167,13 +1218,19 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
     # Edit an existing channel: permissions and settings.
     edit = parse_channel_edit(text)
     if edit is not None:
+        recalled = None
+        if edit["target"][0] == "last":
+            # Follow-up: use the moderator's recent channel. No context, no action.
+            recalled = _recall_channel(message)
+            if recalled is None:
+                return False
         if not can_manage_channels(message.author):
             await message.reply(
                 "Only moderators with the Manage Channels permission can ask me to do that.",
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return True
-        return await _handle_channel_edit(message, edit)
+        return await _handle_channel_edit(message, edit, preset_channel=recalled)
 
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
