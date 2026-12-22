@@ -56,6 +56,7 @@ from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
+import daily_fun
 from level_rewards import (
     migrate_level_rewards_db, set_level_reward, remove_level_reward, get_level_rewards,
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
@@ -92,6 +93,8 @@ intents.members = True
 # Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+daily_fun.register_commands(bot)
 
 # RDS AI Instructor voice manager
 rds_voice = rds_voice_mod.VoiceManager(bot)
@@ -187,6 +190,7 @@ def init_db():
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
+        daily_fun.migrate_fun_db(cursor)
         migrate_level_rewards_db(cursor)
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
@@ -510,6 +514,14 @@ async def on_message(message: discord.Message):
                 return
         except Exception as e:
             print(f"Trivia answer recording failed for {message.author.id}: {e}")
+
+    # --- DAILY QUIZ / RANDOM FUN ---
+    if message.guild:
+        try:
+            if await daily_fun.handle_fun_message(bot, message):
+                return
+        except Exception as e:
+            print(f"Daily fun handling failed for {message.author.id}: {e}")
 
     if await handle_chat(bot, message):
         return
