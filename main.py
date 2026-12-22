@@ -316,6 +316,19 @@ async def before_check_trivia_events():
     await bot.wait_until_ready()
 
 
+@tasks.loop(seconds=60)
+async def check_auto_quiz():
+    try:
+        await daily_fun.auto_quiz_tick(bot)
+    except Exception as e:
+        print(f"Auto quiz scheduler failed: {e}")
+
+
+@check_auto_quiz.before_loop
+async def before_check_auto_quiz():
+    await bot.wait_until_ready()
+
+
 FIRST_MESSAGE_XP = 10
 MESSAGE_XP_MIN, MESSAGE_XP_MAX = 15, 25
 # XP anti-spam: one member earns message XP at most once per this many seconds.
@@ -3910,6 +3923,8 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
+    if not check_auto_quiz.is_running():
+        check_auto_quiz.start()
     if not check_rank_timeouts.is_running():
         check_rank_timeouts.start()
 

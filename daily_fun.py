@@ -3,17 +3,19 @@
 Moderators send content with slash commands. Members answer by replying to
 the bot's message. Scores are kept per calendar month.
 """
+import asyncio
 import json
 import random
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
 
-from market import DB_NAME
+from market import DB_NAME, get_setting, set_setting, get_text_setting, set_text_setting
 
 
 # ---------- database ----------
@@ -316,20 +318,299 @@ def _mark_post_revealed(post_id, user_id):
 
 # ---------- sending ----------
 
-async def send_daily_quiz(interaction, topic=""):
-    await interaction.response.defer()
-    guild = interaction.guild
-    channel = interaction.channel
+async def _post_quiz(channel, guild_id, author_id, topic=""):
     question, keywords = await _generate_quiz_question(topic or "")
     points = 10
     content = (
         f"**Daily Quiz**\n{question}\n"
         f"Reply to this message with your answer. {points} points for a correct answer."
     )
-    msg = await interaction.followup.send(content, wait=True)
-    if msg is not None:
-        _store_quiz(guild.id, channel.id, msg.id, interaction.user.id, question, keywords, points)
-    await interaction.followup.send("Quiz sent. Members can reply to the message above to answer.", ephemeral=True)
+    msg = await channel.send(content)
+    _store_quiz(guild_id, channel.id, msg.id, author_id, question, keywords, points)
+    return msg
+
+
+# ---------- auto quiz settings ----------
+
+AUTO_ENABLED_KEY = "DAILY_QUIZ_AUTO_ENABLED"
+AUTO_HOUR_KEY = "DAILY_QUIZ_AUTO_HOUR"
+AUTO_TZ_KEY = "DAILY_QUIZ_AUTO_TIMEZONE"
+AUTO_CHANNEL_KEY = "DAILY_QUIZ_AUTO_CHANNEL_ID"
+AUTO_LAST_KEY = "DAILY_QUIZ_AUTO_LAST"
+AUTO_DEFAULT_HOUR = 9
+AUTO_DEFAULT_TZ = "Asia/Jakarta"
+COMMON_TIMEZONES = [
+    ("Asia/Jakarta", "Jakarta (WIB, UTC+7)"),
+    ("Asia/Makassar", "Makassar (WITA, UTC+8)"),
+    ("Asia/Jayapura", "Jayapura (WIT, UTC+9)"),
+    ("Asia/Singapore", "Singapore"),
+    ("Asia/Kuala_Lumpur", "Kuala Lumpur"),
+    ("Asia/Bangkok", "Bangkok"),
+    ("Asia/Tokyo", "Tokyo"),
+    ("Asia/Seoul", "Seoul"),
+    ("Asia/Kolkata", "India"),
+    ("Asia/Dubai", "Dubai"),
+    ("Europe/London", "London"),
+    ("Europe/Berlin", "Berlin"),
+    ("America/New_York", "New York"),
+    ("America/Chicago", "Chicago"),
+    ("America/Los_Angeles", "Los Angeles"),
+    ("Australia/Sydney", "Sydney"),
+    ("UTC", "UTC"),
+]
+_auto_quiz_lock = asyncio.Lock()
+
+
+def auto_quiz_enabled():
+    return bool(get_setting(AUTO_ENABLED_KEY, 0))
+
+
+def auto_quiz_hour():
+    hour = get_setting(AUTO_HOUR_KEY, AUTO_DEFAULT_HOUR)
+    return hour if 0 <= hour <= 23 else AUTO_DEFAULT_HOUR
+
+
+def auto_quiz_timezone_name():
+    name = get_text_setting(AUTO_TZ_KEY, AUTO_DEFAULT_TZ) or AUTO_DEFAULT_TZ
+    try:
+        ZoneInfo(name)
+    except Exception:
+        return AUTO_DEFAULT_TZ
+    return name
+
+
+def auto_quiz_timezone():
+    return ZoneInfo(auto_quiz_timezone_name())
+
+
+def auto_quiz_channel_id():
+    return get_setting(AUTO_CHANNEL_KEY, 0)
+
+
+def _next_auto_quiz_timestamp():
+    tz = auto_quiz_timezone()
+    now = datetime.now(tz)
+    target = now.replace(hour=auto_quiz_hour(), minute=0, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return int(target.timestamp())
+
+
+async def auto_quiz_tick(bot):
+    """Send the quiz once when the local hour matches the auto quiz setting."""
+    if not auto_quiz_enabled():
+        return
+    now = datetime.now(auto_quiz_timezone())
+    if now.hour != auto_quiz_hour():
+        return
+    channel_id = auto_quiz_channel_id()
+    if not channel_id:
+        return
+    run_key = int(now.strftime("%Y%m%d%H"))
+    if get_setting(AUTO_LAST_KEY, 0) == run_key:
+        return
+    if _auto_quiz_lock.locked():
+        return
+    async with _auto_quiz_lock:
+        if get_setting(AUTO_LAST_KEY, 0) == run_key:
+            return
+        channel = bot.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(channel_id)
+            except Exception as e:
+                print(f"Auto quiz channel fetch failed: {e}")
+                return
+        try:
+            await _post_quiz(
+                channel,
+                getattr(getattr(channel, "guild", None), "id", 0),
+                bot.user.id if bot.user else 0,
+                "",
+            )
+        except Exception as e:
+            print(f"Auto quiz send failed: {e}")
+            return
+        set_setting(AUTO_LAST_KEY, run_key)
+
+
+class AutoQuizHourModal(discord.ui.Modal, title="Auto quiz hour"):
+    def __init__(self, panel):
+        super().__init__(timeout=600)
+        self.panel = panel
+        tz_name = auto_quiz_timezone_name()
+        self.hour_input = discord.ui.TextInput(
+            label=f"Hour in {tz_name} (0-23)",
+            placeholder="For example 9 for 09:00.",
+            default=f"{auto_quiz_hour():02d}",
+            max_length=2,
+        )
+        self.add_item(self.hour_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        text = self.hour_input.value.strip()
+        if not text.isdigit() or not 0 <= int(text) <= 23:
+            return await interaction.response.send_message(
+                "The hour must be a whole number from 0 to 23.", ephemeral=True
+            )
+        hour = int(text)
+        set_setting(AUTO_HOUR_KEY, hour)
+        if not auto_quiz_channel_id():
+            set_setting(AUTO_CHANNEL_KEY, interaction.channel.id)
+        tz_name = auto_quiz_timezone_name()
+        await interaction.response.send_message(
+            f"Auto quiz time set to **{hour:02d}:00** ({tz_name}).", ephemeral=True
+        )
+        await self.panel.refresh_message()
+
+
+class AutoQuizTimezoneModal(discord.ui.Modal, title="Auto quiz timezone"):
+    def __init__(self, panel):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.zone_input = discord.ui.TextInput(
+            label="Timezone name",
+            placeholder="For example Europe/Paris or Asia/Jakarta",
+            default=auto_quiz_timezone_name(),
+            max_length=64,
+        )
+        self.add_item(self.zone_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        name = self.zone_input.value.strip()
+        try:
+            ZoneInfo(name)
+        except Exception:
+            return await interaction.response.send_message(
+                "Unknown timezone. Use an IANA name like Asia/Jakarta or Europe/Paris.",
+                ephemeral=True,
+            )
+        set_text_setting(AUTO_TZ_KEY, name)
+        await interaction.response.send_message(
+            f"Auto quiz timezone set to **{name}**.", ephemeral=True
+        )
+        await self.panel.refresh_message()
+
+
+class DailyQuizPanelView(discord.ui.View):
+    """Plain-text panel for sending quizzes and setting the auto quiz."""
+
+    def __init__(self, author_id: int, guild_id: int, channel_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.message = None
+        self.tz_select = discord.ui.Select(
+            placeholder="Choose local timezone", row=3, options=self._tz_options()
+        )
+        self.tz_select.callback = self.pick_timezone
+        self.add_item(self.tz_select)
+        self.refresh_buttons()
+
+    def _tz_options(self):
+        current = auto_quiz_timezone_name()
+        options = []
+        known = [name for name, _ in COMMON_TIMEZONES]
+        if current not in known:
+            options.append(discord.SelectOption(
+                label=current, value=current, description="Current timezone", default=True
+            ))
+        for name, label in COMMON_TIMEZONES:
+            options.append(discord.SelectOption(
+                label=label, value=name, description=name, default=name == current
+            ))
+        options.append(discord.SelectOption(
+            label="Other timezone...", value="__other__", description="Type any IANA timezone name"
+        ))
+        return options
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another user.", ephemeral=True
+        )
+        return False
+
+    def refresh_buttons(self):
+        on = auto_quiz_enabled()
+        self.toggle_button.label = f"Auto Quiz: {'On' if on else 'Off'}"
+        self.toggle_button.style = (
+            discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+        )
+        self.tz_select.options = self._tz_options()
+
+    def panel_text(self):
+        enabled = auto_quiz_enabled()
+        hour = auto_quiz_hour()
+        tz_name = auto_quiz_timezone_name()
+        channel_id = auto_quiz_channel_id()
+        next_ts = _next_auto_quiz_timestamp()
+        channel_text = f"<#{channel_id}>" if channel_id else "Not set"
+        lines = [
+            "**Daily Quiz Panel**",
+            f"Auto quiz: **{'On' if enabled else 'Off'}**",
+            f"Time: **{hour:02d}:00 {tz_name}** (in your time: <t:{next_ts}:t>)",
+            f"Channel: {channel_text}",
+        ]
+        if enabled:
+            lines.append(f"Next quiz: <t:{next_ts}:F> (<t:{next_ts}:R>)")
+        lines.append("")
+        lines.append("Press Send Quiz Now to post one quiz. Members answer by replying to the quiz message.")
+        return "\n".join(lines)
+
+    async def refresh_message(self):
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(content=self.panel_text(), view=self)
+        except discord.HTTPException:
+            pass
+
+    @discord.ui.button(label="Send Quiz Now", style=discord.ButtonStyle.primary, row=0)
+    async def send_now(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await _post_quiz(interaction.channel, self.guild_id, interaction.user.id, "")
+        except Exception as e:
+            await interaction.followup.send(f"Could not send the quiz: {e}", ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Quiz sent. Members can reply to the message in this channel to answer.",
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Auto Quiz: Off", style=discord.ButtonStyle.secondary, row=1)
+    async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        new_state = not auto_quiz_enabled()
+        if new_state and not auto_quiz_channel_id():
+            set_setting(AUTO_CHANNEL_KEY, self.channel_id)
+        set_setting(AUTO_ENABLED_KEY, 1 if new_state else 0)
+        self.refresh_buttons()
+        await interaction.response.edit_message(content=self.panel_text(), view=self)
+
+    @discord.ui.button(label="Set Hour", style=discord.ButtonStyle.primary, row=1)
+    async def set_hour(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutoQuizHourModal(self))
+
+    @discord.ui.button(label="Use This Channel", style=discord.ButtonStyle.secondary, row=1)
+    async def use_channel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        set_setting(AUTO_CHANNEL_KEY, self.channel_id)
+        await interaction.response.edit_message(content=self.panel_text(), view=self)
+
+    async def pick_timezone(self, interaction: discord.Interaction):
+        value = self.tz_select.values[0]
+        if value == "__other__":
+            await interaction.response.send_modal(AutoQuizTimezoneModal(self))
+            return
+        set_text_setting(AUTO_TZ_KEY, value)
+        self.refresh_buttons()
+        await interaction.response.edit_message(content=self.panel_text(), view=self)
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger, row=2)
+    async def close_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="Panel closed.", view=None)
 
 
 async def send_random_fun(interaction, kind="random"):
@@ -451,14 +732,18 @@ async def handle_fun_message(bot, message):
 # ---------- command registration ----------
 
 def register_commands(bot):
-    @bot.tree.command(name="daily_quiz", description="Send a daily quiz question (moderator only)")
-    @discord.app_commands.describe(topic="Optional topic for the quiz")
+    @bot.tree.command(name="daily_quiz", description="Open the daily quiz panel (moderator only)")
     @discord.app_commands.guild_only()
-    async def daily_quiz(interaction: discord.Interaction, topic: str = ""):
+    async def daily_quiz(interaction: discord.Interaction):
         if not interaction.user.guild_permissions.manage_messages:
             await interaction.response.send_message("You need the Manage Messages permission.", ephemeral=True)
             return
-        await send_daily_quiz(interaction, topic)
+        view = DailyQuizPanelView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+        await interaction.response.send_message(view.panel_text(), view=view, ephemeral=True)
+        try:
+            view.message = await interaction.original_response()
+        except Exception:
+            pass
 
     @bot.tree.command(name="random_fun", description="Send a random fun post (moderator only)")
     @discord.app_commands.describe(kind="fact, riddle, opinion, or random")
