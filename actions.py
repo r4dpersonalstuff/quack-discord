@@ -9,6 +9,12 @@ text is sent with the message. In an embed, the image shows inside the card.
 
 Only members with Manage Messages can use these actions, plus any member
 a moderator adds with /bot_actions_access.
+
+Moderators can also ask the bot to make categories and channels, for example:
+    RaDS, create a category called Events and a channel called lineup in it
+    RaDS, buat kategori Event dan channel pengumuman
+    RaDS, buat channel #info di kategori Event
+Creating channels needs the Manage Channels permission (or the allowed list).
 """
 import io
 import json
@@ -172,6 +178,16 @@ def can_use_actions(member: discord.abc.User) -> bool:
     return member.id in get_allowed_users(member.guild.id)
 
 
+def can_manage_channels(member: discord.abc.User) -> bool:
+    """Manage Channels is enough. Extra members can be added by a moderator."""
+    if not isinstance(member, discord.Member):
+        return False
+    perms = member.guild_permissions
+    if perms.administrator or perms.manage_channels:
+        return True
+    return member.id in get_allowed_users(member.guild.id)
+
+
 # ========== PARSING ==========
 
 def _read_quoted(text: str):
@@ -245,6 +261,508 @@ def parse_host(text: str):
     if not refs and not re.search(r"\b(here|this channel|channel ini)\b", low):
         return None
     return {"instruction": rest, "refs": refs}
+
+
+# ========== CHANNEL & CATEGORY SETUP ==========
+
+_POLITE_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:please|pls|plz|tolong|coba|mohon|bisa|bisakah|can you|could you|would you|"
+    r"will you|help me|bantu(?:kan)?)\s+)+",
+    re.I,
+)
+_TRAILING_POLITE_RE = re.compile(r"\s+(?:please|pls|plz|tolong|dong|ya|yah|deh|sih)\s*[.!?]*\s*$", re.I)
+_NAME_INTRO_RE = re.compile(
+    r"^(?:(?:named|called|titled|the\s+name\s+is|with\s+name|bernama|namanya|yang\s+bernama|"
+    r"yang\s+namanya|dengan\s+nama|nama(?:nya)?|:)\s*)+",
+    re.I,
+)
+_CHANNEL_MARKER_RE = re.compile(
+    r"\b(?:with|containing|plus|dan|and|terus|lalu|then|sama|beserta|isinya)\b\s*"
+    r"(?:(?:create|make|add|buat|bikin|buatkan|bikinkan)\s+)?"
+    r"(?:(?:a|an|the|new|baru|some|beberapa)\s+)?"
+    r"(?:(?:text|teks|voice|suara)\s+)?"
+    r"(?:channels?|saluran|kanal)\b",
+    re.I,
+)
+_CATEGORY_TARGET_RE = re.compile(
+    r"\b(?:in|into|inside|under|within|to|di\s+dalam|didalam|di|dalam|ke|masuk\s+ke)\s+"
+    r"(?:(?:the|a|an|new|baru)\s+)?(?:category|kategori)\b\s*(.*)$",
+    re.I | re.S,
+)
+_CATEGORY_AFTER_RE = re.compile(
+    r"\b(?:in|inside|under|di\s+dalam|didalam|di|dalam)\s+(?:(?:the|a|an)\s+)?(.+?)\s+"
+    r"(?:category|kategori)\b",
+    re.I,
+)
+_INSIDE_IT_RE = re.compile(
+    r"\b(?:in|inside|under|into|to|di|ke)\s+(?:it|this|that|dalamnya|sana|situ|kategori\s+ini|"
+    r"category\s+ini)\b|\b(?:di\s+dalamnya|didalamnya|in\s+it|inside\s+it)\b",
+    re.I,
+)
+
+
+def _clean_name(raw: str) -> str:
+    """Turn a captured name into a plain string: no quotes, no # prefix, no edge punctuation."""
+    s = re.sub(r"<#\d+>", " ", raw or "")
+    s = s.strip().strip("\"'\u201c\u201d\u2018\u2019").strip()
+    s = s.strip(" .,!?:;").strip()
+    s = re.sub(r"^#+", "", s).strip()
+    s = s.strip(" .,!?:;").strip()
+    # Drop a leftover connector word from a removed clause, e.g. "news with".
+    prev = None
+    while prev != s:
+        prev = s
+        s = re.sub(r"\s+\b(?:with|dengan|and|dan|then|lalu|terus|make|set|so|yang|that|where|agar|supaya)\b\s*$",
+                   "", s, flags=re.I).strip()
+    return s
+
+
+def _normalize_channel_name(name: str) -> str:
+    """Discord style text channel name: lowercase words joined with hyphens."""
+    n = (name or "").strip().lower()
+    n = re.sub(r"\s+", "-", n)
+    n = re.sub(r"-+", "-", n).strip("-")
+    return n[:100] or "channel"
+
+
+def _split_channel_names(text: str) -> list[str]:
+    t = _INSIDE_IT_RE.sub(" ", text or "")
+    parts = re.split(r"\s*(?:,|;|&|\+|\band\b|\bdan\b|\bserta\b|\bplus\b)\s*", t, flags=re.I)
+    out = []
+    for part in parts:
+        p = _NAME_INTRO_RE.sub("", part.strip()).strip()
+        p = _clean_name(p)
+        if p:
+            out.append(p)
+    return out
+
+
+# ---------- permission & channel setting phrases ----------
+
+_ROLE_TOKEN = r"(?:<@&\d+>|@everyone|@here|@[\w\-.]+|\[[^\]]+\]|\"[^\"]+\"|'[^']+')"
+_ROLES = rf"(?:{_ROLE_TOKEN})(?:\s*(?:,|/|&|\band\b|\bdan\b|\bserta\b)\s*(?:{_ROLE_TOKEN}))*"
+_POLICY_PREFIX = (
+    r"(?:[,;]\s*|\b(?:and|dan|then|terus|lalu|make|bikin|buat|set|ensure|pastikan|"
+    r"agar|supaya|so\s+that|so|with|dengan|where|yang)\b\s*)*"
+)
+_WHAT = (
+    r"(?:access(?:ing)?|see(?:ing)?|view(?:ing)?|read(?:ing)?|enter|join|send(?:\s+messages?)?|"
+    r"talk|chat(?:ting)?|speak|type|post|write|react(?:ions?)?|attach(?:\s+files?)?|"
+    r"upload(?:\s+files?)?|create\s+invites?|manage\s+(?:messages?|channels?)|"
+    r"meng?akses|akses|lihat|melihat|baca|membaca|masuk|kirim(?:\s+pesan)?|ngobrol|"
+    r"bicara|reaksi|menulis|join\s+voice|connect)"
+)
+_TARGET_SUFFIX = (
+    r"(?:\s+(?:it|this|that|the\s+channel|this\s+channel|channel\s+ini|ke\s+channel\s+ini|"
+    r"<#\d+>|#[\w-]+|sana|situ))?"
+)
+_CHANNEL_ANY = r"(?:it|this\s+channel|the\s+channel|that\s+channel|channel\s+ini|<#\d+>|#[\w-]+)"
+
+
+def _split_roles(roles_str: str) -> list[str]:
+    out = []
+    for token in re.findall(_ROLE_TOKEN, roles_str or ""):
+        token = token.strip()
+        if token and token not in out:
+            out.append(token)
+    return out
+
+
+def _map_perms(what: str, allow_mode: bool = True) -> list[str]:
+    """Turn a permission phrase into Discord permission names."""
+    w = (what or "").lower().strip()
+    if re.search(r"\b(send|talk|chat|speak|type|post|write|kirim|ngobrol|bicara|chatting|menulis)\b", w):
+        return ["send_messages"]
+    if re.search(r"\b(react|reactions?|reaksi)\b", w):
+        return ["add_reactions"]
+    if re.search(r"\b(attach|upload|file|files|gambar|image|images)\b", w):
+        return ["attach_files"]
+    if re.search(r"\b(embed|embeds|link|links)\b", w):
+        return ["embed_links"]
+    if re.search(r"\b(history|riwayat)\b", w):
+        return ["read_message_history"]
+    if re.search(r"\b(manage|moderate|moderasi)\b", w):
+        return ["manage_messages"]
+    if re.search(r"\b(connect|join\s+voice)\b", w):
+        return ["connect"]
+    if re.search(r"\b(access|enter|join|masuk|akses)\b|meng?akses", w):
+        return (["view_channel", "read_message_history", "send_messages"]
+                if allow_mode else ["view_channel"])
+    if re.search(r"\b(see|view|look|lihat|melihat)\b", w):
+        return ["view_channel"]
+    if re.search(r"\b(read|baca|membaca)\b", w):
+        return (["view_channel", "read_message_history"]
+                if allow_mode else ["view_channel"])
+    return None
+
+
+def _empty_policy() -> dict:
+    return {"secure": [], "send_only": [], "read_only": False, "private": False,
+            "public": False, "allow": {}, "deny": {}}
+
+
+def _policy_has_changes(policy: dict) -> bool:
+    return bool(
+        policy.get("secure") or policy.get("send_only") or policy.get("read_only")
+        or policy.get("private") or policy.get("public")
+        or policy.get("allow") or policy.get("deny")
+    )
+
+
+def _extract_policy(text: str) -> tuple[dict, list[tuple[int, int]]]:
+    """Read role permission phrases from a sentence. Return (policy, matched spans)."""
+    policy = _empty_policy()
+    spans = []
+
+    def free(m) -> bool:
+        return not any(not (m.end() <= a or m.start() >= b) for a, b in spans)
+
+    def add_role_list(key, roles_str):
+        for token in _split_roles(roles_str):
+            if token not in policy[key]:
+                policy[key].append(token)
+
+    def add_map(kind, roles_str, perms):
+        if not perms:
+            return
+        for token in _split_roles(roles_str):
+            policy[kind].setdefault(token, set()).update(perms)
+
+    # 1. Hide from a role: "hide from @Role" / "sembunyikan dari @Role".
+    hide_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:hide(?:\s+{_CHANNEL_ANY})?\s+from|"
+        rf"sembunyikan(?:\s+{_CHANNEL_ANY})?\s+dari|blokir|block)\s+(?P<roles>{_ROLES})", re.I)
+    for m in hide_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        add_map("deny", m.group("roles"), ["view_channel"])
+
+    # 2. Only some roles can do something: "only @Role can access it".
+    only_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:only|just|hanya|khusus(?:\s+(?:untuk|buat))?)\s+"
+        rf"(?P<roles>{_ROLES})\s*"
+        rf"(?:(?:yang\s+)?(?:can|may|could|(?:is|are)\s+allowed\s+to|bisa|dapat)\s+)?"
+        rf"(?P<what>{_WHAT}){_TARGET_SUFFIX}", re.I)
+    for m in only_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        perms = _map_perms(m.group("what"), allow_mode=True)
+        if not perms:
+            continue
+        if "send_messages" in perms and perms == ["send_messages"]:
+            add_role_list("send_only", m.group("roles"))
+        elif "view_channel" in perms:
+            add_role_list("secure", m.group("roles"))
+        else:
+            add_map("allow", m.group("roles"), perms)
+
+    # 3. "only for @Role" / "khusus @Role" means access is limited to that role.
+    only_for_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:only\s+for|hanya\s+untuk|khusus(?:\s+(?:untuk|buat))?)\s+"
+        rf"(?P<roles>{_ROLES}){_TARGET_SUFFIX}", re.I)
+    for m in only_for_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        add_role_list("secure", m.group("roles"))
+
+    # 4. A role cannot do something.
+    cannot_re = re.compile(
+        rf"{_POLICY_PREFIX}(?P<roles>{_ROLES})\s+"
+        rf"(?:can(?:'t|\s+not)|cannot|may\s+not|(?:is|are)\s+not\s+allowed\s+to|"
+        rf"tidak\s+bisa|tak\s+bisa|gak\s+bisa|nggak\s+bisa|ngga\s+bisa|ga\s+bisa|jangan)\s+"
+        rf"(?P<what>{_WHAT}){_TARGET_SUFFIX}", re.I)
+    for m in cannot_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        add_map("deny", m.group("roles"), _map_perms(m.group("what"), allow_mode=False))
+
+    # 5. Allow or deny a role: "allow @Role to send" / "deny @Role send".
+    allow_re = re.compile(
+        rf"{_POLICY_PREFIX}(?P<verb>allow|enable|let|give|grant|beri|berikan|izinkan|bolehkan|deny|block|larang)\s+"
+        rf"(?P<roles>{_ROLES})\s*(?:to\s+|for\s+|untuk\s+|agar\s+(?:bisa\s+)?|supaya\s+(?:bisa\s+)?)?"
+        rf"(?P<what>{_WHAT}){_TARGET_SUFFIX}", re.I)
+    for m in allow_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        kind = "deny" if m.group("verb").lower() in ("deny", "block", "larang") else "allow"
+        add_map(kind, m.group("roles"), _map_perms(m.group("what"), allow_mode=(kind == "allow")))
+
+    # 6. Read-only and lock.
+    read_only_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:(?:make|set|ubah|jadikan|turn)\s+(?:{_CHANNEL_ANY}\s+)*?"
+        rf"(?:into\s+|to\s+|jadi\s+|menjadi\s+)?(?:a\s+)?)?(?:read[- ]?only|hanya\s+baca|mode\s+baca)\b",
+        re.I)
+    for m in read_only_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        policy["read_only"] = True
+
+    lock_re = re.compile(
+        rf"{_POLICY_PREFIX}\b(?:lock|kunci)(?:\s+{_CHANNEL_ANY})?\b", re.I)
+    for m in lock_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        policy["read_only"] = True
+
+    unlock_re = re.compile(
+        rf"{_POLICY_PREFIX}\b(?:unlock|buka\s+kunci)(?:\s+{_CHANNEL_ANY})?\b", re.I)
+    for m in unlock_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        policy["allow"].setdefault("@everyone", set()).add("send_messages")
+
+    # 7. Private and public.
+    private_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:(?:make|set|ubah|jadikan|turn|bikin|buat)(?:\s+{_CHANNEL_ANY})*\s+"
+        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:private|privat|tertutup)\b|"
+        rf"(?:private|privat)\s+channel\b)", re.I)
+    for m in private_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        policy["private"] = True
+
+    public_re = re.compile(
+        rf"{_POLICY_PREFIX}(?:(?:make|set|ubah|jadikan|turn|bikin|buat)(?:\s+{_CHANNEL_ANY})*\s+"
+        rf"(?:into\s+|to\s+|as\s+|jadi\s+|menjadi\s+)?(?:a\s+|an\s+)?(?:public|publik|terbuka)\b|"
+        rf"(?:public|publik)\s+channel\b)", re.I)
+    for m in public_re.finditer(text):
+        if not free(m):
+            continue
+        spans.append((m.start(), m.end()))
+        policy["public"] = True
+
+    return policy, spans
+
+
+def _extract_settings(text: str) -> tuple[dict, list[tuple[int, int]]]:
+    """Read channel setting changes (topic, slowmode, nsfw, rename, move)."""
+    settings = {}
+    spans = []
+    ch = r"(?:<#\d+>|#[\w-]+)"
+
+    # Topic.
+    m = re.search(
+        rf"\b(?:topic|topik)\b(?:\s+(?:(?:of|untuk|dari)\s+)?{ch})?\s*"
+        rf"(?:to|jadi|menjadi|ke|=|:)\s*(?P<topic>.+)$", text, re.I | re.S)
+    if not m:
+        m = re.search(
+            rf"\b(?:set|ganti|ubah|change)\s+(?:the\s+)?(?:channel\s+)?{ch}?\s*"
+            rf"(?:topic|topik)\s*(?:to|jadi|menjadi|ke|=|:)\s*(?P<topic>.+)$", text, re.I | re.S)
+    if not m:
+        m = re.search(
+            rf"\b(?:with\s+)?(?:topic|topik)\b(?:\s+(?:(?:of|untuk|dari)\s+)?{ch})?\s*"
+            rf"[\"\u201c'](?P<topic>[^\"\u201d']+)[\"\u201d']", text, re.I | re.S)
+    if not m:
+        m = re.search(
+            rf"\b(?:with\s+(?:the\s+)?|set\s+(?:the\s+)?|change\s+(?:the\s+)?)"
+            rf"(?:topic|topik)\b(?:\s+(?:(?:of|untuk|dari)\s+)?{ch})?\s+"
+            rf"(?P<topic>.+?)(?=\s+(?:and|dan)\s+(?:slowmode|nsfw|read|only|make|set|hide|"
+            rf"allow|private|public|rename)\b|$)", text, re.I | re.S)
+    if m:
+        topic = m.group("topic").strip().strip("\"'\u201c\u201d\u2018\u2019").strip().rstrip(".")
+        if topic:
+            settings["topic"] = topic[:1024]
+            spans.append((m.start(), m.end()))
+
+    # Slowmode.
+    m = re.search(
+        rf"\bslow\s?mode\b(?:\s+(?:(?:of|untuk|dari|on|di)\s+)?{ch})?\s*"
+        rf"(?:to|jadi|menjadi|ke|at|=|:)?\s*(?P<num>\d+)\s*"
+        rf"(?P<unit>s|secs?|seconds?|detik|m|mins?|minutes?|menit|h|hours?|jam)?\b",
+        text, re.I)
+    if m:
+        num = int(m.group("num"))
+        unit = (m.group("unit") or "s").lower()
+        if unit.startswith(("m", "menit")):
+            num *= 60
+        elif unit.startswith(("h", "jam")):
+            num *= 3600
+        settings["slowmode"] = max(0, min(num, 21600))
+        spans.append((m.start(), m.end()))
+
+    # NSFW.
+    neg = re.search(
+        r"\b(?:not|no\s+longer|remove|disable|unmark|without|tanpa|matikan|hapus)\s*"
+        r"(?:the\s+)?(?:nsfw|age[-\s]?restricted)\b|"
+        r"\b(?:make|set|mark|jadikan|turn)\s+(?:it\s+)?(?:sfw|safe\s+for\s+work)\b|"
+        r"\bsfw\b", text, re.I)
+    pos = re.search(r"\b(?:nsfw|age[-\s]?restricted)\b", text, re.I)
+    if pos and not neg:
+        settings["nsfw"] = True
+        spans.append((pos.start(), pos.end()))
+    elif neg and (pos or re.search(r"\bsfw\b", neg.group(0), re.I)):
+        settings["nsfw"] = False
+        spans.append((neg.start(), neg.end()))
+
+    # Rename.
+    m = re.search(
+        rf"\b(?:rename|ganti\s+nama|ubah\s+nama)\b\s*(?:(?:the\s+)?(?:channel|kanal|saluran)\s+)?"
+        rf"(?:{ch}\s*)?(?:(?:to|jadi|menjadi|ke)\s+)?(?P<name>.+)$", text, re.I | re.S)
+    if not m:
+        m = re.search(
+            rf"\bchange\s+(?:the\s+)?(?:channel\s+)?name\b\s*(?:of\s+)?(?:{ch}\s*)?"
+            rf"to\s+(?P<name>.+)$", text, re.I | re.S)
+    if m:
+        name = _clean_name(m.group("name"))
+        if name:
+            settings["name"] = _normalize_channel_name(name)
+            spans.append((m.start(), m.end()))
+
+    # Move to a category.
+    m = re.search(
+        rf"\b(?:move|pindah(?:kan)?|masuk(?:kan)?)\s+(?:(?:the\s+)?(?:channel|kanal|saluran)\s+)?"
+        rf"{ch}\s+(?:to|into|ke)\s+(?:the\s+)?(?:category|kategori)\s*(?P<cat>.+)$",
+        text, re.I | re.S)
+    if m:
+        cat = _clean_name(m.group("cat"))
+        if cat:
+            settings["category"] = cat[:100]
+            spans.append((m.start(), m.end()))
+
+    return settings, spans
+
+
+def _remove_spans(text: str, spans) -> str:
+    if not spans:
+        return text
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out = []
+    pos = 0
+    for a, b in merged:
+        if a > pos:
+            out.append(text[pos:a])
+        out.append(" ")
+        pos = max(pos, b)
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def parse_channel_setup(text: str):
+    """Detect a request to create a category and/or channels. Return a dict or None."""
+    t = (text or "").strip()
+    t = _POLITE_PREFIX_RE.sub("", t).strip()
+    t = _TRAILING_POLITE_RE.sub("", t).strip()
+    t = _INSIDE_IT_RE.sub(" ", t)
+    if not re.match(
+        r"^(?:create|make|add|new|buat|bikin|buatkan|bikinkan|tambah|tambahkan)\b\s*.+$",
+        t, re.I | re.S,
+    ):
+        return None
+
+    settings, setting_spans = _extract_settings(t)
+    policy, policy_spans = _extract_policy(t)
+    # Rename only makes sense for existing channels.
+    settings.pop("name", None)
+    t = _remove_spans(t, setting_spans + policy_spans).strip()
+    m = re.match(
+        r"^(?:create|make|add|new|buat|bikin|buatkan|bikinkan|tambah|tambahkan)\b\s*(.+)$",
+        t, re.I | re.S,
+    )
+    if not m:
+        return None
+    rest = m.group(1).strip()
+
+    # Category: "create category Events" or "create category Events with channels a, b".
+    cm = re.match(r"^(?:(?:a|an|the|new|baru)\s+)*(?:categories|category|kategori)\b\s*(.*)$",
+                  rest, re.I | re.S)
+    if cm:
+        tail = re.sub(r"^(?:baru|new)(?:\s+|$)", "", cm.group(1).strip(), flags=re.I).strip()
+        tail = _NAME_INTRO_RE.sub("", tail).strip()
+        split = _CHANNEL_MARKER_RE.search(tail)
+        if split:
+            cat_name = _clean_name(tail[:split.start()])
+            ch_part = tail[split.end():]
+        else:
+            cat_name = _clean_name(tail)
+            ch_part = ""
+        if not cat_name:
+            return None
+        channels = []
+        for name in _split_channel_names(ch_part):
+            channels.append({"name": _normalize_channel_name(name), "raw": name,
+                             "type": "voice" if re.search(r"\b(voice|suara)\b", ch_part, re.I) else "text"})
+        return {"action": "both" if channels else "category",
+                "category": cat_name[:100], "channels": channels,
+                "policy": policy, "settings": settings}
+
+    # Channel: "create channel #info in category Events".
+    chm = re.match(
+        r"^(?:(?:a|an|the|new|baru|some|beberapa)\s+)*"
+        r"(?:(text|teks|voice|suara)\s+)?(?:channels?|saluran|kanal)\b\s*(.*)$",
+        rest, re.I | re.S,
+    )
+    if not chm:
+        return None
+    ctype = "voice" if (chm.group(1) or "").lower() in ("voice", "suara") else "text"
+    tail = re.sub(r"^(?:baru|new)(?:\s+|$)", "", chm.group(2).strip(), flags=re.I).strip()
+    cat_name = None
+    cat_m = _CATEGORY_TARGET_RE.search(tail)
+    if cat_m:
+        cat_name = _clean_name(cat_m.group(1))
+        tail = tail[:cat_m.start()]
+    else:
+        cat_m = _CATEGORY_AFTER_RE.search(tail)
+        if cat_m:
+            cat_name = _clean_name(cat_m.group(1))
+            tail = tail[:cat_m.start()]
+    name_part = _NAME_INTRO_RE.sub("", tail.strip()).strip()
+    channels = []
+    for name in _split_channel_names(name_part):
+        channels.append({"name": _normalize_channel_name(name), "raw": name, "type": ctype})
+    if not channels and not cat_name:
+        return None
+    return {"action": "channel", "category": (cat_name[:100] if cat_name else None),
+            "channels": channels, "policy": policy, "settings": settings}
+
+
+def parse_channel_edit(text: str):
+    """Detect a request to change an existing channel. Return a dict or None."""
+    t = (text or "").strip()
+    t = _POLITE_PREFIX_RE.sub("", t).strip()
+    t = _TRAILING_POLITE_RE.sub("", t).strip()
+    if not t:
+        return None
+    # A request that starts with a create verb and names a category/channel is creation.
+    if re.match(
+        r"^(?:create|make|add|new|buat|bikin|buatkan|bikinkan|tambah|tambahkan)\s+"
+        r"(?:(?:a|an|the|new|baru|some|beberapa)\s+)*(?:(?:text|teks|voice|suara)\s+)?"
+        r"(?:channels?|saluran|kanal|categories|category|kategori)\b",
+        t, re.I,
+    ):
+        return None
+
+    settings, _ = _extract_settings(t)
+    policy, _ = _extract_policy(t)
+    if not settings and not _policy_has_changes(policy):
+        return None
+
+    target = None
+    m = re.search(r"<#(\d+)>", t)
+    if m:
+        target = ("id", m.group(1))
+    else:
+        m = re.search(r"#([A-Za-z0-9_\-]+)", t)
+        if m:
+            target = ("name", m.group(1))
+        elif re.search(r"\b(?:this\s+channel|channel\s+ini|here|disini|di\s+sini)\b", t, re.I):
+            target = ("here", None)
+    if target is None:
+        return None
+    return {"target": target, "policy": policy, "settings": settings}
 
 
 def parse_action(text: str):
@@ -348,8 +866,315 @@ async def _resolve_channels(message: discord.Message, refs) -> tuple[list, list[
     return channels, missing
 
 
+def _resolve_role(guild: discord.Guild, token: str):
+    """Find a guild role from a mention, @name or plain name."""
+    t = (token or "").strip()
+    if t.lower() in ("@everyone", "@here", "everyone", "semua"):
+        return guild.default_role
+    m = re.fullmatch(r"<@&(\d+)>", t)
+    if m:
+        return guild.get_role(int(m.group(1)))
+    t = t.strip("@").strip()
+    if t.startswith("[") and t.endswith("]"):
+        t = t[1:-1].strip()
+    t = t.strip("\"'\u201c\u201d\u2018\u2019").strip()
+    if not t:
+        return None
+    low = t.lower()
+    for role in guild.roles:
+        if role.name.lower() == low:
+            return role
+
+    def norm(s: str) -> str:
+        return re.sub(r"[\s_\-]+", "", s.lower())
+
+    for role in guild.roles:
+        if norm(role.name) == norm(t):
+            return role
+    return None
+
+
+def _compile_overwrites(policy: dict) -> dict:
+    """Turn a parsed policy into {role token: {allow, deny}} permission sets."""
+    out = {}
+
+    def add(token, allow=(), deny=()):
+        entry = out.setdefault(token, {"allow": set(), "deny": set()})
+        entry["allow"].update(allow)
+        entry["deny"].update(deny)
+
+    everyone = "@everyone"
+    if policy.get("private"):
+        add(everyone, deny=["view_channel"])
+    if policy.get("public"):
+        add(everyone, allow=["view_channel"])
+        out[everyone]["deny"].discard("view_channel")
+    if policy.get("read_only"):
+        add(everyone, deny=["send_messages"])
+    if policy.get("secure"):
+        add(everyone, deny=["view_channel"])
+        for token in policy["secure"]:
+            perms = ["view_channel", "read_message_history"]
+            if not policy.get("read_only"):
+                perms.append("send_messages")
+            add(token, allow=perms)
+    if policy.get("send_only"):
+        add(everyone, deny=["send_messages"])
+        for token in policy["send_only"]:
+            add(token, allow=["view_channel", "read_message_history", "send_messages"])
+    for token, perms in (policy.get("allow") or {}).items():
+        add(token, allow=perms)
+    for token, perms in (policy.get("deny") or {}).items():
+        add(token, deny=perms)
+    return out
+
+
+async def _apply_policy(channel, guild: discord.Guild, policy: dict, author) -> tuple[list[str], list[str]]:
+    """Set role overwrites on a channel from a parsed policy. Return (applied, failed)."""
+    applied = []
+    failed = []
+    if not _policy_has_changes(policy or {}):
+        return applied, failed
+    for token, perms in _compile_overwrites(policy).items():
+        role = _resolve_role(guild, token)
+        if role is None:
+            failed.append(f"role `{token}` not found")
+            continue
+        try:
+            overwrite = channel.overwrites_for(role)
+            for perm in perms["allow"]:
+                setattr(overwrite, perm, True)
+            for perm in perms["deny"]:
+                setattr(overwrite, perm, False)
+            await channel.set_permissions(role, overwrite=overwrite, reason=f"Requested by {author}")
+            applied.append(role.mention)
+        except discord.Forbidden:
+            failed.append(f"{role.name} (no permission)")
+        except discord.HTTPException as e:
+            failed.append(f"{role.name} (`{e}`)")
+    return applied, failed
+
+
+async def _apply_settings(channel, guild: discord.Guild, settings: dict, author) -> tuple[list[str], list[str]]:
+    """Edit channel settings (topic, slowmode, nsfw, name, category). Return (notes, failed)."""
+    notes = []
+    failed = []
+    if not settings:
+        return notes, failed
+    edit_kwargs = {}
+    if "name" in settings:
+        edit_kwargs["name"] = _normalize_channel_name(settings["name"])
+    if "topic" in settings:
+        if isinstance(channel, (discord.TextChannel, discord.ForumChannel)):
+            edit_kwargs["topic"] = settings["topic"][:1024]
+        else:
+            failed.append("topic (not a text channel)")
+    if "slowmode" in settings:
+        if isinstance(channel, discord.TextChannel):
+            edit_kwargs["slowmode"] = settings["slowmode"]
+        else:
+            failed.append("slowmode (not a text channel)")
+    if "nsfw" in settings:
+        if isinstance(channel, discord.TextChannel):
+            edit_kwargs["nsfw"] = settings["nsfw"]
+        else:
+            failed.append("nsfw (not a text channel)")
+    if settings.get("category"):
+        cat_name = settings["category"]
+        cat = discord.utils.find(
+            lambda c: isinstance(c, discord.CategoryChannel) and c.name.lower() == cat_name.lower(),
+            guild.categories,
+        )
+        if cat is None:
+            try:
+                cat = await guild.create_category(cat_name, reason=f"Requested by {author}")
+                notes.append(f"Created category **{cat.name}**.")
+            except discord.Forbidden:
+                failed.append(f"category **{cat_name}** (no permission)")
+            except discord.HTTPException as e:
+                failed.append(f"category **{cat_name}** (`{e}`)")
+        if cat is not None:
+            edit_kwargs["category"] = cat
+    if edit_kwargs:
+        try:
+            await channel.edit(reason=f"Requested by {author}", **edit_kwargs)
+            if "name" in edit_kwargs:
+                notes.append(f"Renamed the channel to **{edit_kwargs['name']}**.")
+            if "topic" in edit_kwargs:
+                notes.append(f"Set the topic to {settings['topic']!r}.")
+            if "slowmode" in edit_kwargs:
+                notes.append(f"Set slowmode to **{edit_kwargs['slowmode']}s**.")
+            if "nsfw" in edit_kwargs:
+                notes.append("Marked the channel as NSFW." if edit_kwargs["nsfw"]
+                             else "Removed the NSFW mark.")
+            if "category" in edit_kwargs:
+                notes.append(f"Moved the channel to category **{edit_kwargs['category'].name}**.")
+        except discord.Forbidden:
+            failed.append("channel settings (no permission)")
+        except discord.HTTPException as e:
+            failed.append(f"channel settings (`{e}`)")
+    return notes, failed
+
+
+async def _handle_channel_setup(message: discord.Message, parsed: dict) -> bool:
+    """Create a category and/or channels as the moderator asked in plain language."""
+    guild = message.guild
+
+    def reply(text: str):
+        return message.reply(text, allowed_mentions=discord.AllowedMentions.none())
+
+    me = guild.me
+    if me is None or not me.guild_permissions.manage_channels:
+        await reply("I need the Manage Channels permission to make categories and channels.")
+        return True
+
+    notes = []
+    failed = []
+    category = None
+    cat_name = parsed.get("category")
+    if cat_name:
+        existing = discord.utils.find(
+            lambda c: isinstance(c, discord.CategoryChannel) and c.name.lower() == cat_name.lower(),
+            guild.categories,
+        )
+        if existing:
+            category = existing
+            notes.append(f"Category **{existing.name}** already exists, so I used it.")
+        else:
+            try:
+                category = await guild.create_category(
+                    cat_name, reason=f"Requested by {message.author}")
+                notes.append(f"Created category **{category.name}**.")
+            except discord.Forbidden:
+                await reply("I could not create the category: missing permission.")
+                return True
+            except discord.HTTPException as e:
+                await reply(f"I could not create the category: `{e}`")
+                return True
+
+    made = []
+    for ch in parsed.get("channels") or []:
+        name = ch["name"]
+        ch_type = ch.get("type", "text")
+        existing = discord.utils.find(
+            lambda c: getattr(c, "name", "").lower() == name.lower()
+            and getattr(c, "category_id", None) == (category.id if category else None),
+            guild.channels,
+        )
+        if existing is not None:
+            notes.append(f"Channel {existing.mention} already exists there.")
+            continue
+        kwargs = {"category": category, "reason": f"Requested by {message.author}"}
+        try:
+            if ch_type == "voice":
+                created = await guild.create_voice_channel(name, **kwargs)
+            else:
+                created = await guild.create_text_channel(name, **kwargs)
+            made.append(created)
+        except discord.Forbidden:
+            failed.append(f"{name} (no permission)")
+        except discord.HTTPException as e:
+            failed.append(f"{name} (`{e}`)")
+
+    if made:
+        where = f" in **{category.name}**" if category else ""
+        notes.append(f"Created {', '.join(c.mention for c in made)}{where}.")
+        policy = parsed.get("policy") or {}
+        settings = parsed.get("settings") or {}
+        for created in made:
+            applied, perm_failed = await _apply_policy(created, guild, policy, message.author)
+            if applied:
+                notes.append(f"Set permissions on {created.mention} for {', '.join(applied)}.")
+            failed.extend(perm_failed)
+            if settings:
+                s_notes, s_failed = await _apply_settings(created, guild, settings, message.author)
+                notes.extend(s_notes)
+                failed.extend(s_failed)
+    if failed:
+        notes.append("Failed: " + "; ".join(failed))
+    await reply("\n".join(notes) or "Nothing was created.")
+    return True
+
+
+async def _resolve_edit_target(message: discord.Message, target):
+    kind, value = target
+    guild = message.guild
+    if kind == "here":
+        return message.channel
+    if kind == "id":
+        channel = guild.get_channel_or_thread(int(value))
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(int(value))
+            except Exception:
+                channel = None
+        return channel
+    low = value.lower()
+    for channel in list(guild.channels):
+        if getattr(channel, "name", "").lower() == low:
+            return channel
+    return None
+
+
+async def _handle_channel_edit(message: discord.Message, parsed: dict) -> bool:
+    """Change permissions or settings on an existing channel."""
+    guild = message.guild
+
+    def reply(text: str):
+        return message.reply(text, allowed_mentions=discord.AllowedMentions.none())
+
+    me = guild.me
+    if me is None or not me.guild_permissions.manage_channels:
+        await reply("I need the Manage Channels permission to edit channels.")
+        return True
+
+    channel = await _resolve_edit_target(message, parsed["target"])
+    if channel is None:
+        await reply("I could not find that channel.")
+        return True
+
+    notes = []
+    failed = []
+    applied, perm_failed = await _apply_policy(channel, guild, parsed.get("policy") or {},
+                                                  message.author)
+    if applied:
+        notes.append(f"Updated permissions in {channel.mention} for {', '.join(applied)}.")
+    failed.extend(perm_failed)
+    setting_notes, setting_failed = await _apply_settings(channel, guild,
+                                                           parsed.get("settings") or {},
+                                                           message.author)
+    notes.extend(setting_notes)
+    failed.extend(setting_failed)
+    if failed:
+        notes.append("Failed: " + "; ".join(failed))
+    await reply("\n".join(notes) or "Nothing was changed.")
+    return True
+
+
 async def try_handle_action(message: discord.Message, text: str) -> bool:
     """Run a natural-language moderator task. Return True if the message was handled."""
+    # Create a category and/or channels.
+    setup = parse_channel_setup(text)
+    if setup is not None:
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        return await _handle_channel_setup(message, setup)
+
+    # Edit an existing channel: permissions and settings.
+    edit = parse_channel_edit(text)
+    if edit is not None:
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        return await _handle_channel_edit(message, edit)
+
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
         parsed_host = parse_host(text)
