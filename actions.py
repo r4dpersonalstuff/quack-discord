@@ -41,6 +41,7 @@ except (TypeError, ValueError):
     _RECENT_CONTEXT_TTL = 600
 _RECENT_CONTEXT_MAX = 5000
 _recent_channels: dict[tuple[int, int], tuple[float, int]] = {}
+_recent_categories: dict[tuple[int, int], tuple[float, int]] = {}
 
 
 def _remember_channel(message: discord.Message, channel) -> None:
@@ -73,6 +74,38 @@ def _recall_channel(message: discord.Message):
         _recent_channels.pop(key, None)
         return None
     return channel
+
+
+def _remember_category(message: discord.Message, category) -> None:
+    """Remember the category this moderator just touched, for a short time."""
+    if getattr(message, "guild", None) is None or category is None:
+        return
+    key = (message.guild.id, message.author.id)
+    now = time.monotonic()
+    _recent_categories[key] = (now, category.id)
+    if len(_recent_categories) > _RECENT_CONTEXT_MAX:
+        cutoff = now - _RECENT_CONTEXT_TTL
+        for k in [k for k, v in _recent_categories.items() if v[0] < cutoff]:
+            _recent_categories.pop(k, None)
+
+
+def _recall_category(message: discord.Message):
+    """Return the moderator's recent category, or None when missing or expired."""
+    if getattr(message, "guild", None) is None:
+        return None
+    key = (message.guild.id, message.author.id)
+    entry = _recent_categories.get(key)
+    if entry is None:
+        return None
+    ts, category_id = entry
+    if time.monotonic() - ts > _RECENT_CONTEXT_TTL:
+        _recent_categories.pop(key, None)
+        return None
+    category = message.guild.get_channel(category_id)
+    if not isinstance(category, discord.CategoryChannel):
+        _recent_categories.pop(key, None)
+        return None
+    return category
 
 _VERBS = {
     "say": "plain",
@@ -773,6 +806,78 @@ def parse_channel_setup(text: str):
             "channels": channels, "policy": policy, "settings": settings}
 
 
+_IMPLICIT_CATEGORY_RE = re.compile(
+    r"\b(?:in|into|inside|under|to|di\s+dalam|didalam|di|ke|dalam)\s+"
+    r"(?:it|there|sana|situ|kategori\s+(?:itu|tersebut|tadi|baru\s+itu))\b"
+    r"|\b(?:in|into|inside|under|to)\s+"
+    r"(?:that\s+category|the\s+new\s+category|the\s+category|this\s+category)(?!\s+[A-Za-z])"
+    r"|\b(?:di\s+dalamnya|didalamnya|di\s+sana|di\s+situ)\b",
+    re.I,
+)
+
+
+def parse_category_followup(text: str):
+    """Detect "make #general in it": create a channel in the recent category. Return dict or None."""
+    t = (text or "").strip()
+    t = _POLITE_PREFIX_RE.sub("", t).strip()
+    t = _TRAILING_POLITE_RE.sub("", t).strip()
+    if not t:
+        return None
+    implicit = _IMPLICIT_CATEGORY_RE.search(t)
+    if not implicit:
+        return None
+
+    settings, setting_spans = _extract_settings(t)
+    policy, policy_spans = _extract_policy(t)
+    settings.pop("name", None)
+    cleaned = _remove_spans(
+        t, setting_spans + policy_spans + [(implicit.start(), implicit.end())]
+    ).strip()
+    m = re.match(
+        r"^(?:(?:create|make|add|put|new|buat|bikin|buatkan|bikinkan|tambah|tambahkan)\b\s*)?(.+)$",
+        cleaned, re.I | re.S,
+    )
+    if not m:
+        return None
+    rest = m.group(1).strip()
+    if not rest:
+        return None
+
+    ctype = "text"
+    chm = re.match(
+        r"^(?:(?:a|an|the|new|baru|some|beberapa)\s+)*"
+        r"(?:(text|teks|voice|suara)\s+)?(?:channels?|saluran|kanal)\b\s*(.*)$",
+        rest, re.I | re.S,
+    )
+    if chm:
+        ctype = "voice" if (chm.group(1) or "").lower() in ("voice", "suara") else "text"
+        tail = re.sub(r"^(?:baru|new)(?:\s+|$)", "", chm.group(2).strip(), flags=re.I).strip()
+        # Indonesian puts the type after the word channel: "channel suara #meeting".
+        post = re.match(r"^(text|teks|voice|suara)\b\s*", tail, re.I)
+        if post:
+            ctype = "voice" if post.group(1).lower() in ("voice", "suara") else "text"
+            tail = tail[post.end():].strip()
+        tail = _NAME_INTRO_RE.sub("", tail).strip()
+    else:
+        # Without the word channel, require a #name so normal chat is not caught.
+        if not re.match(r"^(?:named\s+|called\s+|bernama\s+|namanya\s+)?#[\w-]+", rest, re.I):
+            return None
+        tail = _NAME_INTRO_RE.sub("", rest).strip()
+
+    channels = []
+    for name in _split_channel_names(tail):
+        nm = _clean_name(name)
+        if nm:
+            channels.append({"name": _normalize_channel_name(nm), "raw": nm, "type": ctype})
+    if not channels:
+        return None
+    if re.search(r"\b(?:voice|suara)\b", rest, re.I):
+        for ch in channels:
+            ch["type"] = "voice"
+    return {"action": "channel", "category": None, "channels": channels,
+            "policy": policy, "settings": settings}
+
+
 def parse_channel_edit(text: str):
     """Detect a request to change an existing channel. Return a dict or None."""
     t = (text or "").strip()
@@ -1062,7 +1167,7 @@ async def _apply_settings(channel, guild: discord.Guild, settings: dict, author)
     return notes, failed
 
 
-async def _handle_channel_setup(message: discord.Message, parsed: dict) -> bool:
+async def _handle_channel_setup(message: discord.Message, parsed: dict, preset_category=None) -> bool:
     """Create a category and/or channels as the moderator asked in plain language."""
     guild = message.guild
 
@@ -1076,8 +1181,8 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict) -> bool:
 
     notes = []
     failed = []
-    category = None
-    cat_name = parsed.get("category")
+    category = preset_category
+    cat_name = parsed.get("category") if category is None else None
     if cat_name:
         existing = discord.utils.find(
             lambda c: isinstance(c, discord.CategoryChannel) and c.name.lower() == cat_name.lower(),
@@ -1097,6 +1202,8 @@ async def _handle_channel_setup(message: discord.Message, parsed: dict) -> bool:
             except discord.HTTPException as e:
                 await reply(f"I could not create the category: `{e}`")
                 return True
+    if category is not None:
+        _remember_category(message, category)
 
     made = []
     for ch in parsed.get("channels") or []:
@@ -1231,6 +1338,20 @@ async def try_handle_action(message: discord.Message, text: str) -> bool:
             )
             return True
         return await _handle_channel_edit(message, edit, preset_channel=recalled)
+
+    # Create a channel in the recent category: "make #general in it".
+    followup = parse_category_followup(text)
+    if followup is not None:
+        recalled_category = _recall_category(message)
+        if recalled_category is None:
+            return False
+        if not can_manage_channels(message.author):
+            await message.reply(
+                "Only moderators with the Manage Channels permission can ask me to do that.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        return await _handle_channel_setup(message, followup, preset_category=recalled_category)
 
     # Host an event announcement.
     if re.search(r"\bhost(?:ing)?\b", text, re.I) and can_use_actions(message.author):
