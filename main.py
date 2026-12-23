@@ -57,6 +57,7 @@ from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
+import daily_fun
 from level_rewards import (
     migrate_level_rewards_db, set_level_reward, remove_level_reward, get_level_rewards,
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
@@ -76,7 +77,7 @@ from ranking import (
     add_track, delete_track, save_tier, add_topic, delete_topic, post_ticket_panel,
     validate_rank_role, track_autocomplete, topic_autocomplete, get_tracks, get_topics,
     record_ticket_message, save_track_questions, clear_track_questions,
-    get_track_questions, get_tier, expire_stale_applications,
+    get_track_questions, TIER_KEYS, expire_stale_applications,
 )
 
 # RDS AI Instructor modules
@@ -94,6 +95,8 @@ intents.members = True
 # Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+daily_fun.register_commands(bot)
 
 # RDS AI Instructor voice manager
 rds_voice = rds_voice_mod.VoiceManager(bot)
@@ -189,6 +192,7 @@ def init_db():
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
+        daily_fun.migrate_fun_db(cursor)
         migrate_level_rewards_db(cursor)
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
@@ -223,10 +227,14 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
             "Something went wrong while running that command."
             f" Reference: `ERR-{error_id}` - staff can look it up in the bot logs."
         )
-    if interaction.response.is_done():
-        await interaction.followup.send(msg, ephemeral=True)
-    else:
-        await interaction.response.send_message(msg, ephemeral=True)
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except discord.HTTPException:
+        # The interaction can already be expired; the log above is enough.
+        pass
 
 
 # BACKGROUND TASKS
@@ -311,6 +319,19 @@ async def check_trivia_events():
 
 @check_trivia_events.before_loop
 async def before_check_trivia_events():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(seconds=60)
+async def check_auto_quiz():
+    try:
+        await daily_fun.auto_quiz_tick(bot)
+    except Exception as e:
+        print(f"Auto quiz scheduler failed: {e}")
+
+
+@check_auto_quiz.before_loop
+async def before_check_auto_quiz():
     await bot.wait_until_ready()
 
 
@@ -512,6 +533,14 @@ async def on_message(message: discord.Message):
                 return
         except Exception as e:
             print(f"Trivia answer recording failed for {message.author.id}: {e}")
+
+    # --- DAILY QUIZ / RANDOM FUN ---
+    if message.guild:
+        try:
+            if await daily_fun.handle_fun_message(bot, message):
+                return
+        except Exception as e:
+            print(f"Daily fun handling failed for {message.author.id}: {e}")
 
     if await handle_chat(bot, message):
         return
@@ -3541,6 +3570,19 @@ async def market_role_limits_command(interaction: discord.Interaction):
 
 
 # BOT EVENTS
+
+def _instructor_channel_id(interaction: discord.Interaction) -> int:
+    """Channel id that holds the active Instructor state.
+
+    A class started with /class_start is stored under the voice channel id, so
+    while the bot is in voice we use that channel; otherwise the text channel.
+    """
+    session = rds_voice.get(interaction.guild.id) if interaction.guild else None
+    if session and session.channel is not None:
+        return session.channel.id
+    return interaction.channel.id
+
+
 @bot.tree.command(name="teacher_join", description="Make the RDS AI Instructor join your voice channel")
 @staff_only()
 async def teacher_join(interaction: discord.Interaction):
@@ -3598,7 +3640,7 @@ async def teacher_ask(interaction: discord.Interaction, question: str):
 @discord.app_commands.describe(mode="teaching, discussion, or exam")
 @staff_only()
 async def teacher_mode(interaction: discord.Interaction, mode: str):
-    ok = rds_instructor.set_mode(interaction.channel.id, mode)
+    ok = rds_instructor.set_mode(_instructor_channel_id(interaction), mode)
     if ok:
         await interaction.response.send_message(f"Mode set to **{mode}**.", ephemeral=True)
     else:
@@ -3607,7 +3649,7 @@ async def teacher_mode(interaction: discord.Interaction, mode: str):
 
 @bot.tree.command(name="teacher_status", description="Show RDS AI Instructor status")
 async def teacher_status(interaction: discord.Interaction):
-    mode = rds_instructor.get_mode(interaction.channel.id)
+    mode = rds_instructor.get_mode(_instructor_channel_id(interaction))
     session = rds_voice.get(interaction.guild.id) if interaction.guild else None
     in_voice = bool(session and session.vc and session.vc.is_connected())
     embed = discord.Embed(title="RDS AI Instructor Status", color=discord.Color.blurple())
@@ -3635,7 +3677,12 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
             subject = subject or m["subject"]
     lesson_title = title or subject
     rds_instructor.start_lesson(channel.id, subject, lesson_title, material_text)
-    rds_lessons.record_attendance(interaction.guild.id, channel.id, interaction.user.id)
+    material_warning = ""
+    if len(material_text) > rds_instructor.MATERIAL_CHAR_LIMIT:
+        material_warning = (
+            f"\nNote: the material has {len(material_text)} characters. Only the first "
+            f"{rds_instructor.MATERIAL_CHAR_LIMIT} characters are sent to the AI."
+        )
     async def on_utterance(user, text):
         if rds_instructor._state(channel.id).get("quiz"):
             reply = await rds_quiz.answer_quiz(channel.id, user, text)
@@ -3649,34 +3696,103 @@ async def class_start(interaction: discord.Interaction, subject: str, material_i
         except Exception:
             pass
     try:
-        await rds_voice.join(channel, on_utterance)
-        await interaction.followup.send(f"Class started in {channel.mention}. Mode: teaching.", ephemeral=True)
+        session = await rds_voice.join(channel, on_utterance)
     except Exception as e:
         await interaction.followup.send(f"Could not join voice: {e}", ephemeral=True)
         return
+    # Record attendance for everyone already in the class voice channel.
+    session.attended.clear()
+    for member in list(channel.members):
+        if member.bot or member.id in session.attended:
+            continue
+        try:
+            rds_lessons.record_attendance(interaction.guild.id, channel.id, member.id)
+            session.attended.add(member.id)
+        except Exception as e:
+            print(f"Attendance record failed for {member.id}: {e}")
     intro = await rds_instructor.respond(channel.id, interaction.user,
         f"Please introduce today's lesson on {subject} and greet the class.")
     session = rds_voice.get(interaction.guild.id)
     if session:
         await session.speak(intro, "en")
     await interaction.followup.send(
-        f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}", ephemeral=True
+        f"Class started in {channel.mention}. Subject: **{subject}**.\n{intro}{material_warning}",
+        ephemeral=True
     )
 
 
 @bot.tree.command(name="class_end", description="End the current RDS class session")
 @staff_only()
 async def class_end(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
     await interaction.response.defer(ephemeral=True, thinking=True)
-    if interaction.channel and interaction.channel.id in rds_instructor._sessions:
-        summary = await rds_instructor.respond(interaction.channel.id, interaction.user,
+    channel_id = _instructor_channel_id(interaction)
+    if channel_id in rds_instructor._sessions:
+        summary = await rds_instructor.respond(channel_id, interaction.user,
             "Summarize today's lesson in a few bullet points.")
-        rds_instructor.end_lesson(interaction.channel.id)
+        rds_instructor.end_lesson(channel_id)
         await rds_voice.leave(interaction.guild.id)
         await interaction.followup.send(f"Class ended.\n{summary}", ephemeral=True)
     else:
         await rds_voice.leave(interaction.guild.id)
         await interaction.followup.send("No active class in this channel.", ephemeral=True)
+
+
+async def _end_instructor_session(guild_id: int, channel_id: int | None = None):
+    """End the class, clear its state and make the bot leave voice."""
+    session = rds_voice.get(guild_id)
+    cid = channel_id
+    if session and session.channel is not None:
+        cid = session.channel.id
+    if cid is not None and cid in rds_instructor._sessions:
+        rds_instructor.end_lesson(cid)
+    if session is not None:
+        await rds_voice.leave(guild_id)
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    guild = member.guild
+    if guild is None:
+        return
+    session = rds_voice.get(guild.id)
+    if session is None or session.channel is None:
+        return
+    channel_id = session.channel.id
+
+    # Bot kicked, disconnected or moved to another channel.
+    if member.id == bot.user.id:
+        if after.channel is None or after.channel.id != channel_id:
+            print(f"[instructor] bot left voice unexpectedly in guild {guild.id}; ending session", flush=True)
+            await _end_instructor_session(guild.id, channel_id)
+        return
+
+    channel = guild.get_channel(channel_id) or session.channel
+    channel_id = channel.id
+
+    joined = after.channel is not None and after.channel.id == channel_id and (
+        before.channel is None or before.channel.id != channel_id
+    )
+    left = before.channel is not None and before.channel.id == channel_id and (
+        after.channel is None or after.channel.id != channel_id
+    )
+
+    if joined:
+        st = rds_instructor._sessions.get(channel_id)
+        if st and st.get("lesson_title") and member.id not in session.attended:
+            try:
+                rds_lessons.record_attendance(guild.id, channel_id, member.id)
+                session.attended.add(member.id)
+            except Exception as e:
+                print(f"Attendance record failed for {member.id}: {e}")
+        return
+
+    if left:
+        remaining = [m for m in channel.members if not m.bot]
+        if not remaining:
+            print(f"[instructor] voice channel {channel_id} is empty; ending session", flush=True)
+            await _end_instructor_session(guild.id, channel_id)
 
 
 @bot.tree.command(name="material_upload", description="Upload a learning material for the RDS AI Instructor")
@@ -3690,7 +3806,13 @@ async def material_upload(interaction: discord.Interaction, subject: str, title:
     except Exception as e:
         return await interaction.followup.send(f"Could not read file: {e}", ephemeral=True)
     mid = rds_kb.add_material(subject, title, text)
-    await interaction.followup.send(f"Material uploaded (ID {mid}) for subject **{subject}**.", ephemeral=True)
+    msg = f"Material uploaded (ID {mid}) for subject **{subject}**."
+    if len(text) > rds_instructor.MATERIAL_CHAR_LIMIT:
+        msg += (
+            f"\nNote: the file has {len(text)} characters. Only the first "
+            f"{rds_instructor.MATERIAL_CHAR_LIMIT} characters are sent to the AI."
+        )
+    await interaction.followup.send(msg, ephemeral=True)
 
 
 @bot.tree.command(name="material_list", description="List RDS learning materials")
@@ -3984,6 +4106,15 @@ async def on_ready():
     print(f"AI: {ai_summary()}")
     print("===========================")
 
+    try:
+        import os as _os
+        _seed = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "rds_knowledge.jsonl")
+        _added = rds_kb.seed_from_file(_seed)
+        if _added:
+            print(f"[knowledge] loaded {_added} built-in entries")
+    except Exception as e:
+        print(f"[knowledge] seed error: {e}")
+
     bot.add_view(OpenMarketRequestView())
     bot.add_view(MarketReviewView())
     bot.add_view(ContactPosterView())
@@ -4010,6 +4141,8 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
+    if not check_auto_quiz.is_running():
+        check_auto_quiz.start()
     if not check_rank_timeouts.is_running():
         check_rank_timeouts.start()
 

@@ -190,14 +190,14 @@ async def _lock_channels(guild, state: dict) -> int:
     count = 0
     for channel in guild.channels:
         if not isinstance(channel, (
-            discord.TextChannel, discord.NewsChannel,
+            discord.TextChannel,
             discord.VoiceChannel, discord.StageChannel,
         )):
             continue
         prev = channel.overwrites_for(guild.default_role)
         state["overwrites"][channel.id] = prev
         locked = copy.copy(prev)
-        if isinstance(channel, (discord.TextChannel, discord.NewsChannel)):
+        if isinstance(channel, discord.TextChannel):
             locked.send_messages = False
             locked.send_messages_in_threads = False
         else:
