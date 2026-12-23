@@ -60,6 +60,9 @@ _sessions: dict[int, dict] = {}
 # Saved state so a bot restart does not lose active classes.
 # Stored beside the database (in production /data, a permanent volume).
 _STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(DB_NAME)), "instructor_state.json")
+# Before the state moved beside the database it lived under data/.
+_LEGACY_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "instructor_state.json")
+_SUMMARY_FILE = os.path.join(os.path.dirname(os.path.abspath(DB_NAME)), "instructor_summaries.jsonl")
 _state_loaded = False
 
 
@@ -69,9 +72,14 @@ def _load_saved_state():
         return
     _state_loaded = True
     try:
-        if not os.path.exists(_STATE_FILE):
+        path = _STATE_FILE
+        migrated = False
+        if not os.path.exists(path) and os.path.exists(_LEGACY_STATE_FILE):
+            path = _LEGACY_STATE_FILE
+            migrated = True
+        if not os.path.exists(path):
             return
-        with open(_STATE_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         for key, st in raw.items():
             if not isinstance(st, dict):
@@ -81,6 +89,8 @@ def _load_saved_state():
                 if isinstance(item, (list, tuple)) and len(item) == 2
             ]
             _sessions[int(key)] = st
+        if migrated:
+            save_state()
     except Exception as e:
         print(f"Instructor state load error: {e}")
 
@@ -97,6 +107,26 @@ def save_state():
         os.replace(tmp, _STATE_FILE)
     except Exception as e:
         print(f"Instructor state save error: {e}")
+
+
+def save_summary(channel_id: int, summary: str):
+    """Append a class summary beside the database so teachers can review it later."""
+    st = _sessions.get(channel_id) or {}
+    entry = {
+        "time": time.time(),
+        "channel_id": channel_id,
+        "subject": st.get("subject"),
+        "title": st.get("lesson_title"),
+        "summary": summary,
+    }
+    try:
+        directory = os.path.dirname(_SUMMARY_FILE)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(_SUMMARY_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print(f"Instructor summary save error: {e}")
 
 
 def _state(channel_id: int) -> dict:

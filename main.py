@@ -3622,9 +3622,23 @@ async def teacher_leave(interaction: discord.Interaction):
         await interaction.followup.send("Not in a voice channel.", ephemeral=True)
 
 
+_teacher_ask_times: dict[int, list[float]] = {}
+TEACHER_ASK_LIMIT = 5
+TEACHER_ASK_WINDOW = 60.0
+
+
 @bot.tree.command(name="teacher_ask", description="Ask the RDS AI Instructor a question")
 @discord.app_commands.describe(question="Your question")
 async def teacher_ask(interaction: discord.Interaction, question: str):
+    now = time.time()
+    times = [t for t in _teacher_ask_times.get(interaction.user.id, []) if now - t < TEACHER_ASK_WINDOW]
+    if len(times) >= TEACHER_ASK_LIMIT:
+        wait = int(TEACHER_ASK_WINDOW - (now - times[0])) + 1
+        return await interaction.response.send_message(
+            f"You are asking too fast. Try again in {wait} seconds.", ephemeral=True
+        )
+    times.append(now)
+    _teacher_ask_times[interaction.user.id] = times
     await interaction.response.defer()
     channel_id = interaction.channel.id
     reply = await rds_instructor.respond(channel_id, interaction.user, question)
@@ -3729,6 +3743,7 @@ async def class_end(interaction: discord.Interaction):
     if channel_id in rds_instructor._sessions:
         summary = await rds_instructor.respond(channel_id, interaction.user,
             "Summarize today's lesson in a few bullet points.")
+        rds_instructor.save_summary(channel_id, summary)
         rds_instructor.end_lesson(channel_id)
         await rds_voice.leave(interaction.guild.id)
         await interaction.followup.send(f"Class ended.\n{summary}", ephemeral=True)
