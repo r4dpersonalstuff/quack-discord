@@ -2435,30 +2435,48 @@ class RolePickerSetupChannelSelect(discord.ui.ChannelSelect):
 
 
 class RolePickerSetupView(discord.ui.View):
-    def __init__(self, title: str, description: str, image_url: str = None):
+    def __init__(self, title: str, description: str, image_url: str = None, author_id: int = None):
         super().__init__(timeout=300)
         self.embed_title = title
         self.embed_description = description
         self.image_url = image_url
+        self.author_id = author_id
         self.selected_roles: list[discord.Role] = []
         self.target_channel_id: int = None
 
         self.add_item(RolePickerSetupRoleSelect())
         self.add_item(RolePickerSetupChannelSelect())
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.author_id is None or interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This role picker setup belongs to another moderator.", ephemeral=True
+        )
+        return False
+
     @discord.ui.button(label="Send Role Picker", style=discord.ButtonStyle.success, row=2)
     async def publish_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.selected_roles:
-            return await interaction.response.send_message("Select at least 1 role first in the first dropdown.")
+            return await interaction.response.send_message(
+                "Select at least 1 role first in the first dropdown.", ephemeral=True
+            )
         if not self.target_channel_id:
-            return await interaction.response.send_message("Select a destination channel first in the second dropdown.")
+            return await interaction.response.send_message(
+                "Select a destination channel first in the second dropdown.", ephemeral=True
+            )
 
         target_ch = interaction.guild.get_channel(self.target_channel_id)
         if not target_ch:
             try:
                 target_ch = await interaction.guild.fetch_channel(self.target_channel_id)
             except Exception as e:
-                return await interaction.response.send_message(f"Failed to access the destination channel: `{e}`")
+                return await interaction.response.send_message(
+                    f"Failed to access the destination channel: `{e}`", ephemeral=True
+                )
+
+        # Answer first, so posting the panel + audit log never hits the 3 second limit.
+        await interaction.response.defer()
 
         embed = discord.Embed(title=self.embed_title, description=self.embed_description, color=discord.Color.blue())
         if self.image_url:
@@ -2467,22 +2485,24 @@ class RolePickerSetupView(discord.ui.View):
         try:
             await target_ch.send(embed=embed, view=RolePickerDropdownView(self.selected_roles))
         except discord.Forbidden:
-            return await interaction.response.send_message(f"The bot does not have permission to send messages in {target_ch.mention}.")
+            return await interaction.followup.send(
+                f"The bot does not have permission to send messages in {target_ch.mention}.", ephemeral=True
+            )
         except Exception as e:
-            return await interaction.response.send_message(f"Error while sending: `{e}`", ephemeral=False)
+            return await interaction.followup.send(f"Error while sending: `{e}`", ephemeral=True)
 
+        done_embed = discord.Embed(
+            title="Role Picker Created Successfully",
+            description=f"The role picker panel has been sent to {target_ch.mention} with {len(self.selected_roles)} role options.",
+            color=discord.Color.green()
+        )
+        await interaction.edit_original_response(embed=done_embed, view=None)
         await audit.log_interaction(
             interaction, "Role picker panel posted",
             [("Channel", target_ch.mention),
              ("Roles", ", ".join(role.mention for role in self.selected_roles)),
              ("Title", self.embed_title)],
         )
-        done_embed = discord.Embed(
-            title="Role Picker Created Successfully",
-            description=f"The role picker panel has been sent to {target_ch.mention} with {len(self.selected_roles)} role options.",
-            color=discord.Color.green()
-        )
-        await interaction.response.edit_message(embed=done_embed, view=None)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
     async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2491,15 +2511,22 @@ class RolePickerSetupView(discord.ui.View):
 
 
 class RolePickerModal(discord.ui.Modal, title="Setup Role Picker"):
-    title_input = discord.ui.TextInput(label="Title", placeholder="Example: Choose Your Role", required=True, max_length=100)
-    desc_input = discord.ui.TextInput(
-        label="Description", style=discord.TextStyle.paragraph,
-        placeholder="Explain the function of each role here...", required=True, max_length=2000
-    )
-    image_input = discord.ui.TextInput(
-        label="Image URL (Optional)", placeholder="https://... (leave empty if not using an image)",
-        required=False, max_length=300
-    )
+    def __init__(self):
+        super().__init__(timeout=600)
+        self.title_input = discord.ui.TextInput(
+            label="Title", placeholder="Example: Choose Your Role", required=True, max_length=100
+        )
+        self.desc_input = discord.ui.TextInput(
+            label="Description", style=discord.TextStyle.paragraph,
+            placeholder="Explain the function of each role here...", required=True, max_length=2000
+        )
+        self.image_input = discord.ui.TextInput(
+            label="Image URL (Optional)", placeholder="https://... (leave empty if not using an image)",
+            required=False, max_length=300
+        )
+        self.add_item(self.title_input)
+        self.add_item(self.desc_input)
+        self.add_item(self.image_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         img_url = self.image_input.value.strip() or None
@@ -2512,8 +2539,24 @@ class RolePickerModal(discord.ui.Modal, title="Setup Role Picker"):
             ),
             color=discord.Color.blue()
         )
-        view = RolePickerSetupView(self.title_input.value, self.desc_input.value, img_url)
-        await interaction.response.send_message(embed=preview_embed, view=view)
+        view = RolePickerSetupView(
+            self.title_input.value, self.desc_input.value, img_url,
+            author_id=interaction.user.id,
+        )
+        await interaction.response.send_message(embed=preview_embed, view=view, ephemeral=True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        # Without a reply here, Discord only shows "The application did not respond".
+        print(f"Role picker modal failed: {error}")
+        traceback.print_exception(type(error), error, error.__traceback__)
+        msg = "Something went wrong while opening the role picker. Check the bot logs."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
 
 
 @bot.tree.command(name="rolepicker", description="Create a role picker embed with interactive form & dropdown")
