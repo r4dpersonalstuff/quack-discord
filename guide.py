@@ -252,6 +252,42 @@ def _page_contents():
             "Events survive restarts. Press **Cancel Event** on the panel to cancel a scheduled or running event.",
         ),
         (
+            "🎓 RDS AI Instructor & classes",
+            "The **RDS AI Instructor** can teach in a voice channel, answer questions in text, "
+            "and use uploaded materials.\n\n"
+            "**For everyone**\n"
+            "- `/teacher_ask <question>` — ask the AI Instructor a question in text. "
+            "You can ask 5 times per 60 seconds.\n"
+            "- `/teacher_status` — show the current mode, whether the bot is in voice, and if AI is on.\n"
+            "- `/material_list [subject]` — list learning materials, with an optional subject filter.\n"
+            "- `/quiz_answer <answer>` — submit your answer to the active quiz in this channel.\n"
+            "- `/quiz_results` — show the results of the quiz in this channel.\n"
+            "- `/quiz_leaderboard` — show this month's quiz leaderboard.\n\n"
+            "**For staff** (Manage Messages)\n"
+            "- `/teacher_join` — make the Instructor join your voice channel.\n"
+            "- `/teacher_leave` — make the Instructor leave the voice channel.\n"
+            "- `/teacher_mode <mode>` — change the mode: `teaching`, `discussion` or `exam`.\n"
+            "- `/class_start <subject> [material_id] [title]` — start a class in your voice channel. "
+            "The Instructor greets the class and can use a material by ID.\n"
+            "- `/class_end` — end the class, post a summary and save it.\n"
+            "- `/material_upload <subject> <title> <file>` — upload a text file (txt or md) as a material.\n"
+            "- `/material_remove <material_id>` — remove a material by ID.\n"
+            "- `/material_assign <material_id> <subject>` — move a material to another subject.\n"
+            "- `/quiz_start <subject> [material_id]` — start a quiz in the current channel.\n"
+            "- `/quiz_stop` — stop the current quiz.\n\n"
+            "The bot needs to be in the voice channel to speak. Class attendance is recorded automatically.",
+        ),
+        (
+            "🧠 Daily quiz & fun posts",
+            "These commands work in servers. Posting needs **Manage Messages**.\n\n"
+            "**`/daily_quiz`** — open the daily quiz panel. Add questions with keywords and points; "
+            "members answer by replying to the bot's message. Scores are kept per calendar month.\n\n"
+            "**`/random_fun [kind]`** — post a random fun post. `kind` can be `fact`, `riddle`, "
+            "`opinion` or `random`. For a riddle, the first correct reply reveals the answer.\n\n"
+            "**`/quiz_leaderboard`** — show the top scores for this month.\n\n"
+            "The bot can also post daily quiz questions on a schedule. Configure the schedule in `/daily_quiz`.",
+        ),
+        (
             "👋 Welcome & goodbye messages",
             "**`/welcome`** (Manage Messages) sets the message for new members. "
             "**`/goodbye`** (Manage Messages) sets the message for members who leave.\n\n"
@@ -288,6 +324,7 @@ def _page_contents():
             "**`/work`** — work a shift\n"
             f"**`/pay <user> <amount>`** — transfer {CURRENCY}\n"
             f"**`/blackjack <bet>`** — play blackjack with {CURRENCY}\n"
+            "**`/rps <bet>`** — play rock-paper-scissors against the bot with {CURRENCY}\n"
             "**`/leaderboard`** — richest members, paged\n"
             "**`/shop`** — browse the shop\n"
             "**`/buy <item>`** — buy an item\n"
@@ -299,7 +336,13 @@ def _page_contents():
             "**`/coinflip`** — heads or tails\n"
             "**`/rate <thing>`** — rate anything from 0% to 100%\n"
             "**`/memory`** — view saved notes about you\n"
-            "**`/clear_memory`** — clear saved notes about you\n\n"
+            "**`/clear_memory`** — clear saved notes about you\n"
+            "**`/teacher_ask <question>`** — ask the RDS AI Instructor a question\n"
+            "**`/teacher_status`** — show RDS AI Instructor status\n"
+            "**`/material_list [subject]`** — list learning materials\n"
+            "**`/quiz_answer <answer>`** — submit a quiz answer\n"
+            "**`/quiz_results`** — show quiz results in this channel\n"
+            "**`/quiz_leaderboard`** — this month's quiz leaderboard\n\n"
             "Optional arguments in `[brackets]` can be left out.",
         ),
         (
@@ -310,7 +353,8 @@ def _page_contents():
             "- `/automod_blocklist <action> [domain]` — view, add or remove Auto-Mod blocked domains\n\n"
             "**Tickets & ranks**\n"
             "- `/ticket_post [channel]`, `/ticket_setup`, `/ticket_add`, `/ticket_remove`\n"
-            "- `/rank_setup`, `/rank_track_add`, `/rank_track_remove`, `/rank_tier_set`\n\n"
+            "- `/rank_setup`, `/rank_track_add`, `/rank_track_remove`, `/rank_tier_set`\n"
+            "- `/rank_question_bank_set`, `/rank_question_bank_view`, `/rank_question_bank_clear`\n\n"
             "**Marketplace**\n"
             "- `/setup_market`, `/postremove <post_id>`, `/marketplaceban <user> [reason]`, `/marketplaceunban <user>`\n"
             "- `/market_role_limits` — panel for marketplace limits that apply to one role\n\n"
@@ -323,9 +367,15 @@ def _page_contents():
             "- `/manage_item` — panel to edit or remove shop items\n\n"
             "**Automation & messages**\n"
             "- `/add_auto_msg`, `/set_auto_interval <channel> <delay_minutes>`, `/list_auto_msgs`, `/delete_auto_msg <msg_id>`\n"
-            "- `/say`, `/devlog <version> <title> <changes> <channel>`\n"
-            "- `/bot_actions_access [member] [remove]`\n"
+            "- `/say`, `/send_image <image> [channel] [embed]`, `/devlog <version> <title> <changes> <channel>`\n"
+            "- `/bot_actions_access [member] [remove]`, `/event_reference [text]`\n"
             "- `/rolepicker`\n\n"
+            "**AI Instructor & classes**\n"
+            "- `/teacher_join`, `/teacher_leave`, `/teacher_mode <mode>`\n"
+            "- `/class_start <subject> [material_id] [title]`, `/class_end`\n"
+            "- `/material_upload <subject> <title> <file>`, `/material_remove <material_id>`, `/material_assign <material_id> <subject>`\n"
+            "- `/quiz_start <subject> [material_id]`, `/quiz_stop`\n"
+            "- `/daily_quiz`, `/random_fun [kind]`\n\n"
             "**Events & greetings**\n"
             "- `/trivia`, `/welcome`, `/goodbye`",
         ),
