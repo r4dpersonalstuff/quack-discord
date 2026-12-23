@@ -39,7 +39,9 @@ class KnowledgeBaseTest(unittest.TestCase):
     def test_english_query_finds_indonesian_material_with_synonyms(self):
         kb.seed_from_file(KNOWLEDGE_FILE)
         text, score = kb.retrieve_scored("sound", "what is a sound wave", k=1)
-        self.assertIn("Dasar gelombang suara", text)
+        self.assertTrue(
+            "Dasar gelombang suara" in text or "Suara dan gelombang" in text, text
+        )
         self.assertGreater(score, 0)
 
     def test_english_question_matches_title_via_topic(self):
@@ -57,6 +59,11 @@ class KnowledgeBaseTest(unittest.TestCase):
         kb.seed_from_file(KNOWLEDGE_FILE)
         text = kb.retrieve("drawing", "particle emitter effect", k=4)
         self.assertNotIn("[Particle emitter]", text)
+
+    def test_general_entries_are_included_for_specific_subject(self):
+        kb.seed_from_file(KNOWLEDGE_FILE)
+        text = kb.retrieve("programming", "apa itu gravitasi", k=4)
+        self.assertIn("gravitasi", text.lower())
 
     def test_stopwords_are_ignored(self):
         self.assertEqual(kb._canonical_tokens("what is the of to and"), [])

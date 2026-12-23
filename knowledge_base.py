@@ -279,7 +279,8 @@ def retrieve_scored(subject: str, query: str, k: int = 4) -> tuple[str, float]:
     with sqlite3.connect(DB_NAME) as conn:
         if subject and subject != "general":
             rows = conn.execute(
-                "SELECT title, content FROM rds_materials WHERE subject=? COLLATE NOCASE", (subject,)
+                "SELECT title, content FROM rds_materials WHERE subject=? COLLATE NOCASE OR subject='general' COLLATE NOCASE",
+                (subject,),
             ).fetchall()
         else:
             rows = conn.execute("SELECT title, content FROM rds_materials").fetchall()
