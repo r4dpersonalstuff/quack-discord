@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import training_data
@@ -84,6 +85,7 @@ import knowledge_base as rds_kb
 import lesson_manager as rds_lessons
 import quiz_manager as rds_quiz
 import voice_manager as rds_voice_mod
+import slide_manager as rds_slides
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -3764,6 +3766,217 @@ async def material_assign(interaction: discord.Interaction, material_id: int, su
     await interaction.response.send_message(f"Material reassigned to **{subject}** (new ID {new_id}).", ephemeral=True)
 
 
+# ========== SLIDESHOW ==========
+# guild_id -> {"deck_id", "page", "channel_id", "message_id", "lock"}
+_slide_shows: dict[int, dict] = {}
+
+
+class SlideNavView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, custom_id="rds_slide:prev")
+    async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _slide_button(interaction, -1)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary, custom_id="rds_slide:next")
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _slide_button(interaction, 1)
+
+
+async def _slide_render(guild_id: int, page_no: int, *, message=None):
+    """Show one page and speak its narration. Caller must hold the show lock."""
+    show = _slide_shows.get(guild_id)
+    if not show:
+        return
+    deck = rds_slides.get_deck(show["deck_id"])
+    if not deck:
+        _slide_shows.pop(guild_id, None)
+        return
+    total = max(1, deck["page_count"])
+    page_no = max(1, min(total, page_no))
+    page = rds_slides.get_page(show["deck_id"], page_no)
+    if not page:
+        return
+    show["page"] = page_no
+
+    def make_embed():
+        emb = discord.Embed(title=deck["title"] or "Slideshow", color=discord.Color.blurple())
+        emb.set_image(url=f"attachment://slide_{page_no}.png")
+        emb.set_footer(text=f"Page {page_no}/{total}")
+        return emb
+
+    def make_file():
+        return discord.File(page["image_path"], filename=f"slide_{page_no}.png")
+
+    target_channel = bot.get_channel(show["channel_id"]) if show.get("channel_id") else None
+    if target_channel is None and show.get("channel_id"):
+        try:
+            target_channel = await bot.fetch_channel(show["channel_id"])
+        except Exception:
+            target_channel = None
+
+    sent = None
+    if message is not None:
+        try:
+            sent = await message.edit(embed=make_embed(), attachments=[make_file()], view=SlideNavView())
+        except Exception as e:
+            print(f"Slide edit error: {type(e).__name__}: {e}")
+    if sent is None and show.get("message_id") and target_channel is not None:
+        try:
+            old = await target_channel.fetch_message(show["message_id"])
+            sent = await old.edit(embed=make_embed(), attachments=[make_file()], view=SlideNavView())
+        except Exception as e:
+            print(f"Slide edit error: {type(e).__name__}: {e}")
+    if sent is None and target_channel is not None:
+        try:
+            sent = await target_channel.send(embed=make_embed(), view=SlideNavView(), file=make_file())
+        except Exception as e:
+            print(f"Slide send error: {type(e).__name__}: {e}")
+    if sent is not None:
+        show["message_id"] = sent.id
+        show["channel_id"] = sent.channel.id
+
+    # Narrate the page that is now on screen.
+    session = rds_voice.get(guild_id)
+    if session:
+        session.clear_playback()
+        narration, lang = await rds_slides.narrate_page(show["deck_id"], page_no)
+        if narration:
+            await session.speak(narration, lang)
+
+
+async def _slide_change(guild_id: int, page_no: int, *, message=None):
+    show = _slide_shows.get(guild_id)
+    if not show:
+        return False
+    async with show["lock"]:
+        await _slide_render(guild_id, page_no, message=message)
+    return True
+
+
+async def _slide_button(interaction: discord.Interaction, delta: int):
+    if not interaction.guild:
+        return await interaction.response.send_message("This only works in a server.", ephemeral=True)
+    show = _slide_shows.get(interaction.guild.id)
+    if not show:
+        return await interaction.response.send_message("No active slideshow.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    await _slide_change(interaction.guild.id, show["page"] + delta, message=interaction.message)
+    try:
+        await interaction.followup.send(f"Page {show['page']}", ephemeral=True)
+    except Exception:
+        pass
+
+
+async def _slide_slash_nav(interaction: discord.Interaction, *, delta: int = 0, page: int | None = None):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    show = _slide_shows.get(interaction.guild.id)
+    if not show:
+        return await interaction.response.send_message(
+            "No active slideshow. Start one with /slide_start.", ephemeral=True)
+    new_page = page if page is not None else show["page"] + delta
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    await _slide_change(interaction.guild.id, new_page)
+    try:
+        await interaction.followup.send(f"Page {show['page']}", ephemeral=True)
+    except Exception:
+        pass
+
+
+@bot.tree.command(name="slide_upload", description="Upload a slideshow deck (PDF or image)")
+@discord.app_commands.describe(title="Deck title", file="PDF or image file (PNG/JPG/WEBP/GIF/BMP)")
+@staff_only()
+async def slide_upload(interaction: discord.Interaction, title: str, file: discord.Attachment):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        data = await file.read()
+    except Exception as e:
+        return await interaction.followup.send(f"Could not read file: {e}", ephemeral=True)
+    if len(data) > 20 * 1024 * 1024:
+        return await interaction.followup.send("File is too large (max 20 MB).", ephemeral=True)
+    deck_id, err = rds_slides.add_deck(interaction.guild.id, title, file.filename, data)
+    if err:
+        return await interaction.followup.send(f"Upload failed: {err}", ephemeral=True)
+    deck = rds_slides.get_deck(deck_id)
+    await interaction.followup.send(
+        f"Deck uploaded (ID {deck_id}, **{deck['title']}**, {deck['page_count']} page(s)). "
+        f"Start it with `/slide_start deck_id:{deck_id}`.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="slide_start", description="Start a slideshow and narrate each page")
+@discord.app_commands.describe(deck_id="Deck ID from /slide_upload")
+@staff_only()
+async def slide_start(interaction: discord.Interaction, deck_id: int):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    deck = rds_slides.get_deck(deck_id)
+    if not deck or deck["guild_id"] != interaction.guild.id:
+        return await interaction.response.send_message("Deck not found in this server.", ephemeral=True)
+    session = rds_voice.get(interaction.guild.id)
+    if not session or not session.vc or not session.vc.is_connected():
+        return await interaction.response.send_message(
+            "Join a voice channel first with /teacher_join so I can narrate the slides.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    _slide_shows[interaction.guild.id] = {
+        "deck_id": deck_id,
+        "page": 1,
+        "channel_id": interaction.channel.id,
+        "message_id": None,
+        "lock": asyncio.Lock(),
+    }
+    await _slide_change(interaction.guild.id, 1)
+    await interaction.followup.send(
+        f"Started **{deck['title']}** in {interaction.channel.mention}. Use the buttons or /slide_next.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="slide_next", description="Show the next slide")
+@staff_only()
+async def slide_next(interaction: discord.Interaction):
+    await _slide_slash_nav(interaction, delta=1)
+
+
+@bot.tree.command(name="slide_prev", description="Show the previous slide")
+@staff_only()
+async def slide_prev(interaction: discord.Interaction):
+    await _slide_slash_nav(interaction, delta=-1)
+
+
+@bot.tree.command(name="slide_goto", description="Jump to a slide page")
+@discord.app_commands.describe(page="Page number")
+@staff_only()
+async def slide_goto(interaction: discord.Interaction, page: int):
+    await _slide_slash_nav(interaction, page=page)
+
+
+@bot.tree.command(name="slide_stop", description="Stop the current slideshow")
+@staff_only()
+async def slide_stop(interaction: discord.Interaction):
+    if not interaction.guild:
+        return await interaction.response.send_message("This command only works in a server.", ephemeral=True)
+    show = _slide_shows.pop(interaction.guild.id, None)
+    if not show:
+        return await interaction.response.send_message("No active slideshow.", ephemeral=True)
+    session = rds_voice.get(interaction.guild.id)
+    if session:
+        session.clear_playback()
+    try:
+        ch = bot.get_channel(show["channel_id"])
+        if ch and show.get("message_id"):
+            msg = await ch.fetch_message(show["message_id"])
+            await msg.edit(view=None)
+    except Exception:
+        pass
+    await interaction.response.send_message("Slideshow stopped.", ephemeral=True)
+
+
 @bot.event
 async def on_ready():
     print("===========================")
@@ -3783,6 +3996,7 @@ async def on_ready():
     # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
     # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
     bot.add_view(RolePickerDropdownView())
+    bot.add_view(SlideNavView())
 
     try:
         synced = await bot.tree.sync()
