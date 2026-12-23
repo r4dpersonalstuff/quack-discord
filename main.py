@@ -56,7 +56,6 @@ from trivia import (
     migrate_trivia_db, send_trivia_panel, tick as trivia_tick, record_answer as record_trivia_answer,
     TICK_SECONDS as TRIVIA_TICK_SECONDS, TRIVIA_REMINDER_CHANNEL_KEY
 )
-import daily_fun
 from level_rewards import (
     migrate_level_rewards_db, set_level_reward, remove_level_reward, get_level_rewards,
     grant_level_rewards, apply_rewards_to_members, send_level_rewards_panel, MAX_REWARD_LEVEL
@@ -93,8 +92,6 @@ intents.members = True
 # Dibutuhkan agar status (online/idle/dnd/offline) user bisa dibaca untuk warna border rank card.
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
-
-daily_fun.register_commands(bot)
 
 # RDS AI Instructor voice manager
 rds_voice = rds_voice_mod.VoiceManager(bot)
@@ -190,7 +187,6 @@ def init_db():
         migrate_levels_db(cursor)
         migrate_shop_db(cursor)
         migrate_trivia_db(cursor)
-        daily_fun.migrate_fun_db(cursor)
         migrate_level_rewards_db(cursor)
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
@@ -225,14 +221,10 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
             "Something went wrong while running that command."
             f" Reference: `ERR-{error_id}` - staff can look it up in the bot logs."
         )
-    try:
-        if interaction.response.is_done():
-            await interaction.followup.send(msg, ephemeral=True)
-        else:
-            await interaction.response.send_message(msg, ephemeral=True)
-    except discord.HTTPException:
-        # The interaction can already be expired; the log above is enough.
-        pass
+    if interaction.response.is_done():
+        await interaction.followup.send(msg, ephemeral=True)
+    else:
+        await interaction.response.send_message(msg, ephemeral=True)
 
 
 # BACKGROUND TASKS
@@ -317,19 +309,6 @@ async def check_trivia_events():
 
 @check_trivia_events.before_loop
 async def before_check_trivia_events():
-    await bot.wait_until_ready()
-
-
-@tasks.loop(seconds=60)
-async def check_auto_quiz():
-    try:
-        await daily_fun.auto_quiz_tick(bot)
-    except Exception as e:
-        print(f"Auto quiz scheduler failed: {e}")
-
-
-@check_auto_quiz.before_loop
-async def before_check_auto_quiz():
     await bot.wait_until_ready()
 
 
@@ -531,14 +510,6 @@ async def on_message(message: discord.Message):
                 return
         except Exception as e:
             print(f"Trivia answer recording failed for {message.author.id}: {e}")
-
-    # --- DAILY QUIZ / RANDOM FUN ---
-    if message.guild:
-        try:
-            if await daily_fun.handle_fun_message(bot, message):
-                return
-        except Exception as e:
-            print(f"Daily fun handling failed for {message.author.id}: {e}")
 
     if await handle_chat(bot, message):
         return
@@ -3942,8 +3913,6 @@ async def on_ready():
         check_market_expiry.start()
     if not check_trivia_events.is_running():
         check_trivia_events.start()
-    if not check_auto_quiz.is_running():
-        check_auto_quiz.start()
     if not check_rank_timeouts.is_running():
         check_rank_timeouts.start()
 
