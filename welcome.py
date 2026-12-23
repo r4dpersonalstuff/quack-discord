@@ -9,16 +9,21 @@ A server moderator sets one channel and one message for each event with `/welcom
 Attributes also work, for example {user.mention} or {user.name}.
 """
 
+import io
+import os
 import sqlite3
 import time
 
 import discord
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import audit
 from emojis import GREETINGS_EMOJI
 from market import DB_NAME
 
 MAX_MESSAGE_LENGTH = 1500
+WELCOME_IMAGE_SIZE = (1460, 620)
+WELCOME_BG_NAMES = ("WelcomeBanner.png", "WelcomeBanner.jpg", "WelcomeBanner.jpeg", "WelcomeBanner.webp")
 DEFAULT_MESSAGE = (
     f"{GREETINGS_EMOJI} Welcome to **{{server}}**, {{user}}!\n"
     "You are member number **{member_count}**. Say hi and read the rules to get started."
@@ -130,6 +135,104 @@ def render_welcome(template: str, member: discord.Member) -> str:
     return render_message(template, member)
 
 
+# ========== WELCOME PICTURE ==========
+def _load_font(size: int):
+    for name in ("Poppins-Bold.ttf", "Poppins-Regular.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _welcome_background():
+    """Open welcome_bg.* from the project folder, or draw a simple banner."""
+    width, height = WELCOME_IMAGE_SIZE
+    for name in WELCOME_BG_NAMES:
+        if os.path.exists(name):
+            try:
+                with Image.open(name) as img:
+                    return ImageOps.fit(img.convert("RGBA"), (width, height), Image.LANCZOS)
+            except OSError:
+                continue
+
+    # Fallback: blue gradient with the word WELCOME.
+    bg = Image.new("RGBA", (width, height))
+    draw = ImageDraw.Draw(bg)
+    left, right = (18, 110, 235), (85, 185, 255)
+    for x in range(width):
+        t = x / max(width - 1, 1)
+        color = tuple(int(left[i] + (right[i] - left[i]) * t) for i in range(3))
+        draw.line([(x, 0), (x, height)], fill=color + (255,))
+
+    size = 240
+    while size > 40:
+        font = _load_font(size)
+        if draw.textlength("WELCOME", font=font) <= width - 80:
+            break
+        size -= 4
+    draw.text((width / 2, 170), "WELCOME", font=font, fill=(255, 255, 255, 255), anchor="mm")
+    return bg
+
+
+async def _welcome_avatar(member: discord.Member, size: int):
+    avatar = None
+    try:
+        data = await member.display_avatar.with_size(256).with_format("png").read()
+        avatar = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:
+        avatar = None
+    if avatar is None:
+        avatar = Image.new("RGBA", (size, size), (60, 63, 75, 255))
+        initial = (member.display_name or "?")[:1].upper()
+        draw = ImageDraw.Draw(avatar)
+        draw.text((size / 2, size / 2), initial, font=_load_font(size // 2),
+                  fill=(220, 224, 232, 255), anchor="mm")
+    return avatar.resize((size, size), Image.LANCZOS)
+
+
+def _fit_text(draw, text: str, max_width: int, max_size: int):
+    size = max_size
+    while size > 14:
+        font = _load_font(size)
+        if draw.textlength(text, font=font) <= max_width:
+            break
+        size -= 2
+    return font, text
+
+
+async def generate_welcome_image(member: discord.Member):
+    """Draw the member avatar and name at the bottom center of the banner."""
+    width, height = WELCOME_IMAGE_SIZE
+    bg = _welcome_background()
+    draw = ImageDraw.Draw(bg)
+
+    avatar_size = 170
+    center_x = width // 2
+    avatar_top = height - 250
+
+    avatar = await _welcome_avatar(member, avatar_size)
+    mask = Image.new("L", (avatar_size * 4, avatar_size * 4), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, avatar_size * 4, avatar_size * 4), fill=255)
+    mask = mask.resize((avatar_size, avatar_size), Image.LANCZOS)
+    avatar_left = center_x - avatar_size // 2
+    bg.paste(avatar, (avatar_left, avatar_top), mask=mask)
+    draw.ellipse((avatar_left - 5, avatar_top - 5, avatar_left + avatar_size + 5, avatar_top + avatar_size + 5),
+                 outline=(255, 255, 255, 255), width=6)
+
+    name = (member.display_name or "member").strip() or "member"
+    font, name = _fit_text(draw, name, width - 200, 44)
+    text_y = avatar_top + avatar_size + 34
+    for dx, dy in ((-2, 2), (2, 2), (2, -2), (-2, -2)):
+        draw.text((center_x + dx, text_y + dy), name, font=font, fill=(10, 60, 140, 255), anchor="mm")
+    draw.text((center_x, text_y), name, font=font, fill=(255, 255, 255, 255), anchor="mm")
+
+    buffer = io.BytesIO()
+    bg.save(buffer, format="PNG")
+    buffer.seek(0)
+    return buffer
+
+
 async def _send(kind: str, member: discord.Member) -> bool:
     """Post the message of one feature. Return True if it was sent."""
     guild = member.guild
@@ -148,8 +251,16 @@ async def _send(kind: str, member: discord.Member) -> bool:
             print(f"{KINDS[kind]['log']} channel {settings['channel_id']} is not available: {e}")
             return False
 
+    extra = {}
+    if kind == "welcome":
+        try:
+            buffer = await generate_welcome_image(member)
+            extra["file"] = discord.File(buffer, filename="welcome.png")
+        except Exception as e:
+            print(f"Failed to make the welcome picture for {member.id}: {e}")
+
     try:
-        await channel.send(render_message(settings["message"], member))
+        await channel.send(render_message(settings["message"], member), **extra)
     except discord.HTTPException as e:
         print(f"Failed to send the {kind} message in {guild.id}: {e}")
         return False
@@ -293,8 +404,15 @@ class MessagePanelView(discord.ui.View):
             return await interaction.response.send_message(
                 "That channel no longer exists.", ephemeral=True
             )
+        extra = {}
+        if self.kind == "welcome":
+            try:
+                buffer = await generate_welcome_image(interaction.user)
+                extra["file"] = discord.File(buffer, filename="welcome.png")
+            except Exception as e:
+                print(f"Failed to make the welcome test picture: {e}")
         try:
-            await channel.send(render_message(self.message, interaction.user))
+            await channel.send(render_message(self.message, interaction.user), **extra)
         except discord.Forbidden:
             return await interaction.response.send_message(
                 f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True
