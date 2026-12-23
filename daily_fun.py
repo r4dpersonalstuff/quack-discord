@@ -650,6 +650,7 @@ async def send_random_fun(interaction, kind="random"):
 
 
 async def send_quiz_leaderboard(interaction):
+    await interaction.response.defer()
     guild = interaction.guild
     month = _month_key()
     rows = _top_scores(guild.id, month, 10)
@@ -661,7 +662,7 @@ async def send_quiz_leaderboard(interaction):
         for i, row in enumerate(rows, start=1):
             prefix = medals[i - 1] if i <= 3 else f"**{i}.**"
             lines.append(f"{prefix} <@{row['user_id']}> - **{row['points']}** points ({row['correct']} correct)")
-    await interaction.response.send_message("\n".join(lines))
+    await interaction.followup.send("\n".join(lines))
 
 
 # ---------- message handling ----------
@@ -750,12 +751,12 @@ def register_commands(bot):
         if not interaction.user.guild_permissions.manage_messages:
             await interaction.response.send_message("You need the Manage Messages permission.", ephemeral=True)
             return
+        # Acknowledge first so slow database reads cannot expire the interaction.
+        await interaction.response.defer(ephemeral=True)
         view = DailyQuizPanelView(interaction.user.id, interaction.guild.id, interaction.channel.id)
-        await interaction.response.send_message(view.panel_text(), view=view, ephemeral=True)
-        try:
-            view.message = await interaction.original_response()
-        except Exception:
-            pass
+        view.message = await interaction.followup.send(
+            view.panel_text(), view=view, ephemeral=True
+        )
 
     @bot.tree.command(name="random_fun", description="Send a random fun post (moderator only)")
     @discord.app_commands.describe(kind="fact, riddle, opinion, or random")

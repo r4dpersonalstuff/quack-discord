@@ -225,10 +225,14 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
             "Something went wrong while running that command."
             f" Reference: `ERR-{error_id}` - staff can look it up in the bot logs."
         )
-    if interaction.response.is_done():
-        await interaction.followup.send(msg, ephemeral=True)
-    else:
-        await interaction.response.send_message(msg, ephemeral=True)
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except discord.HTTPException:
+        # The interaction can already be expired; the log above is enough.
+        pass
 
 
 # BACKGROUND TASKS
