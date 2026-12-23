@@ -247,14 +247,16 @@ def _store_quiz(guild_id, channel_id, message_id, author_id, question, keywords,
 
 
 def _store_answer(question_id, user_id, answer, is_correct):
+    """Save one answer. Return True when it was new."""
     with _connect() as conn:
-        conn.execute(
+        cur = conn.execute(
             """INSERT OR IGNORE INTO fun_quiz_answers
                (question_id, user_id, answer, is_correct, answered_at)
                VALUES (?, ?, ?, ?, ?)""",
             (question_id, user_id, answer, 1 if is_correct else 0, _now()),
         )
         conn.commit()
+        return cur.rowcount > 0
 
 
 def _add_score(guild_id, user_id, month_key, points, correct):
@@ -308,12 +310,15 @@ def _get_post_by_message(message_id):
 
 
 def _mark_post_revealed(post_id, user_id):
+    """Mark a riddle as solved once. Return True when this call did it."""
     with _connect() as conn:
-        conn.execute(
-            "UPDATE fun_posts SET revealed = 1, first_correct_user_id = ? WHERE id = ?",
+        cur = conn.execute(
+            "UPDATE fun_posts SET revealed = 1, first_correct_user_id = ? "
+            "WHERE id = ? AND revealed = 0",
             (user_id, post_id),
         )
         conn.commit()
+        return cur.rowcount > 0
 
 
 # ---------- sending ----------
@@ -440,8 +445,8 @@ class AutoQuizHourModal(discord.ui.Modal, title="Auto quiz hour"):
         self.panel = panel
         tz_name = auto_quiz_timezone_name()
         self.hour_input = discord.ui.TextInput(
-            label=f"Hour in {tz_name} (0-23)",
-            placeholder="For example 9 for 09:00.",
+            label=f"Hour (0-23) {tz_name}"[:45],
+            placeholder=f"Hour in {tz_name}. For example 9 for 09:00.",
             default=f"{auto_quiz_hour():02d}",
             max_length=2,
         )
@@ -551,7 +556,7 @@ class DailyQuizPanelView(discord.ui.View):
         lines = [
             "**Daily Quiz Panel**",
             f"Auto quiz: **{'On' if enabled else 'Off'}**",
-            f"Time: **{hour:02d}:00 {tz_name}** (in your time: <t:{next_ts}:t>)",
+            f"Time: **{hour:02d}:00 {tz_name}**",
             f"Channel: {channel_text}",
         ]
         if enabled:
@@ -563,6 +568,7 @@ class DailyQuizPanelView(discord.ui.View):
     async def refresh_message(self):
         if self.message is None:
             return
+        self.refresh_buttons()
         try:
             await self.message.edit(content=self.panel_text(), view=self)
         except discord.HTTPException:
@@ -683,7 +689,14 @@ async def handle_fun_message(bot, message):
         except Exception:
             keywords = []
         correct = _grade(message.content, keywords)
-        _store_answer(qid, message.author.id, message.content, correct)
+        inserted = _store_answer(qid, message.author.id, message.content, correct)
+        if not inserted:
+            # Another reply from this user was stored first. Do not score twice.
+            try:
+                await message.add_reaction("🔁")
+            except Exception:
+                pass
+            return True
         _add_score(q["guild_id"], message.author.id, q["month_key"], q["points"], correct)
         try:
             if correct:
@@ -714,8 +727,7 @@ async def handle_fun_message(bot, message):
             await message.add_reaction("✅")
         except Exception:
             pass
-        if not post["revealed"]:
-            _mark_post_revealed(post["id"], message.author.id)
+        if not post["revealed"] and _mark_post_revealed(post["id"], message.author.id):
             answer = post["answer"] or (keywords[0] if keywords else "")
             try:
                 await message.channel.send(
