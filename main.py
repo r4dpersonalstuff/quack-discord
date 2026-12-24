@@ -1227,6 +1227,15 @@ class SayPanelView(discord.ui.View):
                 "Write the message first with **Write Message**.", ephemeral=True
             )
 
+    @discord.ui.button(label="Clear", style=discord.ButtonStyle.secondary, row=2)
+    async def clear(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.message = ""
+        self.embed_title = ""
+        self.embed_color = ""
+        self.image = None
+        self.image_url = ""
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+
         await interaction.response.defer()
 
         image_raw = None
@@ -2416,6 +2425,19 @@ class RolePickerSetupRoleSelect(discord.ui.RoleSelect):
         super().__init__(placeholder="1. Select the roles to include (max 25)", min_values=1, max_values=25)
 
     async def callback(self, interaction: discord.Interaction):
+        # Reject roles the bot cannot assign (managed roles or roles above the bot).
+        bot_member = interaction.guild.me
+        invalid = []
+        for role in self.values:
+            if role.managed:
+                invalid.append(f"{role.name} (managed role)")
+            elif bot_member is not None and role >= bot_member.top_role:
+                invalid.append(f"{role.name} (above the bot's top role)")
+        if invalid:
+            return await interaction.response.send_message(
+                "These roles cannot be used in a role picker: " + ", ".join(invalid) + ".",
+                ephemeral=True,
+            )
         self.view.selected_roles = list(self.values)
         await interaction.response.defer()
 
@@ -2464,6 +2486,20 @@ class RolePickerSetupView(discord.ui.View):
         if not self.target_channel_id:
             return await interaction.response.send_message(
                 "Select a destination channel first in the second dropdown.", ephemeral=True
+            )
+
+        bot_member = interaction.guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_roles:
+            return await interaction.response.send_message(
+                "The bot needs the **Manage Roles** permission to run a role picker.",
+                ephemeral=True,
+            )
+        invalid = [r.name for r in self.selected_roles
+                   if r.managed or (bot_member is not None and r >= bot_member.top_role)]
+        if invalid:
+            return await interaction.response.send_message(
+                "These roles can no longer be used: " + ", ".join(invalid) + ".",
+                ephemeral=True,
             )
 
         target_ch = interaction.guild.get_channel(self.target_channel_id)
