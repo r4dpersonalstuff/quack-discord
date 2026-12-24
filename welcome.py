@@ -404,6 +404,9 @@ class MessagePanelView(discord.ui.View):
             return await interaction.response.send_message(
                 "That channel no longer exists.", ephemeral=True
             )
+        # Defer first, so the welcome picture and the test send never hit the
+        # 3 second interaction limit.
+        await interaction.response.defer(ephemeral=True)
         extra = {}
         if self.kind == "welcome":
             try:
@@ -414,14 +417,14 @@ class MessagePanelView(discord.ui.View):
         try:
             await channel.send(render_message(self.message, interaction.user), **extra)
         except discord.Forbidden:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True
             )
         except discord.HTTPException as e:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Failed to send the test message: `{e}`", ephemeral=True
             )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Test message sent to {channel.mention}.", ephemeral=True
         )
 

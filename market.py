@@ -360,6 +360,8 @@ class MarketDenyModal(discord.ui.Modal, title="Deny Marketplace Post"):
         self.review_msg = review_msg
 
     async def on_submit(self, interaction: discord.Interaction):
+        # Defer first, so the DM and the audit log never hit the 3 second limit.
+        await interaction.response.defer(ephemeral=True)
         with sqlite3.connect(DB_NAME) as conn:
             cursor = conn.cursor()
             row = cursor.execute("SELECT author_id, title FROM market_posts WHERE id = ?", (self.post_id,)).fetchone()
@@ -392,7 +394,7 @@ class MarketDenyModal(discord.ui.Modal, title="Deny Marketplace Post"):
         embed.color = discord.Color.red()
         embed.add_field(name="Status", value=f"Denied by {interaction.user.mention}\nReason: {self.reason.value}", inline=False)
         await self.review_msg.edit(embed=embed, view=None)
-        await interaction.response.send_message(f"Market post #{self.post_id} denied.", ephemeral=True)
+        await interaction.followup.send(f"Market post #{self.post_id} denied.", ephemeral=True)
 
 
 class MarketReviewView(discord.ui.View):
@@ -428,12 +430,16 @@ class MarketReviewView(discord.ui.View):
             return await interaction.response.send_message("This post has been reviewed previously.", ephemeral=True)
         author_id, listing_type, skills, title, desc, rates, portfolio, _ = row
 
+        # Defer first, so channel lookup, posting and the DM never hit the
+        # 3 second interaction limit.
+        await interaction.response.defer()
+
         # Channel tujuan dicek SEBELUM post ditandai live. Kalau belum diatur,
         # post tidak boleh berakhir sebagai ACCEPTED tanpa pesan yang terbit.
         target_id = get_target_channel_id(listing_type)
         ch = await fetch_text_channel(interaction.client, target_id)
         if not ch:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"The target channel for **{listing_type}** is not configured. "
                 "Set it in `/settings` > **Channel Settings** first; this post was not published.",
                 ephemeral=True
@@ -448,7 +454,7 @@ class MarketReviewView(discord.ui.View):
             ).rowcount == 1
             conn.commit()
         if not claimed:
-            return await interaction.response.send_message("This post has been reviewed previously.", ephemeral=True)
+            return await interaction.followup.send("This post has been reviewed previously.", ephemeral=True)
 
         try:
             p_embed = build_published_embed(post_id, listing_type, title, desc, skills, rates, portfolio, author_id)
@@ -460,7 +466,7 @@ class MarketReviewView(discord.ui.View):
                     (post_id,)
                 )
                 conn.commit()
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Failed to publish this listing to <#{target_id}>: `{e}`\nThe post was left as pending.",
                 ephemeral=True
             )
@@ -482,7 +488,7 @@ class MarketReviewView(discord.ui.View):
             with sqlite3.connect(DB_NAME) as conn:
                 conn.execute("UPDATE market_posts SET status = 'PENDING' WHERE id = ?", (post_id,))
                 conn.commit()
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 f"Could not save the published listing: `{e}`\nThe post was left as pending.",
                 ephemeral=True
             )
@@ -504,7 +510,7 @@ class MarketReviewView(discord.ui.View):
         embed = interaction.message.embeds[0]
         embed.color = discord.Color.green()
         embed.add_field(name="Status", value=f"Accepted by {interaction.user.mention} (<#{target_id}>)", inline=False)
-        await interaction.response.edit_message(embed=embed, view=None)
+        await interaction.edit_original_response(embed=embed, view=None)
 
     @discord.ui.button(label="Deny", style=discord.ButtonStyle.danger, custom_id="btn_deny_market")
     async def deny_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -530,12 +536,15 @@ class OpenMarketRequestView(discord.ui.View):
             return await interaction.response.send_message(limit_msg, ephemeral=True)
         embed = discord.Embed(title="New Listing", description="Hello. I'm here to help you with your journey into the RaDS Marketplace.\n\nFirst, what would you like to post?", color=discord.Color.blue())
         embed.set_footer(text="Step 1 of 3 - Send 'abort' or click Cancel to exit")
+        await interaction.response.defer(ephemeral=True)
         try:
             view = MarketTypeView()
             view.message = await interaction.user.send(embed=embed, view=view)
-            await interaction.response.send_message("Sent you a DM to get started with your marketplace listing.", ephemeral=True)
         except discord.Forbidden:
-            await interaction.response.send_message("Failed to send DM. Please enable Direct Messages from server members in your Privacy Settings.", ephemeral=True)
+            return await interaction.followup.send("Failed to send DM. Please enable Direct Messages from server members in your Privacy Settings.", ephemeral=True)
+        except discord.HTTPException as e:
+            return await interaction.followup.send(f"Failed to send DM: `{e}`", ephemeral=True)
+        await interaction.followup.send("Sent you a DM to get started with your marketplace listing.", ephemeral=True)
 
 
 class RemovePostModal(discord.ui.Modal, title="Remove Marketplace Post"):
@@ -575,6 +584,8 @@ class RemovePostModal(discord.ui.Modal, title="Remove Marketplace Post"):
             cursor.execute("UPDATE market_posts SET status = 'REMOVED' WHERE id = ?", (self.post_id,))
             conn.commit()
 
+        # Defer first, so deleting the post and the DM never hit the 3 second limit.
+        await interaction.response.defer()
         target_id = get_setting("LFD_CHANNEL_ID") if listing_type == "Sell Services" else get_setting("FHD_CHANNEL_ID")
         msg_deleted = False
         delete_error = ""
@@ -620,14 +631,12 @@ class RemovePostModal(discord.ui.Modal, title="Remove Marketplace Post"):
             color=discord.Color.red(),
         )
         if msg_deleted:
-            await interaction.response.send_message(
-                f"Post #{self.post_id} ({title}) has been successfully DELETED from <#{target_id}> and a DM has been sent to the user.\nReason: {self.reason.value}",
-                ephemeral=False
+            await interaction.followup.send(
+                f"Post #{self.post_id} ({title}) has been successfully DELETED from <#{target_id}> and a DM has been sent to the user.\nReason: {self.reason.value}"
             )
         else:
-            await interaction.response.send_message(
-                f"DB status updated and DM sent, but the physical message in the channel was NOT deleted.\nCause: {delete_error}\nReason: {self.reason.value}",
-                ephemeral=False
+            await interaction.followup.send(
+                f"DB status updated and DM sent, but the physical message in the channel was NOT deleted.\nCause: {delete_error}\nReason: {self.reason.value}"
             )
 
 
@@ -1026,6 +1035,8 @@ class EditListingModal(discord.ui.Modal, title="Edit Your Listing"):
             )
             conn.commit()
 
+        # Defer first, so updating the public post never hits the 3 second limit.
+        await interaction.response.defer(ephemeral=True)
         updated = False
         if msg_id:
             try:
@@ -1058,7 +1069,7 @@ class EditListingModal(discord.ui.Modal, title="Edit Your Listing"):
                 print(f"Failed to send the edit notice: {e}")
 
         msg = f"Listing #{self.post_id} updated." if updated else f"Listing #{self.post_id} was saved, but the public post could not be updated automatically."
-        await interaction.response.send_message(msg, ephemeral=True)
+        await interaction.followup.send(msg, ephemeral=True)
 
 
 class ConfirmCloseView(discord.ui.View):
@@ -1080,6 +1091,8 @@ class ConfirmCloseView(discord.ui.View):
             cursor.execute("UPDATE market_posts SET status = 'CLOSED' WHERE id = ?", (self.post_id,))
             conn.commit()
 
+        # Defer first, so deleting the public post never hits the 3 second limit.
+        await interaction.response.defer()
         note = ""
         if status == "ACCEPTED":
             if not await delete_published_message(interaction.client, listing_type, msg_id):
@@ -1089,7 +1102,7 @@ class ConfirmCloseView(discord.ui.View):
             description=f"Your listing '{title}' (ID: #{self.post_id}) has been closed.{note}",
             color=discord.Color.orange()
         )
-        await interaction.response.edit_message(embed=embed, view=None)
+        await interaction.edit_original_response(embed=embed, view=None)
 
     @discord.ui.button(label="Keep it", style=discord.ButtonStyle.secondary)
     async def keep_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1280,6 +1293,8 @@ class ContactPosterModal(discord.ui.Modal, title="Contact the Poster"):
         if cooldown_msg:
             return await interaction.response.send_message(cooldown_msg, ephemeral=True)
 
+        # Defer first, so the DM to the poster never hits the 3 second limit.
+        await interaction.response.defer(ephemeral=True)
         embed = discord.Embed(
             title=f"New Inquiry: {post[4]}"[:256],
             description=self.message_input.value,
@@ -1295,7 +1310,7 @@ class ContactPosterModal(discord.ui.Modal, title="Contact the Poster"):
             await poster.send(embed=embed)
         except Exception as e:
             print(f"Failed to deliver the inquiry for post {self.post_id}: {e}")
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "Your message could not be delivered. The poster may have their DMs closed.", ephemeral=True
             )
 
@@ -1305,7 +1320,7 @@ class ContactPosterModal(discord.ui.Modal, title="Contact the Poster"):
                 (self.post_id, interaction.user.id, datetime.now().isoformat())
             )
             conn.commit()
-        await interaction.response.send_message("Your message was sent to the poster.", ephemeral=True)
+        await interaction.followup.send("Your message was sent to the poster.", ephemeral=True)
 
 
 class ContactPosterView(discord.ui.View):
@@ -1493,12 +1508,19 @@ class MarketSetupPanelView(OwnerPanelView):
 
     @discord.ui.button(label="Post Panel", style=discord.ButtonStyle.success, row=1)
     async def post_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.channel.send(embed=market_panel_embed(), view=OpenMarketRequestView())
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.channel.send(embed=market_panel_embed(), view=OpenMarketRequestView())
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                f"I do not have permission to send messages in {interaction.channel.mention}.",
+                ephemeral=True,
+            )
         await audit.log_interaction(
             interaction, "Marketplace panel posted",
             [("Channel", interaction.channel.mention)],
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Marketplace panel posted in {interaction.channel.mention}.", ephemeral=True
         )
 

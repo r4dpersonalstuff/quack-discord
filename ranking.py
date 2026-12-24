@@ -3110,13 +3110,15 @@ class DenyRankModal(discord.ui.Modal, title="Decline the application"):
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction):
+        # Defer first, so the thread update, DM and log never hit the 3 second limit.
+        await interaction.response.defer(ephemeral=True)
         error = await decide_application(
             interaction.client, self.app_id, interaction.user, False,
             self.reason.value.strip(),
         )
         if error:
-            return await interaction.response.send_message(error, ephemeral=True)
-        await interaction.response.send_message(
+            return await interaction.followup.send(error, ephemeral=True)
+        await interaction.followup.send(
             f"Rank application #{self.app_id} was declined.", ephemeral=True
         )
 
@@ -3991,12 +3993,12 @@ class TicketSetupView(OwnerPanelView):
 
     @discord.ui.button(label="Post Panel", style=discord.ButtonStyle.success, row=4)
     async def post_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
         channel = await _fetch_channel(interaction.client, self.channel_id)
         if channel is None:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "That channel is not available.", ephemeral=True
             )
-        await interaction.response.defer(ephemeral=True)
         message, error = await post_ticket_panel(interaction.client, interaction.guild, channel)
         if error:
             return await interaction.followup.send(error, ephemeral=True)

@@ -401,6 +401,8 @@ async def send_buy(interaction: discord.Interaction, item_id: str):
             f"**{format_coins(item['price'])}** and your balance is **{format_coins(balance)}**."
         )
 
+    # Defer first, so giving the sold role never hits the 3 second interaction limit.
+    await interaction.response.defer()
     quantity, balance = result
     description = (
         f"You bought **{item['name']}** for **{format_coins(item['price'])}**.\n"
@@ -418,7 +420,7 @@ async def send_buy(interaction: discord.Interaction, item_id: str):
         description=description,
         color=discord.Color.green()
     )
-    await interaction.response.send_message(embed=embed)
+    await interaction.followup.send(embed=embed)
 
 
 async def send_inventory(interaction: discord.Interaction):

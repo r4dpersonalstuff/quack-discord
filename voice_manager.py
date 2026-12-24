@@ -221,6 +221,19 @@ class VoiceSession:
         if audio_bytes:
             await self._play_queue.put(audio_bytes)
 
+    def clear_playback(self):
+        """Stop current audio and drop everything still queued."""
+        while True:
+            try:
+                self._play_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        try:
+            if self.vc and self.vc.is_playing():
+                self.vc.stop()
+        except Exception:
+            pass
+
     async def _playback_loop(self):
         while not self._closed:
             try:

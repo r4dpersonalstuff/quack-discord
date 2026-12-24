@@ -647,6 +647,8 @@ class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
         )
         event = get_event(event_id)
 
+        # Defer first, so posting the announcement never hits the 3 second limit.
+        await interaction.response.defer()
         await _send_channel(interaction.client, self.channel_id, content=_event_summary_text(event))
         await audit.log_interaction(
             interaction, "Trivia event scheduled",
@@ -656,7 +658,7 @@ class TriviaSetupModal(discord.ui.Modal, title="Schedule a trivia event"):
              ("Questions", str(count)), ("Starts", _format_when(starts_at))],
         )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Trivia **{title}** is scheduled (event #{event_id}) in <#{self.channel_id}>.\n"
             f"Starts {_format_when(starts_at)}. A reminder is sent 15 minutes before the start."
         )
@@ -722,12 +724,12 @@ class TriviaDescriptionModal(discord.ui.Modal, title="Event description"):
 
     async def on_submit(self, interaction: discord.Interaction):
         self.view.description = self.description_input.value.strip()
+        await interaction.response.send_message("Description saved.", ephemeral=True)
         if interaction.message is not None:
             try:
                 await interaction.message.edit(embed=self.view._panel_embed(), view=self.view)
             except Exception:
                 pass
-        await interaction.response.send_message("Description saved.", ephemeral=True)
 
 
 class TriviaSetupView(discord.ui.View):
