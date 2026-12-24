@@ -669,6 +669,19 @@ def update_auto_msg(msg_id: int, message: str):
     return changed > 0
 
 
+def clear_auto_msg_pool(channel_id: int) -> int:
+    """Delete every message in a channel's pool and its schedule. Return count deleted."""
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        count = cursor.execute(
+            "SELECT COUNT(*) FROM auto_messages WHERE channel_id = ?", (channel_id,)
+        ).fetchone()[0]
+        cursor.execute("DELETE FROM auto_messages WHERE channel_id = ?", (channel_id,))
+        cursor.execute("DELETE FROM channel_schedules WHERE channel_id = ?", (channel_id,))
+        conn.commit()
+    return count
+
+
 class AutoMessageModal(discord.ui.Modal, title="Add an auto message"):
     def __init__(self, panel: "AutoMessagePanelView"):
         super().__init__(timeout=600)
@@ -914,6 +927,20 @@ class AutoMessagePanelView(OwnerPanelView):
     @discord.ui.button(label="Change Interval", style=discord.ButtonStyle.secondary, row=2)
     async def change_interval(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AutoMessageIntervalModal(self))
+
+    @discord.ui.button(label="Clear Pool", style=discord.ButtonStyle.danger, row=3)
+    async def clear_pool(self, interaction: discord.Interaction, button: discord.ui.Button):
+        removed = clear_auto_msg_pool(self.channel_id)
+        if removed == 0:
+            return await interaction.response.send_message(
+                "The pool is already empty.", ephemeral=True
+            )
+        await audit.log_interaction(
+            interaction, "Auto message pool cleared",
+            [("Channel", f"<#{self.channel_id}>",), ("Removed", str(removed))],
+        )
+        self.reload()
+        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
 
 
 @bot.tree.command(name="add_auto_msg", description="Open the panel for a channel's auto-message pool")
@@ -1334,18 +1361,20 @@ async def say_custom(interaction: discord.Interaction, image: discord.Attachment
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
-@bot.tree.command(name="send_image", description="Send an image file as an embed or a plain message, with no text needed")
+@bot.tree.command(name="send_image", description="Send an image file as an embed or a plain message, with optional text")
 @staff_only()
 @app_commands.describe(
     image="Image file to send (PNG, JPEG, GIF or WebP, max 8 MB)",
     channel="Channel or thread to send to (leave empty for this channel)",
     embed="Send the image inside an embed card (turn off to send it as a plain file)",
+    caption="Optional text sent with the image",
 )
 async def send_image_command(
     interaction: discord.Interaction,
     image: discord.Attachment,
     channel: discord.TextChannel | discord.Thread = None,
     embed: bool = True,
+    caption: str = None,
 ):
     target = channel or interaction.channel
     if not isinstance(target, (discord.TextChannel, discord.Thread)):
@@ -1355,6 +1384,16 @@ async def send_image_command(
     if image.size > MAX_IMAGE_BYTES:
         return await interaction.response.send_message(
             "That image is too large. The limit is 8 MB.", ephemeral=True
+        )
+    if caption and len(caption) > 2000:
+        return await interaction.response.send_message(
+            "The caption is too long. The limit is 2000 characters.", ephemeral=True
+        )
+
+    bot_member = getattr(target.guild, "me", None) if hasattr(target, "guild") else None
+    if bot_member is not None and not target.permissions_for(bot_member).send_messages:
+        return await interaction.response.send_message(
+            f"I do not have permission to send messages in {target.mention}.", ephemeral=True
         )
 
     await interaction.response.defer(ephemeral=True)
@@ -1370,13 +1409,16 @@ async def send_image_command(
         )
 
     file = discord.File(io.BytesIO(data), filename=name)
+    text = (caption or "").strip() or None
     try:
         if embed:
             card = discord.Embed(color=DEFAULT_EMBED_COLOR)
+            if text:
+                card.description = text
             card.set_image(url=f"attachment://{name}")
             await target.send(embed=card, file=file)
         else:
-            await target.send(file=file)
+            await target.send(content=text, file=file)
     except discord.Forbidden:
         return await interaction.followup.send(
             f"I do not have permission to send messages in {target.mention}.", ephemeral=True
@@ -1390,6 +1432,7 @@ async def send_image_command(
         interaction, "Image sent as the bot",
         [("Channel", target.mention),
          ("Type", "embed" if embed else "plain message"),
+         ("Caption", text[:200] if text else "none"),
          ("File", name)],
     )
     await interaction.followup.send(f"Sent the image to {target.mention}.", ephemeral=True)
@@ -1802,7 +1845,7 @@ async def manage_item_command(interaction: discord.Interaction):
 async def level_reward_command(interaction: discord.Interaction, level: int, role: discord.Role = None):
     if level < 1 or level > MAX_REWARD_LEVEL:
         return await interaction.response.send_message(
-            f"The level must be between 1 and {MAX_REWARD_LEVEL}."
+            f"The level must be between 1 and {MAX_REWARD_LEVEL}.", ephemeral=True
         )
 
     if role is None:
@@ -1811,19 +1854,24 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
                 interaction, "Level reward removed", [("Level", str(level))]
             )
             return await interaction.response.send_message(
-                f"Removed the reward for **Level {level}**. Roles already given stay with the member."
+                f"Removed the reward for **Level {level}**. Roles already given stay with the member.",
+                ephemeral=True,
             )
-        return await interaction.response.send_message(f"Level {level} has no reward to remove.")
+        return await interaction.response.send_message(
+            f"Level {level} has no reward to remove.", ephemeral=True
+        )
 
     if role.is_default():
-        return await interaction.response.send_message("You cannot use @everyone as a reward role.")
+        return await interaction.response.send_message(
+            "You cannot use @everyone as a reward role.", ephemeral=True
+        )
     if role.managed:
         return await interaction.response.send_message(
-            "That role belongs to an integration, so the bot cannot give it."
+            "That role belongs to an integration, so the bot cannot give it.", ephemeral=True
         )
     if role >= interaction.guild.me.top_role:
         return await interaction.response.send_message(
-            "My role must be above that role in the server role list."
+            "My role must be above that role in the server role list.", ephemeral=True
         )
 
     set_level_reward(interaction.guild.id, level, role.id)
@@ -2125,6 +2173,11 @@ async def ticket_post_command(interaction: discord.Interaction, channel: discord
     if not hasattr(target, "send"):
         return await interaction.response.send_message(
             "Use this command in a text channel, or pick one.", ephemeral=True
+        )
+    bot_member = getattr(target.guild, "me", None) if hasattr(target, "guild") else None
+    if bot_member is not None and not target.permissions_for(bot_member).send_messages:
+        return await interaction.response.send_message(
+            f"I do not have permission to send messages in {target.mention}.", ephemeral=True
         )
     await interaction.response.defer(ephemeral=True, thinking=True)
     message, error = await post_ticket_panel(interaction.client, interaction.guild, target)
