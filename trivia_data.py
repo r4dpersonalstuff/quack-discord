@@ -1,4 +1,4 @@
-"""Question bank for /trivia. All content is in English.
+"""Question bank for /manage trivia. All content is in English.
 
 Every category holds exactly 100 questions in the form:
     (question, [option A, option B, option C, option D], correct_index)

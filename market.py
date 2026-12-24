@@ -809,7 +809,7 @@ def check_listing_limits(member):
                 (user_id,)
             ).fetchone()[0]
             if active >= max_active:
-                return f"You already have {active} pending/live listing(s) (limit: {max_active}{role_note}). Close one with /mypost first."
+                return f"You already have {active} pending/live listing(s) (limit: {max_active}{role_note}). Close one with /market mine first."
         if cooldown_h > 0:
             last = cursor.execute(
                 "SELECT MAX(created_at) FROM market_posts WHERE author_id = ? AND status != 'DENIED' AND created_at IS NOT NULL",
@@ -954,7 +954,7 @@ async def run_market_expiry(client):
         expires_at = datetime.fromisoformat(published_at) + timedelta(days=expiry_days)
         embed = discord.Embed(
             title="Your Listing Expires Soon",
-            description=f"Your listing '{title}' (ID: #{post_id}) expires <t:{int(expires_at.timestamp())}:R>.\nUse /mypost, select the listing, then Renew to keep it up.",
+            description=f"Your listing '{title}' (ID: #{post_id}) expires <t:{int(expires_at.timestamp())}:R>.\nUse /market mine, select the listing, then Renew to keep it up.",
             color=discord.Color.gold(),
             timestamp=discord.utils.utcnow()
         )
@@ -1063,7 +1063,7 @@ class EditListingModal(discord.ui.Modal, title="Edit Your Listing"):
                 notice.add_field(name="Author", value=f"<@{interaction.user.id}>", inline=True)
                 notice.add_field(name="Rates / Budget", value=self.rates_input.value, inline=True)
                 notice.add_field(name="Portfolio / Contact", value=new_portfolio, inline=True)
-                notice.set_footer(text="Use /postremove if this edit violates the rules")
+                notice.set_footer(text="Use /marketadmin remove-post if this edit violates the rules")
                 await review_ch.send(embed=notice)
             except Exception as e:
                 print(f"Failed to send the edit notice: {e}")

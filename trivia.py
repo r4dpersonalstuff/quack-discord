@@ -1,7 +1,7 @@
 """Automatic trivia events for RaDS.
 
 Flow:
-    /trivia (moderator) -> panel -> modal -> event stored in the database
+    /manage trivia (moderator) -> panel -> modal -> event stored in the database
     scheduler -> reminder 15 minutes before the start -> start on time
     scheduler -> close each question when its timer ends -> reveal answer and winners
     scheduler -> next question -> ... -> final top 10 standings

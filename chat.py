@@ -281,13 +281,13 @@ def h_market(bot, message, lang, text=""):
         "5. You get a post ID. Staff reviews it: Accept publishes it to the right channel and DMs you; Deny sends you the reason by DM.\n"
         "- To stop midway: click Cancel or type abort in the DM. A DM session expires after 15 minutes.\n\n"
         "Manage your listings\n"
-        "- /mypost: view your pending and live listings; Edit (live only), Renew, or Close.\n"
-        "- /market_search [skill] [listing_type] [keyword]: search up to 8 live listings, newest first.\n"
+        "- /market mine: view your pending and live listings; Edit (live only), Renew, or Close.\n"
+        "- /market search [skill] [listing_type] [keyword]: search up to 8 live listings, newest first.\n"
         "- On a live listing, press Contact Poster to DM the poster privately (30-minute cooldown per poster).\n\n"
         "Limits (defaults; staff can change in /settings > Marketplace Limits)\n"
         "- Cooldown: 24 hours between listings.\n"
         "- Max pending + live listings: 3 per member.\n"
-        "- Listing lifetime: 14 days, with a reminder DM 2 days before expiry. Renew from /mypost.",
+        "- Listing lifetime: 14 days, with a reminder DM 2 days before expiry. Renew from /market mine.",
         "Panduan RaDS Marketplace:\n\n"
         "Cara kerja\n"
         "- Marketplace menghubungkan member yang menjual jasa dengan member yang membeli atau merekrut. Posting gratis.\n"
@@ -300,13 +300,13 @@ def h_market(bot, message, lang, text=""):
         "5. Kamu dapat ID posting. Staff mereview: Accept menerbitkan ke channel yang tepat dan DM kamu; Deny mengirim alasan lewat DM.\n"
         "- Berubah pikiran? Klik Cancel atau ketik abort di DM. Sesi DM kedaluwarsa setelah 15 menit.\n\n"
         "Kelola listing-mu\n"
-        "- /mypost: lihat listing pending dan live; Edit (hanya yang live), Renew, atau Close.\n"
-        "- /market_search [skill] [listing_type] [keyword]: cari hingga 8 listing live, terbaru dulu.\n"
+        "- /market mine: lihat listing pending dan live; Edit (hanya yang live), Renew, atau Close.\n"
+        "- /market search [skill] [listing_type] [keyword]: cari hingga 8 listing live, terbaru dulu.\n"
         "- Di listing live, tekan Contact Poster untuk DM poster secara privat (cooldown 30 menit per poster).\n\n"
         "Batasan (default; staff bisa ubah di /settings > Marketplace Limits)\n"
         "- Cooldown: 24 jam antar listing.\n"
         "- Maks pending + live listing: 3 per member.\n"
-        "- Masa tayang listing: 14 hari, dengan pengingat DM 2 hari sebelum kedaluwarsa. Perpanjang dari /mypost.",
+        "- Masa tayang listing: 14 hari, dengan pengingat DM 2 hari sebelum kedaluwarsa. Perpanjang dari /market mine.",
     ), None
 
 def h_roles(bot, message, lang, text=""):
@@ -767,8 +767,8 @@ def h_compliment_me(bot, message, lang, text=""):
 def h_bored(bot, message, lang, text=""):
     return L(
         lang,
-        "Bored? Try /roll, /coinflip, or ask me for a riddle, truth or dare, would you rather, a fun fact or a joke.",
-        "Bosan? Coba /roll, /coinflip, atau minta aku teka-teki, jujur atau tantangan, pilih mana, fakta unik atau lawakan.",
+        "Bored? Try /play roll, /play coinflip, or ask me for a riddle, truth or dare, would you rather, a fun fact or a joke.",
+        "Bosan? Coba /play roll, /play coinflip, atau minta aku teka-teki, jujur atau tantangan, pilih mana, fakta unik atau lawakan.",
     ), None
 
 
@@ -899,7 +899,7 @@ _AI_PRESETS = {
 # A text model cannot read an image, so a message with an image uses these
 # models instead. ollama and anthropic are left out of the image chain.
 _AI_VISION = {
-    "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
+    "groq": os.getenv("GROQ_VISION_MODEL") or "qwen/qwen3.8-27b",
     "gemini": "gemini-3.8-flash",
     "openai": "gpt-4o-mini",
     "custom": "",
@@ -908,7 +908,7 @@ _AI_VISION = {
 
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-MAX_IMAGES = 4
+MAX_IMAGES = 3               # Groq vision accepts at most 3 images per request
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 VIDEO_TYPES = ("video/mp4", "video/webm", "video/quicktime", "video/x-matroska",
@@ -917,7 +917,7 @@ VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".mpeg", ".mpg",
               ".m4v", ".ogv", ".3gp")
 MAX_VIDEOS = 2
 MAX_VIDEO_BYTES = 20 * 1024 * 1024
-MAX_MEDIA_FRAMES = 4          # Groq's Llama 4 Scout accepts at most 5 images per request
+MAX_MEDIA_FRAMES = 3          # same limit for video frames
 MAX_IMAGE_SIDE = 1280         # longest side after shrinking, in pixels
 MAX_IMAGE_SEND_BYTES = 550 * 1024   # per image; 4 images stay under Groq's ~4 MB request limit
 
@@ -1320,6 +1320,9 @@ async def _ai_request_one(cfg, system: str, msgs: list, images: list | None = No
     content = (choice.get("message") or {}).get("content")
     if isinstance(content, list):
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    if isinstance(content, str):
+        # Reasoning models (Qwen) may put their thinking inside the answer.
+        content = re.sub(r"<think>.*?(</think>|$)", "", content, flags=re.S).strip()
     if not isinstance(content, str) or not content.strip():
         print(f"AI empty reply ({provider}): finish_reason={choice.get('finish_reason')}")
         return ""
@@ -2127,8 +2130,8 @@ def _ai_knowledge_prompt(guild: discord.Guild, text: str = "") -> str:
         "click Open Request; the form opens in your DMs. Step 1: pick Sell Services or Buy or Hire. Step 2: pick 1 to 3 skills. "
         "Step 3: click Fill Details Form and fill Title, Description, Budget or rate, and optional Portfolio or contact link, then submit. "
         "You get a post ID; staff reviews it (Accept publishes to the right channel and DMs you, Deny sends the reason by DM). "
-        "To stop midway, click Cancel or type abort in the DM; a DM session expires after 15 minutes. Manage listings with /mypost "
-        "(Edit live listings, Renew, Close). Search with /market_search [skill] [listing_type] [keyword]. On a live listing press "
+        "To stop midway, click Cancel or type abort in the DM; a DM session expires after 15 minutes. Manage listings with /market mine "
+        "(Edit live listings, Renew, Close). Search with /market search [skill] [listing_type] [keyword]. On a live listing press "
         "Contact Poster to DM the poster privately (30-minute cooldown per poster). Limits (defaults): 24-hour cooldown between "
             "listings, max 3 pending plus live listings per member, 14-day listing lifetime with a reminder DM 2 days before expiry."
         )
@@ -2640,7 +2643,7 @@ def match_intent(text: str):
 
 _SUGGESTIONS = [
     (re.compile(r"\b(market|sell|buy|jual|beli|hire|hiring|listing)\b", re.IGNORECASE),
-     "I have a marketplace. Type 'how do I use the marketplace' or try /market_search."),
+     "I have a marketplace. Type 'how do I use the marketplace' or try /market search."),
     (re.compile(r"\b(role|peran)\b", re.IGNORECASE),
      "There's a role picker panel in the server. Look for the dropdown."),
     (re.compile(r"\b(server|guild|community|komunitas)\b", re.IGNORECASE),

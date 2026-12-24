@@ -104,7 +104,7 @@ class RpsView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "This round belongs to another member. Run `/rps` to start your own.",
+            "This round belongs to another member. Run `/play rps` to start your own.",
             ephemeral=True,
         )
         return False

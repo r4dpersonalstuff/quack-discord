@@ -2771,7 +2771,7 @@ async def post_review(bot, app_id: int):
             try:
                 await channel.send(
                     "Staff: no review channel is set. Decide here, or set one "
-                    "with `/rank_setup`."
+                    "with `/rankadmin setup`."
                 )
             except Exception:
                 pass
@@ -2985,7 +2985,7 @@ async def decide_application(
         if role is None:
             return fail(
                 f"The role for **{_tier_label(guild.id, track_key, target_tier)}** is not set. "
-                "Set it in `/rank_setup` or `/rank_tier_set` first."
+                "Set it in `/rankadmin setup` or `/rankadmin tier` first."
             )
         if guild.me and role >= guild.me.top_role:
             return fail("My role must be above that rank role in the server role list.")
@@ -3380,7 +3380,7 @@ async def post_ticket_panel(bot, guild, channel):
     """Post the public ticket panel. Return (message, error)."""
     topics = get_topics(guild.id)
     if not topics:
-        return None, "No topics exist yet. Add one with `/ticket_add`."
+        return None, "No topics exist yet. Add one with `/ticket add`."
     view = TicketPanelView(guild.id, topics)
     try:
         message = await channel.send(embed=build_ticket_panel_embed(guild), view=view)
@@ -3900,7 +3900,7 @@ class TicketSetupView(OwnerPanelView):
             )
         embed = discord.Embed(
             title=self.panel_title,
-            description="\n\n".join(lines) or "*No topics yet. Add one with `/ticket_add`.*",
+            description="\n\n".join(lines) or "*No topics yet. Add one with `/ticket add`.*",
             color=discord.Color.gold(),
         )
         embed.set_footer(
@@ -3912,7 +3912,7 @@ class TicketSetupView(OwnerPanelView):
         value = self.topic_select.values[0]
         if value == "__none__":
             return await interaction.response.send_message(
-                "Add a topic first with `/ticket_add`.", ephemeral=True
+                "Add a topic first with `/ticket add`.", ephemeral=True
             )
         self.selected = value
         self.rebuild()
@@ -3921,7 +3921,7 @@ class TicketSetupView(OwnerPanelView):
     async def pick_role(self, interaction: discord.Interaction):
         if not self.selected:
             return await interaction.response.send_message(
-                "Add a topic first with `/ticket_add`.", ephemeral=True
+                "Add a topic first with `/ticket add`.", ephemeral=True
             )
         role_id = int(self.role_select.values[0].id)
         save_topic(self.guild_id, self.selected, staff_role_id=role_id)
@@ -3936,7 +3936,7 @@ class TicketSetupView(OwnerPanelView):
     async def pick_channel(self, interaction: discord.Interaction):
         if not self.selected:
             return await interaction.response.send_message(
-                "Add a topic first with `/ticket_add`.", ephemeral=True
+                "Add a topic first with `/ticket add`.", ephemeral=True
             )
         channel_id = int(self.channel_select.values[0].id)
         save_topic(self.guild_id, self.selected, staff_channel_id=channel_id)
@@ -3951,7 +3951,7 @@ class TicketSetupView(OwnerPanelView):
     async def edit_topic(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not self.selected:
             return await interaction.response.send_message(
-                "Add a topic first with `/ticket_add`.", ephemeral=True
+                "Add a topic first with `/ticket add`.", ephemeral=True
             )
         await interaction.response.send_modal(TopicEditModal(self))
 

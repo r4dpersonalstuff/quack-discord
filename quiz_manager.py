@@ -195,7 +195,7 @@ async def answer_quiz(channel_id: int, user, answer_text: str) -> str:
         total = quiz["total"]
         summary = f"Quiz finished! Score: {score}/{total}."
         # Clear the active quiz so voice/text input goes back to the instructor,
-        # but keep the result for /quiz_results.
+        # but keep the result for /learn results.
         st["last_quiz"] = quiz
         st["quiz"] = None
         st["mode"] = "teaching" if st.get("lesson_title") else "discussion"

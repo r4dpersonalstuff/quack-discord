@@ -29,7 +29,7 @@ MAX_TRANSFER = 1_000_000
 LEADERBOARD_SIZE = 10
 LEADERBOARD_MAX_ROWS = 100
 
-# Batas default pemberian /bobux; hanya owner server yang boleh melewatinya.
+# Batas default pemberian /give bobux; hanya owner server yang boleh melewatinya.
 BOBUX_CAP_DEFAULT = 1_000_000
 
 # Setting ekonomi disimpan per-guild (tabel economy_settings)
@@ -411,7 +411,7 @@ def apply_work_settings(guild_id: int, cooldown_minutes: int = None,
     if new_min > new_max:
         return f"Minimum income cannot be higher than maximum ({new_min:,} - {new_max:,})."
     if bobux_cap is not None and bobux_cap > MAX_TRANSFER:
-        return f"The /bobux cap cannot exceed {MAX_TRANSFER:,}."
+        return f"The /give bobux cap cannot exceed {MAX_TRANSFER:,}."
 
     for key, value in (
         (WORK_COOLDOWN_KEY, cooldown_minutes),
@@ -680,7 +680,7 @@ class LeaderboardView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "Run `/leaderboard` yourself to browse it.", ephemeral=True
+            "Run `/coins leaderboard` yourself to browse it.", ephemeral=True
         )
         return False
 
@@ -696,7 +696,7 @@ async def send_leaderboard(interaction: discord.Interaction):
     rows = top_balances(interaction.guild.id, LEADERBOARD_MAX_ROWS)
     if not rows:
         return await interaction.response.send_message(
-            f"No one has earned any {CURRENCY_NAME} yet. Try /daily or /work."
+            f"No one has earned any {CURRENCY_NAME} yet. Try /coins daily or /coins work."
         )
 
     view = LeaderboardView(interaction.user.id, interaction.guild.name, rows)
