@@ -1473,14 +1473,21 @@ async def event_reference_command(interaction: discord.Interaction, text: str = 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
 @staff_only()
 async def devlog_command(interaction: discord.Interaction, version: str, title: str, changes: str, channel: discord.TextChannel):
+    # Defer first, so posting the embed never hits the 3 second interaction limit.
+    await interaction.response.defer()
     embed = discord.Embed(title=f"Devlog [{version}]: {title}", description=changes, color=discord.Color.blue(), timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
-    await channel.send(embed=embed)
+    try:
+        await channel.send(embed=embed)
+    except discord.Forbidden:
+        return await interaction.followup.send(
+            f"I do not have permission to send messages in {channel.mention}.", ephemeral=True
+        )
     await audit.log_interaction(
         interaction, "Devlog posted",
         [("Version", version), ("Title", title), ("Channel", channel.mention)],
     )
-    await interaction.response.send_message(f"Devlog posted to {channel.mention}.")
+    await interaction.followup.send(f"Devlog posted to {channel.mention}.")
 
 
 # FUN & UTILITY
@@ -2390,19 +2397,21 @@ class RoleSelectMenu(discord.ui.Select):
 
         to_add = [r for r_id in selected if (r := interaction.guild.get_role(r_id)) and r not in interaction.user.roles]
         to_rem = [r for r_id in (all_opts - selected) if (r := interaction.guild.get_role(r_id)) and r in interaction.user.roles]
+        # Defer first, so the role update never hits the 3 second interaction limit.
+        await interaction.response.defer(ephemeral=True)
         try:
             if to_add:
                 await interaction.user.add_roles(*to_add)
             if to_rem:
                 await interaction.user.remove_roles(*to_rem)
-            await interaction.response.send_message("Roles updated successfully.", ephemeral=True)
+            await interaction.followup.send("Roles updated successfully.", ephemeral=True)
         except discord.Forbidden:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Failed to update roles. Make sure the bot's role is positioned ABOVE the target role and has 'Manage Roles' permission.",
                 ephemeral=True
             )
         except Exception as e:
-            await interaction.response.send_message(f"An error occurred: {e}", ephemeral=True)
+            await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
 
 
 class RolePickerDropdownView(discord.ui.View):
@@ -2577,6 +2586,7 @@ async def setup_market_command(interaction: discord.Interaction):
 @staff_only()
 @discord.app_commands.describe(user="Target user to ban", reason="Reason for marketplace ban")
 async def marketplaceban_command(interaction: discord.Interaction, user: discord.Member, reason: str = "Violation of marketplace rules"):
+    await interaction.response.defer()
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
 
@@ -2607,7 +2617,7 @@ async def marketplaceban_command(interaction: discord.Interaction, user: discord
         interaction, "Marketplace access revoked",
         [("Member", f"{user.mention} (`{user.id}`)"), ("Reason", reason)],
     )
-    await interaction.response.send_message(f"{user.mention} has been banned from the Marketplace channels.\nReason: {reason}", ephemeral=False)
+    await interaction.followup.send(f"{user.mention} has been banned from the Marketplace channels.\nReason: {reason}")
 
 
 @bot.tree.command(name="postremove", description="Remove a marketplace post by ID with a reason prompt")
@@ -2621,6 +2631,7 @@ async def postremove_command(interaction: discord.Interaction, post_id: int):
 @staff_only()
 @discord.app_commands.describe(user="Target user to unban")
 async def marketplaceunban_command(interaction: discord.Interaction, user: discord.Member):
+    await interaction.response.defer()
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
 
@@ -2650,7 +2661,7 @@ async def marketplaceunban_command(interaction: discord.Interaction, user: disco
         interaction, "Marketplace access restored",
         [("Member", f"{user.mention} (`{user.id}`)")],
     )
-    await interaction.response.send_message(f"{user.mention} can access the Marketplace channels again.", ephemeral=False)
+    await interaction.followup.send(f"{user.mention} can access the Marketplace channels again.")
 
 
 @bot.tree.command(name="mypost", description="View, edit, renew, or close your own marketplace listings")
@@ -2830,6 +2841,9 @@ class ChannelSettingsPanelView(OwnerPanelView):
     async def assign_channel(self, interaction: discord.Interaction):
         spec = self.current_spec()
         channel_id = int(self.channel_select.values[0].id)
+        # Defer first, so deleting the old honeypot message and posting a new one
+        # never hits the 3 second interaction limit.
+        await interaction.response.defer()
         old_hp_channel_id = 0
         old_hp_msg_id = 0
         if spec["key"] == HONEYPOT_CHANNEL_KEY:
@@ -2869,7 +2883,7 @@ class ChannelSettingsPanelView(OwnerPanelView):
             interaction, "Server setting changed",
             [(spec["label"], f"Set to <#{channel_id}>")]
         )
-        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+        await interaction.edit_original_response(embed=self.panel_embed(), view=self)
 
     @discord.ui.button(label="Back to Settings", style=discord.ButtonStyle.secondary, row=3)
     async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2884,6 +2898,7 @@ class ChannelSettingsPanelView(OwnerPanelView):
                 "This setting needs a channel. Pick a guild-scoped setting to clear one.",
                 ephemeral=True
             )
+        await interaction.response.defer()
         if spec["key"] == HONEYPOT_CHANNEL_KEY:
             old_msg_id = get_guild_setting(self.guild_id, HONEYPOT_MESSAGE_KEY)
             old_channel_id = get_guild_setting(self.guild_id, HONEYPOT_CHANNEL_KEY)
@@ -2900,7 +2915,7 @@ class ChannelSettingsPanelView(OwnerPanelView):
         await log_setting_change(
             interaction, "Server setting cleared", [(spec["label"], "Cleared")]
         )
-        await interaction.response.edit_message(embed=self.panel_embed(), view=self)
+        await interaction.edit_original_response(embed=self.panel_embed(), view=self)
 
 
 class SettingsPanelView(OwnerPanelView):

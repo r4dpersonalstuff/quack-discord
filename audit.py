@@ -3,6 +3,7 @@
 Every moderator action sends one embed to the server's mod-log channel when
 that channel is set in /settings. Audit logging never blocks the action.
 """
+import asyncio
 import sqlite3
 
 import discord
@@ -89,12 +90,35 @@ async def log_audit(bot, guild, actor, title, fields, color=discord.Color.orange
     return await send_mod_log(bot, guild, audit, file=file, channel_id=channel_id)
 
 
+_background_tasks = set()
+
+
+async def _run_in_background(coro):
+    try:
+        await coro
+    except Exception as e:
+        print(f"Audit log failed: {e}")
+
+
 async def log_interaction(interaction: discord.Interaction, title, fields,
                           color=discord.Color.orange(), file=None, channel_id=None):
-    return await log_audit(
+    coro = log_audit(
         interaction.client, interaction.guild, interaction.user,
         title, fields, color=color, file=file, channel_id=channel_id,
     )
+    response = getattr(interaction, "response", None)
+    if response is not None and not response.is_done():
+        # The interaction is not answered yet. Send the audit entry in the
+        # background so a slow mod-log channel cannot expire the 3 second
+        # interaction window and leave Discord with no reply.
+        try:
+            task = asyncio.create_task(_run_in_background(coro))
+        except RuntimeError:
+            return await coro
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
+        return True
+    return await coro
 
 
 async def log_setting_change(bot, guild, actor, title, changes):
