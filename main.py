@@ -1527,8 +1527,19 @@ async def event_reference_command(interaction: discord.Interaction, text: str = 
 @bot.tree.command(name="devlog", description="Send a formatted update / devlog announcement")
 @staff_only()
 async def devlog_command(interaction: discord.Interaction, version: str, title: str, changes: str, channel: discord.TextChannel):
+    if not version.strip() or not title.strip() or not changes.strip():
+        return await interaction.response.send_message(
+            "Version, title and changes are all required.", ephemeral=True
+        )
+
+    bot_member = getattr(channel.guild, "me", None) if hasattr(channel, "guild") else None
+    if bot_member is not None and not channel.permissions_for(bot_member).send_messages:
+        return await interaction.response.send_message(
+            f"I do not have permission to send messages in {channel.mention}.", ephemeral=True
+        )
+
     # Defer first, so posting the embed never hits the 3 second interaction limit.
-    await interaction.response.defer()
+    await interaction.response.defer(ephemeral=True)
     embed = discord.Embed(title=f"Devlog [{version}]: {title}", description=changes, color=discord.Color.blue(), timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Posted by {interaction.user.display_name}")
     try:
@@ -1537,11 +1548,15 @@ async def devlog_command(interaction: discord.Interaction, version: str, title: 
         return await interaction.followup.send(
             f"I do not have permission to send messages in {channel.mention}.", ephemeral=True
         )
+    except discord.HTTPException as e:
+        return await interaction.followup.send(
+            f"The devlog could not be posted (`{e}`).", ephemeral=True
+        )
     await audit.log_interaction(
         interaction, "Devlog posted",
         [("Version", version), ("Title", title), ("Channel", channel.mention)],
     )
-    await interaction.followup.send(f"Devlog posted to {channel.mention}.")
+    await interaction.followup.send(f"Devlog posted to {channel.mention}.", ephemeral=True)
 
 
 # FUN & UTILITY
@@ -1665,8 +1680,14 @@ async def badge_command(interaction: discord.Interaction):
 @staff_only()
 @discord.app_commands.describe(user="Member who receives the XP", amount="Amount of XP to give")
 async def xp_command(interaction: discord.Interaction, user: discord.Member, amount: int):
+    if user.bot:
+        return await interaction.response.send_message(
+            "Bots cannot receive XP.", ephemeral=True
+        )
     if amount < 1:
-        return await interaction.response.send_message("Amount must be at least 1 XP.")
+        return await interaction.response.send_message(
+            "Amount must be at least 1 XP.", ephemeral=True
+        )
 
     with sqlite3.connect(DB_NAME) as conn:
         cursor = conn.cursor()
@@ -1694,7 +1715,8 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
     )
     await interaction.response.send_message(
         f"Gave **{amount:,} XP** to {user.mention}.\n"
-        f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP."
+        f"Now **Level {new_level}** with {new_xp:,} / {get_xp_for_level(new_level):,} XP.",
+        ephemeral=True,
     )
 
     try:
@@ -1706,11 +1728,12 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
         await interaction.followup.send(
             f"{user.mention} also received "
             + ", ".join(role.mention for role in given)
-            + f" for **Level {new_level}**."
+            + f" for **Level {new_level}**.",
+            ephemeral=True,
         )
 
     for achievement in check_achievements(user.id, interaction.guild.id):
-        await interaction.followup.send(format_unlock(achievement, user.mention))
+        await interaction.followup.send(format_unlock(achievement, user.mention), ephemeral=True)
 
 
 async def send_mod_log(interaction: discord.Interaction, embed: discord.Embed):
@@ -1728,12 +1751,16 @@ async def log_setting_change(interaction: discord.Interaction, title: str, chang
 @discord.app_commands.describe(user="Member who receives the Bobux", amount="Amount of Bobux to give")
 async def bobux_command(interaction: discord.Interaction, user: discord.Member, amount: int):
     if amount < 1:
-        return await interaction.response.send_message("Amount must be at least 1 Bobux.")
+        return await interaction.response.send_message(
+            "Amount must be at least 1 Bobux.", ephemeral=True
+        )
     if user.bot:
-        return await interaction.response.send_message("Bots cannot hold Bobux.")
+        return await interaction.response.send_message(
+            "Bots cannot hold Bobux.", ephemeral=True
+        )
     if user.id == interaction.user.id:
         return await interaction.response.send_message(
-            "You cannot grant Bobux to yourself. Ask another moderator."
+            "You cannot grant Bobux to yourself. Ask another moderator.", ephemeral=True
         )
 
     cap = get_guild_setting(interaction.guild.id, BOBUX_CAP_KEY, BOBUX_CAP_DEFAULT)
@@ -1741,7 +1768,8 @@ async def bobux_command(interaction: discord.Interaction, user: discord.Member, 
     if amount > cap and not is_owner:
         return await interaction.response.send_message(
             f"Maximum grant per call is **{format_coins(cap)}**. "
-            "Only the server owner can exceed it."
+            "Only the server owner can exceed it.",
+            ephemeral=True,
         )
 
     before, new_balance = add_balance(
@@ -1749,11 +1777,12 @@ async def bobux_command(interaction: discord.Interaction, user: discord.Member, 
     )
     await interaction.response.send_message(
         f"Gave **{format_coins(amount)}** to {user.mention}.\n"
-        f"Now **{format_coins(new_balance)}** (was {format_coins(before)})."
+        f"Now **{format_coins(new_balance)}** (was {format_coins(before)}).",
+        ephemeral=True,
     )
 
     for achievement in check_achievements(user.id, interaction.guild.id):
-        await interaction.followup.send(format_unlock(achievement, user.mention))
+        await interaction.followup.send(format_unlock(achievement, user.mention), ephemeral=True)
 
     audit = discord.Embed(
         title="Bobux Grant",
@@ -1911,7 +1940,7 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
     rewards = get_level_rewards(interaction.guild.id)
     if not rewards:
         return await interaction.response.send_message(
-            "There are no level rewards yet. Add one with `/level_reward`."
+            "There are no level rewards yet. Add one with `/level_reward`.", ephemeral=True
         )
 
     await interaction.response.defer(thinking=True)
@@ -1920,20 +1949,22 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
     except Exception as e:
         print(f"Level reward sync failed in {interaction.guild.id}: {e}")
         return await interaction.followup.send(
-            "The level rewards could not be applied. Try again in a moment."
+            "The level rewards could not be applied. Try again in a moment.", ephemeral=True
         )
 
     if roles == 0:
         return await interaction.followup.send(
             f"Nothing to do: every member who reached a level already has the roles "
-            f"from the {len(rewards)} reward(s)."
+            f"from the {len(rewards)} reward(s).",
+            ephemeral=True,
         )
     await audit.log_interaction(
         interaction, "Level rewards applied",
         [("Members", str(members)), ("Roles given", str(roles))],
     )
     await interaction.followup.send(
-        f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level."
+        f"Gave **{roles} role(s)** to **{members} member(s)** who had already reached their level.",
+        ephemeral=True,
     )
 
 
@@ -2677,7 +2708,14 @@ async def setup_market_command(interaction: discord.Interaction):
 @staff_only()
 @discord.app_commands.describe(user="Target user to ban", reason="Reason for marketplace ban")
 async def marketplaceban_command(interaction: discord.Interaction, user: discord.Member, reason: str = "Violation of marketplace rules"):
-    await interaction.response.defer()
+    bot_member = interaction.guild.me
+    if bot_member is None or not bot_member.guild_permissions.manage_channels:
+        return await interaction.response.send_message(
+            "I need the Manage Channels permission to change marketplace access.",
+            ephemeral=True,
+        )
+
+    await interaction.response.defer(ephemeral=True)
     lfd_id = get_setting("LFD_CHANNEL_ID")
     fhd_id = get_setting("FHD_CHANNEL_ID")
 
@@ -2690,7 +2728,10 @@ async def marketplaceban_command(interaction: discord.Interaction, user: discord
                 except Exception:
                     pass
             if ch:
-                await ch.set_permissions(user, view_channel=False)
+                try:
+                    await ch.set_permissions(user, view_channel=False)
+                except discord.Forbidden:
+                    pass
 
     try:
         embed = discord.Embed(
@@ -2708,7 +2749,10 @@ async def marketplaceban_command(interaction: discord.Interaction, user: discord
         interaction, "Marketplace access revoked",
         [("Member", f"{user.mention} (`{user.id}`)"), ("Reason", reason)],
     )
-    await interaction.followup.send(f"{user.mention} has been banned from the Marketplace channels.\nReason: {reason}")
+    await interaction.followup.send(
+        f"{user.mention} has been banned from the Marketplace channels.\nReason: {reason}",
+        ephemeral=True,
+    )
 
 
 @bot.tree.command(name="postremove", description="Remove a marketplace post by ID with a reason prompt")
