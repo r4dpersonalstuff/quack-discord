@@ -107,7 +107,7 @@ class BlackjackView(discord.ui.View):
                 inline=False,
             )
             embed.add_field(name="Result", value=self.result_line, inline=False)
-            embed.set_footer(text="Hand closed. Run /blackjack to play again.")
+            embed.set_footer(text="Hand closed. Run /play blackjack to play again.")
         else:
             embed.add_field(
                 name="Dealer  -  ?",
@@ -165,7 +165,7 @@ class BlackjackView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "This hand belongs to another member. Run `/blackjack` to start your own.",
+            "This hand belongs to another member. Run `/play blackjack` to start your own.",
             ephemeral=True,
         )
         return False

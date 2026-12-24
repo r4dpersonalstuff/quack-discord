@@ -140,7 +140,7 @@ def _state(channel_id: int) -> dict:
             "lesson_material": None,
             "history": [],          # list of (role, text)
             "quiz": None,           # active quiz state dict
-            "last_quiz": None,      # last finished/stopped quiz, for /quiz_results
+            "last_quiz": None,      # last finished/stopped quiz, for /learn results
             "updated": time.time(),
         }
         _sessions[channel_id] = st

@@ -1,7 +1,7 @@
 """Welcome and goodbye messages.
 
-A server moderator sets one channel and one message for each event with `/welcome`
-(members who join) and `/goodbye` (members who leave). The messages can use:
+A server moderator sets one channel and one message for each event with `/manage welcome`
+(members who join) and `/manage goodbye` (members who leave). The messages can use:
     {user}          the member as a mention
     {name}          the member's display name
     {server}        the server name

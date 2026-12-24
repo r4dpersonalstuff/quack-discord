@@ -166,11 +166,11 @@ class LevelRewardsView(discord.ui.View):
         embed = discord.Embed(
             title="Level rewards",
             description="\n".join(lines) if lines else
-            "No level rewards yet. Add one with `/level_reward`.",
+            "No level rewards yet. Add one with `/levelreward set`.",
             color=discord.Color.blurple(),
         )
         embed.set_footer(
-            text=f"{len(self.rewards)} reward(s). Use /apply_level_rewards to backfill old members."
+            text=f"{len(self.rewards)} reward(s). Use /levelreward apply to backfill old members."
         )
         return embed
 
@@ -190,7 +190,7 @@ class LevelRewardsView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "Run `/level_rewards` yourself to browse the list.", ephemeral=True
+            "Run `/levelreward list` yourself to browse the list.", ephemeral=True
         )
         return False
 

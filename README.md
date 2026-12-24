@@ -18,24 +18,24 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
 
 ## Ticket panel and rank applications
 
-Moderators post one **ticket panel** with `/ticket_post`. Each button is a topic: **General support**, **Report a scam**, **Developer Ranking**, **Staff/User Report**, and any topic the staff adds. The default topics are added once per server.
+Moderators post one **ticket panel** with `/ticket post`. Each button is a topic: **General support**, **Report a scam**, **Developer Ranking**, **Staff/User Report**, and any topic the staff adds. The default topics are added once per server.
 
 - A **ticket** topic opens a private thread and pings the topic's staff role. The member and the staff talk there. The ticket owner or a moderator presses **Close ticket** to close the thread.
 - A **rank** topic opens the rank picker. The member picks a role track (Animator, Artist, ...) and one of three tiers: **Newbie**, **Intermediate** and **Veteran**. The bot opens a private thread and asks up to 5 questions. A moderator reviews the answers.
 
 Ticket commands (Manage Messages):
 
-- `/ticket_post [channel]` - post the ticket panel.
-- `/ticket_setup` - panel for topics: staff role, log channel, edit, add, delete and change kind.
-- `/ticket_add <name> [description] [emoji] [kind]` - add a topic.
-- `/ticket_remove <topic>` - remove a topic.
+- `/ticket post [channel]` - post the ticket panel.
+- `/ticket setup` - panel for topics: staff role, log channel, edit, add, delete and change kind.
+- `/ticket add <name> [description] [emoji] [kind]` - add a topic.
+- `/ticket remove <topic>` - remove a topic.
 
 Rank commands (Manage Messages):
 
-- `/rank_track_add <name> [description] [emoji]` - add a role track with the three tiers.
-- `/rank_track_remove <track>` - remove a role track.
-- `/rank_tier_set <track> <tier> [role] [label] [criteria]` - change one tier directly.
-- `/rank_setup` - panel for tracks and tiers: pick a track and a tier, pick its role, **Edit Tier**, **Add Track**, the review channel and **Change Mode**.
+- `/rankadmin track-add <name> [description] [emoji]` - add a role track with the three tiers.
+- `/rankadmin track-remove <track>` - remove a role track.
+- `/rankadmin tier <track> <tier> [role] [label] [criteria]` - change one tier directly.
+- `/rankadmin setup` - panel for tracks and tiers: pick a track and a tier, pick its role, **Edit Tier**, **Add Track**, the review channel and **Change Mode**.
 
 Tier setup:
 
@@ -111,7 +111,7 @@ Images use a vision model, because the text model cannot see them:
 
 | Provider | Vision model |
 | --- | --- |
-| `groq` | `meta-llama/llama-4-scout-17b-16e-instruct` |
+| `groq` | `qwen/qwen3.8-27b` |
 | `gemini` | `gemini-3.8-flash` |
 | `openai` | `gpt-4o-mini` |
 | `cloudflare` | `@cf/qwen/qwen3.8-27b` |
@@ -194,4 +194,4 @@ The bot deletes spam and dangerous links automatically. Open `/settings` > **Aut
 - **Spam**: 3 same messages in 30 seconds, 5 messages in 5 seconds (flood), or 5 mentions / `@everyone` / `@here` in one message. The bot deletes the message, gives the member a 10 minute timeout, and sends the message to the mod-log channel.
 - **Dangerous links**: a built-in list of common URL shorteners and IP-logger sites, plus extra domains added by staff. The bot replies `This link is not allowed here.`, deletes the message, and sends it to the mod-log channel. No timeout.
 - **Panel**: **Turn On / Off**, flood limit (1-50), timeout duration (1-40,320 minutes), extra domains, excluded channels and excluded roles. Administrators and members with Manage Messages are always exempt.
-- `/automod_blocklist <action> [domain]` (Manage Messages): view, add, or remove extra blocked domains.
+- `/manage blocklist <action> [domain]` (Manage Messages): view, add, or remove extra blocked domains.

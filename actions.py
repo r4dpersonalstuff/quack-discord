@@ -8,7 +8,7 @@ An attached image, an image on the replied-to message, or `image <url>` in the
 text is sent with the message. In an embed, the image shows inside the card.
 
 Only members with Manage Messages can use these actions, plus any member
-a moderator adds with /bot_actions_access.
+a moderator adds with /manage bot-access.
 
 Moderators can also ask the bot to make categories and channels, for example:
     RaDS, create a category called Events and a channel called lineup in it

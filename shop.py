@@ -12,7 +12,7 @@ from economy import (
     CURRENCY_EMOJI, format_coins, get_balance, log_change, grant_item_bonus, get_bonuses
 )
 
-# Katalog item disimpan di database dan diisi lewat /set_item.
+# Katalog item disimpan di database dan diisi lewat /shopadmin create.
 ITEMS_PER_PAGE = 5
 # A select menu holds at most 25 options, so the manage panel pages through them.
 PICKER_PAGE_SIZE = 25
@@ -289,7 +289,7 @@ def build_shop_embed(page: int = 0, items: list = None, guild=None) -> discord.E
 
     embed = discord.Embed(
         title="Shop",
-        description="\n\n".join(blocks) + "\n\nUse `/buy` to purchase an item.",
+        description="\n\n".join(blocks) + "\n\nUse `/shop buy` to purchase an item.",
         color=discord.Color.blurple()
     )
     embed.set_footer(text=f"Page {page + 1}/{total_pages}")
@@ -342,7 +342,7 @@ class ShopView(discord.ui.View):
         if interaction.user.id == self.author_id:
             return True
         await interaction.response.send_message(
-            "Run `/shop` yourself to browse the catalogue.", ephemeral=True
+            "Run `/shop browse` yourself to browse the catalogue.", ephemeral=True
         )
         return False
 
@@ -427,7 +427,7 @@ async def send_inventory(interaction: discord.Interaction):
     rows = get_inventory(interaction.user.id, interaction.guild.id)
     if not rows:
         return await interaction.response.send_message(
-            "Your inventory is empty. Visit `/shop` to buy something.", ephemeral=True
+            "Your inventory is empty. Visit `/shop browse` to buy something.", ephemeral=True
         )
 
     items_by_id = {item["id"]: item for item in get_shop_items()}
@@ -451,9 +451,9 @@ async def send_inventory(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-# ========== /set_item PANEL ==========
+# ========== /shopadmin create PANEL ==========
 class RoleSelect(discord.ui.RoleSelect):
-    """Pick the role that buyers receive. Used by /set_item and /manage_item."""
+    """Pick the role that buyers receive. Used by /shopadmin create and /shopadmin edit."""
 
     def __init__(self, panel, row: int):
         super().__init__(
@@ -541,7 +541,7 @@ class ItemEffectsModal(discord.ui.Modal, title="Item effects"):
         self.panel = panel
         self.badge_input = discord.ui.TextInput(
             label="Badge name (optional)",
-            placeholder="Shown on the rank card and in /balance",
+            placeholder="Shown on the rank card and in /coins balance",
             default=panel.badge or None,
             required=False,
             max_length=MAX_ITEM_BADGE,
@@ -578,7 +578,7 @@ class ItemEffectsModal(discord.ui.Modal, title="Item effects"):
 
 
 class SetItemView(discord.ui.View):
-    """Panel to create one shop item. Only the moderator who ran /set_item can use it."""
+    """Panel to create one shop item. Only the moderator who ran /shopadmin create can use it."""
 
     def __init__(self, author_id: int):
         super().__init__(timeout=600)
@@ -692,7 +692,7 @@ async def send_set_item_panel(interaction: discord.Interaction):
     await interaction.response.send_message(embed=view.panel_embed(), view=view)
 
 
-# ========== /manage_item PANEL ==========
+# ========== /shopadmin edit PANEL ==========
 def _stored_fields(item: dict) -> dict:
     """Turn an item dict back into the values that are written to the database."""
     effects = item.get("effects") or {}
@@ -864,7 +864,7 @@ class ManageItemView(discord.ui.View):
         if not self.item:
             return discord.Embed(
                 title="Manage a shop item",
-                description="The shop is empty. Use `/set_item` to create an item.",
+                description="The shop is empty. Use `/shopadmin create` to create an item.",
                 color=discord.Color.blurple(),
             )
         item = self.item
@@ -1007,7 +1007,7 @@ async def send_manage_item_panel(interaction: discord.Interaction):
     items = get_shop_items()
     if not items:
         return await interaction.response.send_message(
-            "The shop is empty. Use `/set_item` to create an item.", ephemeral=True
+            "The shop is empty. Use `/shopadmin create` to create an item.", ephemeral=True
         )
     view = ManageItemView(interaction.user.id, items)
     await interaction.response.send_message(embed=view.panel_embed(), view=view)

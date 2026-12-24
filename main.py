@@ -40,6 +40,7 @@ from economy import (
     MAX_WORK_COOLDOWN_MINUTES, MAX_WORK_INCOME, MAX_TRANSFER
 )
 from guide import send_help
+from command_groups import group_commands
 from actions import (
     get_allowed_users, allow_user, revoke_user,
     get_event_reference, set_event_reference, clear_event_reference,
@@ -137,6 +138,8 @@ def migrate_levels_db(cursor):
 
 def init_db():
     with sqlite3.connect(DB_NAME) as conn:
+        # WAL lets reads continue while another part of the bot writes.
+        conn.execute("PRAGMA journal_mode=WAL")
         cursor = conn.cursor()
 
         cursor.execute('''CREATE TABLE IF NOT EXISTS channel_schedules (
@@ -1497,7 +1500,7 @@ async def event_reference_command(interaction: discord.Interaction, text: str = 
         ref = get_event_reference(guild_id)
         if not ref:
             return await interaction.response.send_message(
-                "No reference format is set yet. Use `/event_reference <text>` to save one.",
+                "No reference format is set yet. Use `/send event-format <text>` to save one.",
                 ephemeral=True,
             )
         preview = ref if len(ref) <= 1900 else ref[:1900] + "..."
@@ -1636,15 +1639,12 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         max_xp = get_xp_for_level(current_level)
 
         # Hitung Rank berdasarkan level tertinggi, jika sama lihat XP terbanyak
-        rank_row = cursor.execute('''
-            SELECT user_id FROM levels 
-            WHERE guild_id = ? 
-            ORDER BY level DESC, xp DESC
-        ''', (interaction.guild.id,)).fetchall()
-        
-        user_ids = [r[0] for r in rank_row]
-        rank = user_ids.index(target_user.id) + 1 if target_user.id in user_ids else len(user_ids)
-        total_users = len(user_ids)
+        total_users, ahead = cursor.execute(
+            "SELECT COUNT(*), COALESCE(SUM(level > ? OR (level = ? AND xp > ?)), 0) "
+            "FROM levels WHERE guild_id = ?",
+            (current_level, current_level, current_xp, interaction.guild.id),
+        ).fetchone()
+        rank = ahead + 1
 
     # Badge mengikuti pilihan member di /badge (default: shop dulu, lalu achievement).
     badge = resolve_badge(
@@ -1923,7 +1923,7 @@ async def level_reward_command(interaction: discord.Interaction, level: int, rol
         color=discord.Color.green()
     )
     embed.set_footer(
-        text="The role is given on the next level up. Use /level_rewards to see the list."
+        text="The role is given on the next level up. Use /levelreward list to see the list."
     )
     await interaction.response.send_message(embed=embed)
 
@@ -1940,7 +1940,7 @@ async def apply_level_rewards_command(interaction: discord.Interaction):
     rewards = get_level_rewards(interaction.guild.id)
     if not rewards:
         return await interaction.response.send_message(
-            "There are no level rewards yet. Add one with `/level_reward`.", ephemeral=True
+            "There are no level rewards yet. Add one with `/levelreward set`.", ephemeral=True
         )
 
     await interaction.response.defer(thinking=True)
@@ -1991,7 +1991,7 @@ async def rank_track_add_command(interaction: discord.Interaction, name: str, de
     )
     await interaction.response.send_message(
         f"Track **{name.strip()}** added (`{key}`) with three tiers: Newbie, Intermediate and Veteran. "
-        "Set the roles with `/rank_setup` or `/rank_tier_set`.",
+        "Set the roles with `/rankadmin setup` or `/rankadmin tier`.",
         ephemeral=True,
     )
 
@@ -2186,7 +2186,7 @@ async def ticket_add_command(
         [("Topic", f"`{key}`"), ("Name", name.strip()), ("Kind", kind.value if kind else "ticket")],
     )
     await interaction.response.send_message(
-        f"Topic **{name.strip()}** added (`{key}`). Post the panel again with `/ticket_post`.",
+        f"Topic **{name.strip()}** added (`{key}`). Post the panel again with `/ticket post`.",
         ephemeral=True,
     )
 
@@ -2280,7 +2280,7 @@ ECONOMY_CONFIG_FIELDS = (
         "default": WORK_MAX, "max": MAX_WORK_INCOME, "coins": True,
     },
     {
-        "key": BOBUX_CAP_KEY, "label": "`/bobux` grant cap",
+        "key": BOBUX_CAP_KEY, "label": "`/give bobux` grant cap",
         "field": "Bobux grant cap",
         "default": BOBUX_CAP_DEFAULT, "max": MAX_TRANSFER, "minimum": 1, "coins": True,
     },
@@ -2371,7 +2371,7 @@ class EconomyConfigModal(discord.ui.Modal, title="Economy settings"):
 
 
 class EconomyConfigPanelView(OwnerPanelView):
-    """Setup panel for the work cooldown, work income and the /bobux cap."""
+    """Setup panel for the work cooldown, work income and the /give bobux cap."""
 
     panel_title = "💰 Economy settings"
 
@@ -2389,8 +2389,8 @@ class EconomyConfigPanelView(OwnerPanelView):
         ]
         text = "\n".join(lines)
         text += (
-            "\n\nEvery member gets the work income on `/work`. A cooldown of **0** turns it off. "
-            "Only the server owner can give more than the `/bobux` cap in one call."
+            "\n\nEvery member gets the work income on `/coins work`. A cooldown of **0** turns it off. "
+            "Only the server owner can give more than the `/give bobux` cap in one call."
         )
         if self.confirm_reset:
             text += "\n\n**Press Confirm reset again to restore the default values.**"
@@ -2813,7 +2813,7 @@ async def mypost_command(interaction: discord.Interaction):
 async def market_skill_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[discord.app_commands.Choice[str]]:
-    """Pilihan skill mengikuti daftar yang disimpan lewat /setup_market."""
+    """Pilihan skill mengikuti daftar yang disimpan lewat /marketadmin setup."""
     current = current.lower()
     return [
         discord.app_commands.Choice(name=name, value=name)
@@ -2875,17 +2875,17 @@ def channel_settings_summary(guild_id: int) -> str:
         f"Channels: {status('LFD_CHANNEL_ID')}\n\n"
         "FHD Channel (Buy / Hire)\n"
         f"Channels: {status('FHD_CHANNEL_ID')}\n\n"
-        "Leaderboard Channel (/leaderboard)\n"
+        "Leaderboard Channel (/coins leaderboard)\n"
         f"Channels: {status(LEADERBOARD_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
-        "Shop Channel (/shop, /buy)\n"
+        "Shop Channel (/shop browse, /shop buy)\n"
         f"Channels: {status(SHOP_CHANNEL_KEY, 'Not Set (allowed everywhere)')}\n\n"
         "Mod Log Channel (full moderator audit log)\n"
         f"Channels: {status(MOD_LOG_CHANNEL_KEY, 'Not Set (no audit log)')}\n\n"
         "Honeypot Channel (auto-ban spammers)\n"
         f"Channels: {status(HONEYPOT_CHANNEL_KEY, 'Not Set (disabled)')}\n\n"
-        "Trivia Reminder Channel (/trivia reminder)\n"
+        "Trivia Reminder Channel (/manage trivia reminder)\n"
         f"Channels: {status(TRIVIA_REMINDER_CHANNEL_KEY, 'Not Set (event channel)')}\n\n"
-        "Rank Application Review Channel (/rank_setup)\n"
+        "Rank Application Review Channel (/rankadmin setup)\n"
         f"Channels: {status(RANK_REVIEW_CHANNEL_KEY, 'Not Set (application thread)')}\n\n"
         "Anti-Raid Announcement Channel\n"
         f"Channels: {status(antiraid.ANTI_RAID_CHANNEL_KEY, 'Not Set (no announcement)')}"
@@ -3238,7 +3238,7 @@ class MarketLimitsPanelView(OwnerPanelView):
             "\n\nA value of **0** turns that limit off. "
             "Press **Change Limits** to edit all three values at once. "
             "These defaults apply to every member who has no role override. "
-            "Use `/market_role_limits` to set different limits for a role."
+            "Use `/marketadmin role-limits` to set different limits for a role."
         )
         if self.confirm_reset:
             text += "\n\n**Press Confirm reset again to restore the default values.**"
@@ -3543,7 +3543,7 @@ async def automod_blocklist_command(
     if act in ("add", "remove"):
         if not domain:
             return await interaction.response.send_message(
-                "Give a domain. Example: `/automod_blocklist action:Add domain:example.com`.",
+                "Give a domain. Example: `/manage blocklist action:Add domain:example.com`.",
                 ephemeral=True,
             )
         if act == "add":
@@ -3771,7 +3771,7 @@ async def market_role_limits_command(interaction: discord.Interaction):
 def _instructor_channel_id(interaction: discord.Interaction) -> int:
     """Channel id that holds the active Instructor state.
 
-    A class started with /class_start is stored under the voice channel id, so
+    A class started with /class start is stored under the voice channel id, so
     while the bot is in voice we use that channel; otherwise the text channel.
     """
     session = rds_voice.get(interaction.guild.id) if interaction.guild else None
@@ -3841,10 +3841,10 @@ async def teacher_ask(interaction: discord.Interaction, question: str):
     await interaction.response.defer()
     channel_id = interaction.channel.id
     reply = await rds_instructor.respond(channel_id, interaction.user, question)
-    try:
-        await interaction.followup.send(reply)
-    except Exception as e:
-        await interaction.followup.send(f"Error: {e}")
+    # Discord rejects messages longer than 2000 characters.
+    reply = reply or "I couldn't come up with an answer. Please try again."
+    for start in range(0, len(reply), 2000):
+        await interaction.followup.send(reply[start:start + 2000])
 
 
 @bot.tree.command(name="teacher_mode", description="Change the AI Instructor mode")
@@ -4209,7 +4209,7 @@ async def _slide_slash_nav(interaction: discord.Interaction, *, delta: int = 0, 
     show = _slide_shows.get(interaction.guild.id)
     if not show:
         return await interaction.response.send_message(
-            "No active slideshow. Start one with /slide_start.", ephemeral=True)
+            "No active slideshow. Start one with /slide start.", ephemeral=True)
     new_page = page if page is not None else show["page"] + delta
     await interaction.response.defer(ephemeral=True, thinking=True)
     await _slide_change(interaction.guild.id, new_page)
@@ -4232,19 +4232,21 @@ async def slide_upload(interaction: discord.Interaction, title: str, file: disco
         return await interaction.followup.send(f"Could not read file: {e}", ephemeral=True)
     if len(data) > 20 * 1024 * 1024:
         return await interaction.followup.send("File is too large (max 20 MB).", ephemeral=True)
-    deck_id, err = rds_slides.add_deck(interaction.guild.id, title, file.filename, data)
+    # Rendering pages is slow: keep it off the event loop so the bot stays responsive.
+    deck_id, err = await asyncio.to_thread(
+        rds_slides.add_deck, interaction.guild.id, title, file.filename, data)
     if err:
         return await interaction.followup.send(f"Upload failed: {err}", ephemeral=True)
     deck = rds_slides.get_deck(deck_id)
     await interaction.followup.send(
         f"Deck uploaded (ID {deck_id}, **{deck['title']}**, {deck['page_count']} page(s)). "
-        f"Start it with `/slide_start deck_id:{deck_id}`.",
+        f"Start it with `/slide start deck_id:{deck_id}`.",
         ephemeral=True,
     )
 
 
 @bot.tree.command(name="slide_start", description="Start a slideshow and narrate each page")
-@discord.app_commands.describe(deck_id="Deck ID from /slide_upload")
+@discord.app_commands.describe(deck_id="Deck ID from /slide upload")
 @staff_only()
 async def slide_start(interaction: discord.Interaction, deck_id: int):
     if not interaction.guild:
@@ -4255,7 +4257,7 @@ async def slide_start(interaction: discord.Interaction, deck_id: int):
     session = rds_voice.get(interaction.guild.id)
     if not session or not session.vc or not session.vc.is_connected():
         return await interaction.response.send_message(
-            "Join a voice channel first with /teacher_join so I can narrate the slides.", ephemeral=True)
+            "Join a voice channel first with /class join so I can narrate the slides.", ephemeral=True)
     await interaction.response.defer(ephemeral=True, thinking=True)
     _slide_shows[interaction.guild.id] = {
         "deck_id": deck_id,
@@ -4266,7 +4268,7 @@ async def slide_start(interaction: discord.Interaction, deck_id: int):
     }
     await _slide_change(interaction.guild.id, 1)
     await interaction.followup.send(
-        f"Started **{deck['title']}** in {interaction.channel.mention}. Use the buttons or /slide_next.",
+        f"Started **{deck['title']}** in {interaction.channel.mention}. Use the buttons or /slide next.",
         ephemeral=True,
     )
 
@@ -4312,6 +4314,16 @@ async def slide_stop(interaction: discord.Interaction):
 
 
 @bot.event
+async def setup_hook():
+    # Runs once per start (on_ready runs again after every reconnect).
+    try:
+        synced = await bot.tree.sync()
+        print(f"Synced {len(synced)} top-level command(s).")
+    except Exception as e:
+        print(f"Failed to sync commands: {e}")
+
+
+@bot.event
 async def on_ready():
     print("===========================")
     print(f"Bot successfully online as: {bot.user}")
@@ -4341,12 +4353,6 @@ async def on_ready():
     bot.add_view(RolePickerDropdownView())
     bot.add_view(SlideNavView())
 
-    try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} command(s).")
-    except Exception as e:
-        print(f"Failed to sync commands: {e}")
-
     if not check_scheduled_messages.is_running():
         check_scheduled_messages.start()
     if not check_market_expiry.is_running():
@@ -4363,6 +4369,9 @@ async def on_ready():
     except Exception as e:
         print(f"Anti-Raid restore failed: {e}")
 
+
+# Must stay after every command definition.
+group_commands(bot)
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 if not TOKEN:
