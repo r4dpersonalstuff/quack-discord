@@ -2493,7 +2493,7 @@ class RoleSelectMenu(discord.ui.Select):
         to_add = [r for r_id in selected if (r := interaction.guild.get_role(r_id)) and r not in interaction.user.roles]
         to_rem = [r for r_id in (all_opts - selected) if (r := interaction.guild.get_role(r_id)) and r in interaction.user.roles]
         # Defer first, so the role update never hits the 3 second interaction limit.
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             if to_add:
                 await interaction.user.add_roles(*to_add)
@@ -2534,8 +2534,11 @@ class RolePickerSetupRoleSelect(discord.ui.RoleSelect):
                 ephemeral=True,
             )
         self.view.selected_roles = list(self.values)
-        await interaction.response.defer()
-
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(
+            f"Selected {len(self.values)} role(s). Click **Send Role Picker** when ready.",
+            ephemeral=True,
+        )
 
 class RolePickerSetupChannelSelect(discord.ui.ChannelSelect):
     def __init__(self):
@@ -2548,8 +2551,11 @@ class RolePickerSetupChannelSelect(discord.ui.ChannelSelect):
 
     async def callback(self, interaction: discord.Interaction):
         self.view.target_channel_id = self.values[0].id
-        await interaction.response.defer()
-
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ch = self.values[0]
+        await interaction.followup.send(
+            f"Destination channel set to {ch.mention}.", ephemeral=True
+        )
 
 class RolePickerSetupView(discord.ui.View):
     def __init__(self, title: str, description: str, image_url: str = None, author_id: int = None):
