@@ -8,7 +8,7 @@ A Discord community bot written in Python with `discord.py`. Data is stored in S
    ```
    pip install -r requirements.txt
    ```
-2. Set the environment variables. The bot reads all of them from the environment; there is no `.env` file.
+2. Set the environment variables. The bot reads them from the environment, and also from a `.env` file in the project folder if one exists (real environment variables take priority). On hosts like WispByte, put `DISCORD_TOKEN=your_token` in `.env` in the server root if the Startup page has no field for it.
 3. Start the bot:
    ```
    python main.py
