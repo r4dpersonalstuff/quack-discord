@@ -67,6 +67,7 @@ from economy import (
 )
 from guide import send_help
 from command_groups import group_commands
+from club import migrate_club_db, get_club_roles, set_club_roles, save_club_image
 from actions import (
     get_allowed_users, allow_user, revoke_user,
     get_event_reference, set_event_reference, clear_event_reference,
@@ -225,6 +226,7 @@ def init_db():
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
         migrate_ranking_db(cursor)
+        migrate_club_db(cursor)
         conn.commit()
 
 
@@ -2727,6 +2729,350 @@ async def rolepicker_command(interaction: discord.Interaction):
     await interaction.response.send_modal(RolePickerModal())
 
 
+# CLUB SYSTEM
+CLUB_ROLE_SELECT_ID = "club_role_select"
+
+
+class ClubRoleSelectMenu(discord.ui.Select):
+    def __init__(self, roles: list[discord.Role] = None):
+        if roles:
+            options = [discord.SelectOption(label=r.name, value=str(r.id), description=f"Toggle {r.name}") for r in roles[:25]]
+        else:
+            options = [discord.SelectOption(label="Placeholder", value="0")]
+        super().__init__(
+            placeholder="Click here to select your roles",
+            min_values=0,
+            max_values=len(options),
+            options=options,
+            custom_id=CLUB_ROLE_SELECT_ID,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        # Only roles saved with /clubrole can be given here, even if a posted
+        # message still shows an older role list.
+        fixed = set(get_club_roles(guild.id))
+        selected = {int(v) for v in self.values if v.isdigit()} & fixed
+        offered = set()
+        if interaction.message and interaction.message.components:
+            for row in interaction.message.components:
+                for child in row.children:
+                    if hasattr(child, "options"):
+                        for opt in child.options:
+                            if opt.value.isdigit() and int(opt.value) != 0:
+                                offered.add(int(opt.value))
+        offered = (offered or selected) & fixed
+
+        member = interaction.user
+        to_add = [r for r_id in selected if (r := guild.get_role(r_id)) and r not in member.roles]
+        to_rem = [r for r_id in offered - selected if (r := guild.get_role(r_id)) and r in member.roles]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            if to_add:
+                await member.add_roles(*to_add)
+            if to_rem:
+                await member.remove_roles(*to_rem)
+            await interaction.followup.send("Roles updated successfully.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Failed to update roles. Make sure the bot's role is positioned ABOVE the target role and has 'Manage Roles' permission.",
+                ephemeral=True,
+            )
+        except Exception as e:
+            await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
+
+
+class ClubRoleDropdownView(discord.ui.View):
+    def __init__(self, roles: list[discord.Role] = None):
+        super().__init__(timeout=None)
+        self.add_item(ClubRoleSelectMenu(roles))
+
+
+class ClubSetupChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Select the destination channel",
+            channel_types=[discord.ChannelType.text],
+            min_values=1,
+            max_values=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.target_channel_id = self.values[0].id
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(
+            f"Destination channel set to {self.values[0].mention}. Click **Send Club** when ready.",
+            ephemeral=True,
+        )
+
+
+class ClubSetupView(discord.ui.View):
+    def __init__(self, guild_id: int, title: str, description: str,
+                 image_path: str = None, author_id: int = None):
+        super().__init__(timeout=300)
+        self.guild_id = guild_id
+        self.embed_title = title
+        self.embed_description = description
+        self.image_path = image_path
+        self.author_id = author_id
+        self.target_channel_id = None
+        self.add_item(ClubSetupChannelSelect())
+
+    def preview_embed(self) -> discord.Embed:
+        embed = discord.Embed(
+            title=self.embed_title,
+            description=self.embed_description,
+            color=discord.Color.blue(),
+        )
+        if self.image_path:
+            embed.set_image(url=f"attachment://{os.path.basename(self.image_path)}")
+            embed.set_footer(text="Select a destination channel, then click Send Club.")
+        else:
+            embed.set_footer(text="No image. Select a destination channel, then click Send Club.")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.author_id is None or interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This club setup belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    @discord.ui.button(label="Send Club", style=discord.ButtonStyle.success, row=2)
+    async def publish_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.target_channel_id:
+            return await interaction.response.send_message(
+                "Select a destination channel first in the dropdown.", ephemeral=True
+            )
+
+        bot_member = interaction.guild.me
+        if bot_member is None or not bot_member.guild_permissions.manage_roles:
+            return await interaction.response.send_message(
+                "The bot needs the **Manage Roles** permission to run a club role dropdown.",
+                ephemeral=True,
+            )
+        roles = [interaction.guild.get_role(r_id) for r_id in get_club_roles(interaction.guild.id)]
+        roles = [r for r in roles if r is not None]
+        if not roles:
+            return await interaction.response.send_message(
+                "No club roles are set yet. Run `/clubrole` first to choose the roles for the dropdown.",
+                ephemeral=True,
+            )
+        invalid = [r.name for r in roles if r.managed or r >= bot_member.top_role]
+        if invalid:
+            return await interaction.response.send_message(
+                "These club roles cannot be assigned: " + ", ".join(invalid)
+                + ". Fix them with `/clubrole` or move the bot's role higher.",
+                ephemeral=True,
+            )
+
+        target_ch = interaction.guild.get_channel(self.target_channel_id)
+        if not target_ch:
+            try:
+                target_ch = await interaction.guild.fetch_channel(self.target_channel_id)
+            except Exception as e:
+                return await interaction.response.send_message(
+                    f"Failed to access the destination channel: `{e}`", ephemeral=True
+                )
+
+        await interaction.response.defer()
+
+        embed = discord.Embed(title=self.embed_title, description=self.embed_description, color=discord.Color.blue())
+        kwargs = {}
+        if self.image_path and os.path.isfile(self.image_path):
+            name = os.path.basename(self.image_path)
+            embed.set_image(url=f"attachment://{name}")
+            kwargs["file"] = discord.File(self.image_path, filename=name)
+        try:
+            await target_ch.send(embed=embed, view=ClubRoleDropdownView(roles), **kwargs)
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                f"The bot does not have permission to send messages in {target_ch.mention}.", ephemeral=True
+            )
+        except Exception as e:
+            return await interaction.followup.send(f"Error while sending: `{e}`", ephemeral=True)
+
+        done_embed = discord.Embed(
+            title="Club Created Successfully",
+            description=f"The club panel has been sent to {target_ch.mention} with {len(roles)} role options.",
+            color=discord.Color.green(),
+        )
+        await interaction.edit_original_response(embed=done_embed, view=None, attachments=[])
+        await audit.log_interaction(
+            interaction, "Club panel posted",
+            [("Channel", target_ch.mention),
+             ("Roles", ", ".join(role.mention for role in roles)),
+             ("Title", self.embed_title),
+             ("Image", os.path.basename(self.image_path) if self.image_path else "none")],
+        )
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
+    async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cancel_embed = discord.Embed(title="Club Creation Cancelled", color=discord.Color.red())
+        await interaction.response.edit_message(embed=cancel_embed, view=None, attachments=[])
+
+
+class ClubSetupModal(discord.ui.Modal, title="Setup Club"):
+    def __init__(self, image: discord.Attachment = None):
+        super().__init__(timeout=600)
+        self.image = image
+        self.title_input = discord.ui.TextInput(
+            label="Title", placeholder="Example: Anime Club", required=True, max_length=100
+        )
+        self.desc_input = discord.ui.TextInput(
+            label="Description", style=discord.TextStyle.paragraph,
+            placeholder="Write the club description here...", required=True, max_length=2000
+        )
+        self.add_item(self.title_input)
+        self.add_item(self.desc_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        title = self.title_input.value.strip()
+        description = self.desc_input.value.strip()
+        if not title or not description:
+            return await interaction.response.send_message(
+                "Title and description cannot be empty.", ephemeral=True
+            )
+
+        image_path = None
+        if self.image is not None:
+            if self.image.size > MAX_IMAGE_BYTES:
+                return await interaction.response.send_message(
+                    "That image is too large. The limit is 8 MB.", ephemeral=True
+                )
+            try:
+                data = await self.image.read()
+            except Exception:
+                data = None
+            name = make_image_filename(data, self.image.filename) if data else None
+            if not name:
+                return await interaction.response.send_message(
+                    "The image could not be loaded. Use a PNG, JPEG, GIF or WebP image up to 8 MB.",
+                    ephemeral=True,
+                )
+            image_path = save_club_image(interaction.guild.id, data, name)
+
+        view = ClubSetupView(
+            interaction.guild.id, title, description, image_path,
+            author_id=interaction.user.id,
+        )
+        kwargs = {}
+        if image_path:
+            kwargs["file"] = discord.File(image_path, filename=os.path.basename(image_path))
+        await interaction.response.send_message(
+            embed=view.preview_embed(), view=view, ephemeral=True, **kwargs
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        print(f"Club setup modal failed: {error}")
+        traceback.print_exception(type(error), error, error.__traceback__)
+        msg = "Something went wrong while opening the club setup. Check the bot logs."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
+
+@bot.tree.command(name="club_setup", description="Create a club panel with a fixed role dropdown")
+@staff_only()
+@app_commands.describe(image="Club image from your device (PNG, JPEG, GIF or WebP, max 8 MB)")
+async def club_setup_command(interaction: discord.Interaction, image: discord.Attachment = None):
+    await interaction.response.send_modal(ClubSetupModal(image))
+
+
+class ClubRoleSetupSelect(discord.ui.RoleSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Select the roles for the club dropdown (max 25)",
+            min_values=0,
+            max_values=25,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.selected_role_ids = [role.id for role in self.values]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(
+            f"Selected {len(self.values)} role(s). Click **Save Roles** to save the club roles.",
+            ephemeral=True,
+        )
+
+
+class ClubRoleSetupView(discord.ui.View):
+    def __init__(self, guild_id: int, author_id: int):
+        super().__init__(timeout=300)
+        self.guild_id = guild_id
+        self.author_id = author_id
+        self.selected_role_ids = get_club_roles(guild_id)
+        self.add_item(ClubRoleSetupSelect())
+
+    def panel_embed(self, guild: discord.Guild) -> discord.Embed:
+        roles = [guild.get_role(r_id) for r_id in get_club_roles(self.guild_id)]
+        current = ", ".join(r.mention for r in roles if r) or "*none yet*"
+        return discord.Embed(
+            title="Club role setup",
+            description=(
+                "Select up to 25 roles for the fixed dropdown on every club panel, then click **Save Roles**.\n"
+                f"\n**Current club roles:** {current}"
+            ),
+            color=discord.Color.blue(),
+        )
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This club role setup belongs to another moderator.", ephemeral=True
+        )
+        return False
+
+    @discord.ui.button(label="Save Roles", style=discord.ButtonStyle.success, row=1)
+    async def save_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        roles = [interaction.guild.get_role(r_id) for r_id in self.selected_role_ids]
+        roles = [r for r in roles if r is not None]
+        bot_member = interaction.guild.me
+        invalid = [r.name for r in roles if r.managed or (bot_member is not None and r >= bot_member.top_role)]
+        if invalid:
+            return await interaction.response.send_message(
+                "These roles cannot be used in a club dropdown: " + ", ".join(invalid) + ".",
+                ephemeral=True,
+            )
+        set_club_roles(self.guild_id, [r.id for r in roles])
+        done_embed = discord.Embed(
+            title="Club Roles Saved",
+            description=
+                ("Saved " + str(len(roles)) + " role(s): " + ", ".join(r.mention for r in roles))
+                if roles else "All club roles were cleared. The club dropdown has no options now.",
+            color=discord.Color.green(),
+        )
+        await interaction.response.edit_message(embed=done_embed, view=None)
+        await audit.log_interaction(
+            interaction, "Club roles saved",
+            [("Roles", ", ".join(role.mention for role in roles) or "none")],
+        )
+
+    @discord.ui.button(label="Clear", style=discord.ButtonStyle.danger, row=1)
+    async def clear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        set_club_roles(self.guild_id, [])
+        done_embed = discord.Embed(
+            title="Club Roles Cleared",
+            description="All club roles were cleared. The club dropdown has no options now.",
+            color=discord.Color.red(),
+        )
+        await interaction.response.edit_message(embed=done_embed, view=None)
+        await audit.log_interaction(interaction, "Club roles cleared", [("Roles", "none")])
+
+
+@bot.tree.command(name="clubrole", description="Choose the fixed roles shown in every club dropdown")
+@staff_only()
+async def clubrole_command(interaction: discord.Interaction):
+    view = ClubRoleSetupView(interaction.guild.id, interaction.user.id)
+    await interaction.response.send_message(embed=view.panel_embed(interaction.guild), view=view, ephemeral=True)
+
+
 # MARKETPLACE SETUP & MODERATION
 @bot.tree.command(name="setup_market", description="Open the steps to set up the marketplace panel")
 @staff_only()
@@ -4163,6 +4509,7 @@ async def on_ready():
     # Panel role picker dikirim permanen ke channel, jadi wajib didaftarkan ulang
     # setiap startup agar dropdown-nya tetap berfungsi setelah restart.
     bot.add_view(RolePickerDropdownView())
+    bot.add_view(ClubRoleDropdownView())
 
     if not check_scheduled_messages.is_running():
         check_scheduled_messages.start()
