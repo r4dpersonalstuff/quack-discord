@@ -535,14 +535,11 @@ async def on_message(message: discord.Message):
             new_level, leveled_up = award_message_xp(message.author.id, message.guild.id)
             if leveled_up and new_level is not None:
                 # Role reward untuk level ini dan semua level di bawahnya.
-                given = []
                 try:
-                    given = await grant_level_rewards(message.author, new_level)
+                    await grant_level_rewards(message.author, new_level)
                 except Exception as e:
                     print(f"Level reward failed for {message.author.id}: {e}")
                 text = f"**{message.author.display_name}**, you level up to **Level {new_level}**!"
-                if given:
-                    text += "\nNew role: " + ", ".join(role.mention for role in given)
                 for achievement in check_achievements(message.author.id, message.guild.id):
                     text += "\n" + format_unlock(achievement)
                 try:
@@ -1737,17 +1734,10 @@ async def xp_command(interaction: discord.Interaction, user: discord.Member, amo
     )
 
     try:
-        given = await grant_level_rewards(user, new_level)
+        await grant_level_rewards(user, new_level)
     except Exception as e:
         print(f"Level reward failed for {user.id}: {e}")
         return
-    if given:
-        await interaction.followup.send(
-            f"{user.mention} also received "
-            + ", ".join(role.mention for role in given)
-            + f" for **Level {new_level}**.",
-            ephemeral=True,
-        )
 
     for achievement in check_achievements(user.id, interaction.guild.id):
         await interaction.followup.send(format_unlock(achievement, user.mention), ephemeral=True)
