@@ -34,6 +34,7 @@ import sqlite3
 import time
 import traceback
 from rank_card import generate_rank_card
+from student_id import migrate_student_id_db, sync_student_ids, get_student_id
 from datetime import datetime, timedelta
 import discord
 from discord import app_commands
@@ -227,6 +228,7 @@ def init_db():
         migrate_trivia_db(cursor)
         daily_fun.migrate_fun_db(cursor)
         migrate_level_rewards_db(cursor)
+        migrate_student_id_db(cursor)
         migrate_welcome_db(cursor)
         migrate_achievements_db(cursor)
         migrate_ranking_db(cursor)
@@ -597,6 +599,10 @@ async def on_member_join(member: discord.Member):
             return
     except Exception as e:
         print(f"Anti-Raid failed for {member.id} in {member.guild.id}: {e}")
+    try:
+        await sync_student_ids(member.guild)
+    except Exception as e:
+        print(f"Student ID failed for {member.id} in {member.guild.id}: {e}")
     try:
         await send_welcome(member)
     except Exception as e:
@@ -1649,45 +1655,25 @@ async def serverinfo_command(interaction: discord.Interaction):
 
 
 
-@bot.tree.command(name="rank", description="Show the XP rank card of you or another member")
+@bot.tree.command(name="rank", description="Show the RoSchool student card of you or another member")
 @app_commands.guild_only()
 @discord.app_commands.describe(user="Select user (optional)")
 async def rank_command(interaction: discord.Interaction, user: discord.Member = None):
     target_user = user or interaction.user
+    if target_user.bot:
+        return await interaction.response.send_message("Bots do not have a student card.", ephemeral=True)
     await interaction.response.defer() # Loading state karena generate gambar butuh waktu
 
-    with sqlite3.connect(DB_NAME) as conn:
-        cursor = conn.cursor()
-        # Ambil data user
-        row = cursor.execute("SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?", (target_user.id, interaction.guild.id)).fetchone()
-        
-        if not row:
-            return await interaction.followup.send(
-                f"{target_user.mention} does not have any XP yet. Start chatting to earn XP!"
-            )
-        
-        current_xp, current_level = row
-        max_xp = get_xp_for_level(current_level)
+    # Kolom Level = role reward level tertinggi yang sedang dimiliki member.
+    level_name = "New Student"
+    for _, role_id in reversed(get_level_rewards(interaction.guild.id)):
+        role = target_user.get_role(role_id)
+        if role:
+            level_name = role.name
+            break
 
-        # Hitung Rank berdasarkan level tertinggi, jika sama lihat XP terbanyak
-        total_users, ahead = cursor.execute(
-            "SELECT COUNT(*), COALESCE(SUM(level > ? OR (level = ? AND xp > ?)), 0) "
-            "FROM levels WHERE guild_id = ?",
-            (current_level, current_level, current_xp, interaction.guild.id),
-        ).fetchone()
-        rank = ahead + 1
-
-    # Badge mengikuti pilihan member di /badge (default: shop dulu, lalu achievement).
-    badge = resolve_badge(
-        target_user.id, interaction.guild.id,
-        get_bonuses(target_user.id, interaction.guild.id)[2],
-    )
-
-    # Panggil fungsi pembuat gambar (status dipakai untuk warna border avatar)
-    image_buffer = await generate_rank_card(
-        target_user, current_level, current_xp, max_xp, rank, total_users, target_user.status,
-        badge=badge
-    )
+    student_id = await get_student_id(target_user)
+    image_buffer = await generate_rank_card(target_user, student_id, level_name)
 
     # Kirim ke Discord sebagai pesan biasa (tanpa embed)
     file = discord.File(fp=image_buffer, filename="rank.png")
@@ -4571,6 +4557,12 @@ async def setup_hook():
 
 @bot.event
 async def on_ready():
+    # Member lama yang belum punya Student ID diberi nomor sesuai urutan join.
+    for guild in bot.guilds:
+        try:
+            await sync_student_ids(guild)
+        except Exception as e:
+            print(f"Student ID sync failed for {guild.id}: {e}")
     print("===========================")
     print(f"Bot successfully online as: {bot.user}")
     print(f"AI: {ai_summary()}")
