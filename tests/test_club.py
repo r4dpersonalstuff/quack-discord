@@ -32,6 +32,20 @@ class ClubStorageTest(unittest.TestCase):
         club.set_club_roles(1, [])
         self.assertEqual(club.get_club_roles(1), [])
 
+    def test_club_panels_round_trip(self):
+        self.assertEqual(club.get_club_panels(1), [])
+        club.add_club_panel(1, 100, 200)
+        club.add_club_panel(1, 100, 300)
+        club.add_club_panel(1, 100, 200)
+        club.add_club_panel(2, 100, 400)
+        self.assertEqual(club.get_club_panels(1), [(100, 200), (100, 300)])
+        club.remove_club_panel(100, 200)
+        self.assertEqual(club.get_club_panels(1), [(100, 300)])
+        self.assertFalse(club.is_club_panels_scanned(1))
+        club.mark_club_panels_scanned(1)
+        self.assertTrue(club.is_club_panels_scanned(1))
+        self.assertFalse(club.is_club_panels_scanned(2))
+
     def test_save_club_image(self):
         path = club.save_club_image(1, b"png-bytes", "club.png")
         self.assertEqual(path, os.path.join(self.tmp.name, "club_images", "1", "club.png"))

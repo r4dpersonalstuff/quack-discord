@@ -67,7 +67,11 @@ from economy import (
 )
 from guide import send_help
 from command_groups import group_commands
-from club import migrate_club_db, get_club_roles, set_club_roles, save_club_image
+from club import (
+    migrate_club_db, get_club_roles, set_club_roles, save_club_image,
+    add_club_panel, get_club_panels, remove_club_panel,
+    is_club_panels_scanned, mark_club_panels_scanned,
+)
 from actions import (
     get_allowed_users, allow_user, revoke_user,
     get_event_reference, set_event_reference, clear_event_reference,
@@ -2788,6 +2792,67 @@ class ClubRoleDropdownView(discord.ui.View):
         self.add_item(ClubRoleSelectMenu(roles))
 
 
+def is_club_panel_message(message: discord.Message) -> bool:
+    """True if a bot message holds a club role dropdown."""
+    if bot.user is None or message.author.id != bot.user.id:
+        return False
+    for row in message.components:
+        for child in getattr(row, "children", []):
+            if getattr(child, "custom_id", None) == CLUB_ROLE_SELECT_ID:
+                return True
+    return False
+
+
+async def discover_club_panels(guild: discord.Guild):
+    """Find old club panels in channel history and save them once per server."""
+    me = guild.me
+    if me is not None:
+        for channel in guild.text_channels:
+            perms = channel.permissions_for(me)
+            if not (perms.view_channel and perms.read_message_history):
+                continue
+            try:
+                async for message in channel.history(limit=200):
+                    if is_club_panel_message(message):
+                        add_club_panel(guild.id, channel.id, message.id)
+            except discord.HTTPException:
+                continue
+    mark_club_panels_scanned(guild.id)
+
+
+async def refresh_club_panels(guild: discord.Guild, roles: list[discord.Role]):
+    """Rebuild the role dropdown on every saved club panel. Return (updated, failed)."""
+    if not is_club_panels_scanned(guild.id):
+        await discover_club_panels(guild)
+    updated = 0
+    failed = 0
+    for channel_id, message_id in get_club_panels(guild.id):
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(channel_id)
+            except discord.NotFound:
+                remove_club_panel(channel_id, message_id)
+                continue
+            except discord.HTTPException:
+                failed += 1
+                continue
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            remove_club_panel(channel_id, message_id)
+            continue
+        except discord.HTTPException:
+            failed += 1
+            continue
+        try:
+            await message.edit(view=ClubRoleDropdownView(roles))
+            updated += 1
+        except discord.HTTPException:
+            failed += 1
+    return updated, failed
+
+
 class ClubSetupChannelSelect(discord.ui.ChannelSelect):
     def __init__(self):
         super().__init__(
@@ -2885,7 +2950,8 @@ class ClubSetupView(discord.ui.View):
             embed.set_image(url=f"attachment://{name}")
             kwargs["file"] = discord.File(self.image_path, filename=name)
         try:
-            await target_ch.send(embed=embed, view=ClubRoleDropdownView(roles), **kwargs)
+            panel_msg = await target_ch.send(embed=embed, view=ClubRoleDropdownView(roles), **kwargs)
+            add_club_panel(interaction.guild.id, panel_msg.channel.id, panel_msg.id)
         except discord.Forbidden:
             return await interaction.followup.send(
                 f"The bot does not have permission to send messages in {target_ch.mention}.", ephemeral=True
@@ -3041,29 +3107,51 @@ class ClubRoleSetupView(discord.ui.View):
                 ephemeral=True,
             )
         set_club_roles(self.guild_id, [r.id for r in roles])
+        await interaction.response.defer()
+        updated, failed = await refresh_club_panels(interaction.guild, roles)
         done_embed = discord.Embed(
             title="Club Roles Saved",
-            description=
+            description=(
                 ("Saved " + str(len(roles)) + " role(s): " + ", ".join(r.mention for r in roles))
-                if roles else "All club roles were cleared. The club dropdown has no options now.",
+                if roles else "All club roles were cleared. The club dropdown has no options now."
+            ) + club_panel_update_note(updated, failed),
             color=discord.Color.green(),
         )
-        await interaction.response.edit_message(embed=done_embed, view=None)
+        await interaction.edit_original_response(embed=done_embed, view=None)
         await audit.log_interaction(
             interaction, "Club roles saved",
-            [("Roles", ", ".join(role.mention for role in roles) or "none")],
+            [("Roles", ", ".join(role.mention for role in roles) or "none"),
+             ("Panels updated", str(updated)),
+             ("Panels not updated", str(failed))],
         )
 
     @discord.ui.button(label="Clear", style=discord.ButtonStyle.danger, row=1)
     async def clear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         set_club_roles(self.guild_id, [])
+        await interaction.response.defer()
+        updated, failed = await refresh_club_panels(interaction.guild, [])
         done_embed = discord.Embed(
             title="Club Roles Cleared",
-            description="All club roles were cleared. The club dropdown has no options now.",
+            description="All club roles were cleared. The club dropdown has no options now."
+            + club_panel_update_note(updated, failed),
             color=discord.Color.red(),
         )
-        await interaction.response.edit_message(embed=done_embed, view=None)
-        await audit.log_interaction(interaction, "Club roles cleared", [("Roles", "none")])
+        await interaction.edit_original_response(embed=done_embed, view=None)
+        await audit.log_interaction(
+            interaction, "Club roles cleared",
+            [("Roles", "none"),
+             ("Panels updated", str(updated)),
+             ("Panels not updated", str(failed))],
+        )
+
+
+def club_panel_update_note(updated: int, failed: int) -> str:
+    note = ""
+    if updated:
+        note += f"\nUpdated {updated} club panel(s) to use this role list."
+    if failed:
+        note += f"\nCould not update {failed} club panel(s). Check the bot's permissions."
+    return note
 
 
 @bot.tree.command(name="clubrole", description="Choose the fixed roles shown in every club dropdown")
