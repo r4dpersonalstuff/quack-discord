@@ -110,6 +110,19 @@ def _extract_json(raw):
 
 # ---------- content ----------
 
+QUIZ_TOPICS = [
+    "general knowledge",
+    "animation",
+    "art and design",
+    "UI and UX design",
+    "sound effects and audio",
+    "science",
+    "history",
+    "geography",
+    "technology",
+    "movies and games",
+]
+
 SAMPLE_QUIZ = [
     {"question": "What planet is known as the Red Planet?", "keywords": ["mars"]},
     {"question": "How many sides does a hexagon have?", "keywords": ["six", "6"]},
@@ -119,6 +132,10 @@ SAMPLE_QUIZ = [
     {"question": "Who painted the Mona Lisa?", "keywords": ["leonardo", "da vinci", "leonardo da vinci"]},
     {"question": "What is H2O commonly known as?", "keywords": ["water"]},
     {"question": "How many continents are there on Earth?", "keywords": ["seven", "7"]},
+    {"question": "Which animation studio created Toy Story?", "keywords": ["pixar"]},
+    {"question": "What does UI stand for?", "keywords": ["user interface"]},
+    {"question": "Which file format is commonly used for short sound effects in games?", "keywords": ["wav", "wave"]},
+    {"question": "Which color model uses red, green, and blue?", "keywords": ["rgb"]},
 ]
 
 SAMPLE_RIDDLES = [
@@ -145,7 +162,15 @@ SAMPLE_OPINIONS = [
 ]
 
 
+def _quiz_topic(topic):
+    text = (topic or "").strip()
+    if not text or text.lower() in ("random", "__random__", "acak"):
+        return random.choice(QUIZ_TOPICS)
+    return text
+
+
 async def _generate_quiz_question(topic):
+    chosen_topic = _quiz_topic(topic)
     try:
         import chat
         if getattr(chat, "AI_ENABLED", False):
@@ -153,9 +178,11 @@ async def _generate_quiz_question(topic):
                 "Create one short quiz question in English. "
                 "Return ONLY JSON: {\"question\": \"...\", \"keywords\": [\"...\"]}. "
                 "The question should be answerable in one short sentence. "
-                "Keywords are 3 to 6 short acceptable answers or key words."
+                "Keywords are 3 to 6 short acceptable answers or key words. "
+                "Vary the subject. Do not always ask about country capitals or geography. "
+                "Use the requested topic. Animation, art, UI/UX, and sound effects are valid topics."
             )
-            user_msg = f"Topic: {topic or 'general knowledge'}."
+            user_msg = f"Topic: {chosen_topic}."
             raw = await chat._ai_request(system, [{"role": "user", "content": user_msg}])
             data = _extract_json(raw)
             if isinstance(data, dict) and data.get("question") and isinstance(data.get("keywords"), list):
@@ -164,7 +191,10 @@ async def _generate_quiz_question(topic):
                     return str(data["question"]).strip(), kws
     except Exception as e:
         print(f"Daily quiz AI failed: {e}")
-    q = random.choice(SAMPLE_QUIZ)
+    # Fall back to a sample that matches the chosen topic when possible.
+    topic_lower = chosen_topic.lower()
+    matching = [q for q in SAMPLE_QUIZ if any(word in q["question"].lower() for word in topic_lower.split())]
+    q = random.choice(matching or SAMPLE_QUIZ)
     return q["question"], list(q["keywords"])
 
 
@@ -431,7 +461,7 @@ async def auto_quiz_tick(bot):
                 channel,
                 getattr(getattr(channel, "guild", None), "id", 0),
                 bot.user.id if bot.user else 0,
-                "",
+                "__random__",
             )
         except Exception as e:
             print(f"Auto quiz send failed: {e}")
@@ -506,11 +536,17 @@ class DailyQuizPanelView(discord.ui.View):
         self.guild_id = guild_id
         self.channel_id = channel_id
         self.message = None
+        self.topic = "__random__"
         self.tz_select = discord.ui.Select(
             placeholder="Choose local timezone", row=3, options=self._tz_options()
         )
         self.tz_select.callback = self.pick_timezone
         self.add_item(self.tz_select)
+        self.topic_select = discord.ui.Select(
+            placeholder="Choose quiz topic", row=4, options=self._topic_options()
+        )
+        self.topic_select.callback = self.pick_topic
+        self.add_item(self.topic_select)
         self.refresh_buttons()
 
     def _tz_options(self):
@@ -530,6 +566,16 @@ class DailyQuizPanelView(discord.ui.View):
         ))
         return options
 
+    def _topic_options(self):
+        options = [
+            discord.SelectOption(label="Random topic", value="__random__", description="Pick a random topic", default=self.topic == "__random__"),
+        ]
+        for topic in QUIZ_TOPICS:
+            options.append(discord.SelectOption(
+                label=topic.title(), value=topic, description=topic, default=self.topic == topic
+            ))
+        return options
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.author_id:
             return True
@@ -545,6 +591,7 @@ class DailyQuizPanelView(discord.ui.View):
             discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
         )
         self.tz_select.options = self._tz_options()
+        self.topic_select.options = self._topic_options()
 
     def panel_text(self):
         enabled = auto_quiz_enabled()
@@ -558,6 +605,7 @@ class DailyQuizPanelView(discord.ui.View):
             f"Auto quiz: **{'On' if enabled else 'Off'}**",
             f"Time: **{hour:02d}:00 {tz_name}**",
             f"Channel: {channel_text}",
+            f"Topic: **{self.topic if self.topic != '__random__' else 'Random'}**",
         ]
         if enabled:
             lines.append(f"Next quiz: <t:{next_ts}:F> (<t:{next_ts}:R>)")
@@ -578,7 +626,7 @@ class DailyQuizPanelView(discord.ui.View):
     async def send_now(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
         try:
-            await _post_quiz(interaction.channel, self.guild_id, interaction.user.id, "")
+            await _post_quiz(interaction.channel, self.guild_id, interaction.user.id, self.topic)
         except Exception as e:
             await interaction.followup.send(f"Could not send the quiz: {e}", ephemeral=True)
             return
@@ -611,6 +659,11 @@ class DailyQuizPanelView(discord.ui.View):
             await interaction.response.send_modal(AutoQuizTimezoneModal(self))
             return
         set_text_setting(AUTO_TZ_KEY, value)
+        self.refresh_buttons()
+        await interaction.response.edit_message(content=self.panel_text(), view=self)
+
+    async def pick_topic(self, interaction: discord.Interaction):
+        self.topic = self.topic_select.values[0]
         self.refresh_buttons()
         await interaction.response.edit_message(content=self.panel_text(), view=self)
 
