@@ -678,10 +678,10 @@ class DailyQuizPanelView(discord.ui.View):
         await interaction.response.edit_message(content="Panel closed.", view=None)
 
 
-async def send_random_fun(interaction, kind="random"):
-    await interaction.response.defer()
-    guild = interaction.guild
-    channel = interaction.channel
+FUN_KINDS = [("random", "Random"), ("fact", "Fun Fact"), ("riddle", "Riddle"), ("opinion", "Opinion")]
+
+
+async def _post_fun(channel, guild_id, author_id, kind="random"):
     kind = (kind or "random").lower().strip()
     if kind not in ("fact", "riddle", "opinion", "random"):
         kind = "random"
@@ -690,34 +690,100 @@ async def send_random_fun(interaction, kind="random"):
 
     if kind == "fact":
         content = await _generate_fact()
-        msg = await interaction.followup.send(
-            f"**Fun Fact**\n{content}",
-            wait=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        if msg is not None:
-            _store_post(guild.id, channel.id, msg.id, interaction.user.id, "fact", content)
+        text = f"**Fun Fact**\n{content}"
+        msg = await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        _store_post(guild_id, channel.id, msg.id, author_id, "fact", content)
     elif kind == "riddle":
         riddle, answer, keywords = await _generate_riddle()
         text = f"**Riddle**\n{riddle}\nReply to this message with your guess."
-        msg = await interaction.followup.send(
-            text,
-            wait=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        if msg is not None:
-            _store_post(guild.id, channel.id, msg.id, interaction.user.id, "riddle", riddle, answer=answer, keywords=keywords)
+        msg = await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        _store_post(guild_id, channel.id, msg.id, author_id, "riddle", riddle, answer=answer, keywords=keywords)
     else:
         content = await _generate_opinion()
         text = f"**Opinion**\n{content}\nReply to this message with your thoughts."
-        msg = await interaction.followup.send(
-            text,
-            wait=True,
-            allowed_mentions=discord.AllowedMentions.none(),
+        msg = await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        _store_post(guild_id, channel.id, msg.id, author_id, "opinion", content)
+    return kind
+
+
+class RandomFunPanelView(discord.ui.View):
+    """Plain-text panel for sending random fun posts."""
+
+    def __init__(self, author_id: int, guild_id: int, channel_id: int):
+        super().__init__(timeout=600)
+        self.author_id = author_id
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.message = None
+        self.kind = "random"
+        self.kind_select = discord.ui.Select(
+            placeholder="Choose post kind", row=1, options=self._kind_options()
         )
-        if msg is not None:
-            _store_post(guild.id, channel.id, msg.id, interaction.user.id, "opinion", content)
-    await interaction.followup.send(f"Sent a {kind} post.", ephemeral=True)
+        self.kind_select.callback = self.pick_kind
+        self.add_item(self.kind_select)
+
+    def _kind_options(self):
+        return [
+            discord.SelectOption(
+                label=label, value=value, description=value, default=self.kind == value
+            )
+            for value, label in FUN_KINDS
+        ]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.author_id:
+            return True
+        await interaction.response.send_message(
+            "This panel belongs to another user.", ephemeral=True
+        )
+        return False
+
+    def refresh_buttons(self):
+        self.kind_select.options = self._kind_options()
+
+    def panel_text(self):
+        label = dict(FUN_KINDS).get(self.kind, "Random")
+        lines = [
+            "**Random Fun Panel**",
+            f"Kind: **{label}**",
+            "",
+            "Press Send Random Fun Now to post one fun post in this channel.",
+        ]
+        return "\n".join(lines)
+
+    async def refresh_message(self):
+        if self.message is None:
+            return
+        self.refresh_buttons()
+        try:
+            await self.message.edit(content=self.panel_text(), view=self)
+        except discord.HTTPException:
+            pass
+
+    @discord.ui.button(label="Send Random Fun Now", style=discord.ButtonStyle.primary, row=0)
+    async def send_now(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            kind = await _post_fun(interaction.channel, self.guild_id, interaction.user.id, self.kind)
+        except Exception as e:
+            text = str(e).strip()
+            lower = text.lower()
+            if "<html" in lower or "cloudflare" in lower or "1015" in lower or "429 too many requests" in lower:
+                text = "Discord is temporarily limiting requests. Please try again in a few minutes."
+            else:
+                text = (text.splitlines()[0] if text else type(e).__name__)[:200]
+            await interaction.followup.send(f"Could not send the post: {text}", ephemeral=True)
+            return
+        await interaction.followup.send(f"Sent a {kind} post in this channel.", ephemeral=True)
+
+    async def pick_kind(self, interaction: discord.Interaction):
+        self.kind = self.kind_select.values[0]
+        self.refresh_buttons()
+        await interaction.response.edit_message(content=self.panel_text(), view=self)
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.danger, row=2)
+    async def close_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="Panel closed.", view=None)
 
 
 async def send_quiz_leaderboard(interaction):
@@ -832,14 +898,18 @@ def register_commands(bot):
             view.panel_text(), view=view, ephemeral=True
         )
 
-    @bot.tree.command(name="random_fun", description="Send a random fun post (moderator only)")
-    @discord.app_commands.describe(kind="fact, riddle, opinion, or random")
+    @bot.tree.command(name="random_fun", description="Open the random fun panel (moderator only)")
     @discord.app_commands.guild_only()
-    async def random_fun(interaction: discord.Interaction, kind: str = "random"):
+    async def random_fun(interaction: discord.Interaction):
         if not interaction.user.guild_permissions.manage_messages:
             await interaction.response.send_message("You need the Manage Messages permission.", ephemeral=True)
             return
-        await send_random_fun(interaction, kind)
+        # Acknowledge first so slow database reads cannot expire the interaction.
+        await interaction.response.defer(ephemeral=True)
+        view = RandomFunPanelView(interaction.user.id, interaction.guild.id, interaction.channel.id)
+        view.message = await interaction.followup.send(
+            view.panel_text(), view=view, ephemeral=True
+        )
 
     @bot.tree.command(name="quiz_leaderboard", description="Show this month's quiz leaderboard")
     @discord.app_commands.guild_only()
