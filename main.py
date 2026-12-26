@@ -1741,16 +1741,24 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
         return await interaction.response.send_message("Bots do not have a student card.", ephemeral=True)
     await interaction.response.defer() # Loading state karena generate gambar butuh waktu
 
-    # Kolom Level = role reward level tertinggi yang sedang dimiliki member.
-    level_name = "New Student"
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT xp, level FROM levels WHERE user_id = ? AND guild_id = ?",
+            (target_user.id, interaction.guild.id)).fetchone()
+    current_xp, current_level = row if row else (0, 0)
+
+    # Kolom Rank = role reward level tertinggi yang sedang dimiliki member.
+    rank_name = "Newbie"
     for _, role_id in reversed(get_level_rewards(interaction.guild.id)):
         role = target_user.get_role(role_id)
         if role:
-            level_name = role.name
+            rank_name = role.name
             break
 
     student_id = await get_student_id(target_user)
-    image_buffer = await generate_rank_card(target_user, student_id, level_name)
+    image_buffer = await generate_rank_card(
+        target_user, student_id, rank_name,
+        current_level, current_xp, get_xp_for_level(current_level))
 
     # Kirim ke Discord sebagai pesan biasa (tanpa embed)
     file = discord.File(fp=image_buffer, filename="rank.png")
