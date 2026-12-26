@@ -628,7 +628,13 @@ class DailyQuizPanelView(discord.ui.View):
         try:
             await _post_quiz(interaction.channel, self.guild_id, interaction.user.id, self.topic)
         except Exception as e:
-            await interaction.followup.send(f"Could not send the quiz: {e}", ephemeral=True)
+            text = str(e).strip()
+            lower = text.lower()
+            if "<html" in lower or "cloudflare" in lower or "1015" in lower or "429 too many requests" in lower:
+                text = "Discord is temporarily limiting requests. Please try again in a few minutes."
+            else:
+                text = (text.splitlines()[0] if text else type(e).__name__)[:200]
+            await interaction.followup.send(f"Could not send the quiz: {text}", ephemeral=True)
             return
         await interaction.followup.send(
             "Quiz sent. Members can reply to the message in this channel to answer.",

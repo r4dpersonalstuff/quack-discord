@@ -128,6 +128,81 @@ intents.members = True
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
+RATE_LIMIT_MESSAGE = "Discord is temporarily limiting requests. Please try again in a few minutes."
+
+
+def _unwrap_error(error):
+    """Return the innermost exception wrapped by discord.py errors."""
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        original = getattr(current, "original", None)
+        if original is None:
+            break
+        current = original
+    return current
+
+
+def is_rate_limit_error(error) -> bool:
+    """True for Discord's Cloudflare block (HTML 429 / error 1015)."""
+    err = _unwrap_error(error)
+    if not isinstance(err, discord.HTTPException) or getattr(err, "status", None) != 429:
+        return False
+    text = (getattr(err, "text", "") or "").lower()
+    return "<html" in text or "cloudflare" in text or "1015" in text or "access denied" in text
+
+
+def error_log_text(error) -> str:
+    """Keep logs short; never print a full HTML error page."""
+    if is_rate_limit_error(error):
+        return "Discord rate limit block (Cloudflare 1015)."
+    text = str(error).strip()
+    first_line = text.splitlines()[0] if text else type(error).__name__
+    return first_line[:200]
+
+
+async def reply_interaction_message(interaction: discord.Interaction, msg: str):
+    """Send an ephemeral notice without raising if Discord rejects it."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+async def _log_ui_error(interaction: discord.Interaction, error: Exception) -> bool:
+    """Handle a rate-limit block from a view or modal. Return True if handled."""
+    if not is_rate_limit_error(error):
+        return False
+    guild_id = getattr(interaction.guild, "id", None)
+    print(f"[RATE-LIMIT] Discord blocked a request (guild={guild_id}, user={interaction.user.id}).")
+    await reply_interaction_message(interaction, RATE_LIMIT_MESSAGE)
+    return True
+
+
+_original_view_on_error = discord.ui.View.on_error
+
+
+async def _safe_view_on_error(self, interaction, error):
+    if await _log_ui_error(interaction, error):
+        return
+    await _original_view_on_error(self, interaction, error)
+
+
+discord.ui.View.on_error = _safe_view_on_error
+
+_original_modal_on_error = getattr(getattr(discord.ui, "Modal", None), "on_error", None)
+if _original_modal_on_error is not None:
+    async def _safe_modal_on_error(self, interaction, error):
+        if await _log_ui_error(interaction, error):
+            return
+        await _original_modal_on_error(self, interaction, error)
+
+    discord.ui.Modal.on_error = _safe_modal_on_error
+
 daily_fun.register_commands(bot)
 
 # RDS AI Instructor voice manager
@@ -253,6 +328,10 @@ def staff_only():
 async def on_app_command_error(interaction: discord.Interaction, error: discord.app_commands.AppCommandError):
     if isinstance(error, (app_commands.MissingPermissions, app_commands.CheckFailure)):
         msg = "You don't have permission to use this command."
+    elif is_rate_limit_error(error):
+        guild_id = getattr(interaction.guild, "id", None)
+        print(f"[RATE-LIMIT] Discord blocked a command (guild={guild_id}, user={interaction.user.id}).")
+        msg = RATE_LIMIT_MESSAGE
     else:
         # Detail error hanya masuk log; user cuma dapat kode rujukan singkat.
         error_id = secrets.token_hex(3).upper()
@@ -263,14 +342,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
             "Something went wrong while running that command."
             f" Reference: `ERR-{error_id}` - staff can look it up in the bot logs."
         )
-    try:
-        if interaction.response.is_done():
-            await interaction.followup.send(msg, ephemeral=True)
-        else:
-            await interaction.response.send_message(msg, ephemeral=True)
-    except discord.HTTPException:
-        # The interaction can already be expired; the log above is enough.
-        pass
+    await reply_interaction_message(interaction, msg)
 
 
 # BACKGROUND TASKS
@@ -325,7 +397,7 @@ async def check_market_expiry():
     try:
         await run_market_expiry(bot)
     except Exception as e:
-        print(f"Market expiry check failed: {e}")
+        print(f"Market expiry check failed: {error_log_text(e)}")
 
 
 @check_market_expiry.before_loop
@@ -340,7 +412,7 @@ async def check_rank_timeouts():
         if closed:
             print(f"Closed {closed} inactive rank interview(s).")
     except Exception as e:
-        print(f"Rank timeout check failed: {e}")
+        print(f"Rank timeout check failed: {error_log_text(e)}")
 
 
 @check_rank_timeouts.before_loop
@@ -353,7 +425,7 @@ async def check_trivia_events():
     try:
         await trivia_tick(bot)
     except Exception as e:
-        print(f"Trivia scheduler failed: {e}")
+        print(f"Trivia scheduler failed: {error_log_text(e)}")
 
 
 @check_trivia_events.before_loop
@@ -366,7 +438,7 @@ async def check_auto_quiz():
     try:
         await daily_fun.auto_quiz_tick(bot)
     except Exception as e:
-        print(f"Auto quiz scheduler failed: {e}")
+        print(f"Auto quiz scheduler failed: {error_log_text(e)}")
 
 
 @check_auto_quiz.before_loop
@@ -2699,16 +2771,12 @@ class RolePickerModal(discord.ui.Modal, title="Setup Role Picker"):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
         # Without a reply here, Discord only shows "The application did not respond".
-        print(f"Role picker modal failed: {error}")
+        if await _log_ui_error(interaction, error):
+            return
+        print(f"Role picker modal failed: {error_log_text(error)}")
         traceback.print_exception(type(error), error, error.__traceback__)
         msg = "Something went wrong while opening the role picker. Check the bot logs."
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(msg, ephemeral=True)
-            else:
-                await interaction.response.send_message(msg, ephemeral=True)
-        except discord.HTTPException:
-            pass
+        await reply_interaction_message(interaction, msg)
 
 
 @bot.tree.command(name="rolepicker", description="Create a role picker embed with interactive form & dropdown")
@@ -3015,16 +3083,12 @@ class ClubSetupModal(discord.ui.Modal, title="Setup Club"):
         )
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
-        print(f"Club setup modal failed: {error}")
+        if await _log_ui_error(interaction, error):
+            return
+        print(f"Club setup modal failed: {error_log_text(error)}")
         traceback.print_exception(type(error), error, error.__traceback__)
         msg = "Something went wrong while opening the club setup. Check the bot logs."
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(msg, ephemeral=True)
-            else:
-                await interaction.response.send_message(msg, ephemeral=True)
-        except discord.HTTPException:
-            pass
+        await reply_interaction_message(interaction, msg)
 
 
 @bot.tree.command(name="club_setup", description="Create a club panel with a fixed role dropdown")
