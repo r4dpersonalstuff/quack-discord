@@ -1,3 +1,5 @@
+import hashlib
+import json
 import io
 import os
 
@@ -42,6 +44,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from chat import (
+    get_text_setting, set_text_setting,
     handle_chat, build_server_text,
     ai_summary, AI_ENABLED,
     auto_reply_enabled, set_auto_reply_enabled,
@@ -129,7 +132,6 @@ intents.members = True
 intents.presences = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-RATE_LIMIT_MESSAGE = "Discord is temporarily limiting requests. Please try again in a few minutes."
 
 
 def _unwrap_error(error):
@@ -175,12 +177,14 @@ async def reply_interaction_message(interaction: discord.Interaction, msg: str):
 
 
 async def _log_ui_error(interaction: discord.Interaction, error: Exception) -> bool:
-    """Handle a rate-limit block from a view or modal. Return True if handled."""
+    """Log a rate-limit block from a view or modal. Return True if handled.
+
+    Nothing is sent back: another request during a block only makes it worse.
+    """
     if not is_rate_limit_error(error):
         return False
     guild_id = getattr(interaction.guild, "id", None)
     print(f"[RATE-LIMIT] Discord blocked a request (guild={guild_id}, user={interaction.user.id}).")
-    await reply_interaction_message(interaction, RATE_LIMIT_MESSAGE)
     return True
 
 
@@ -332,7 +336,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: discord.
     elif is_rate_limit_error(error):
         guild_id = getattr(interaction.guild, "id", None)
         print(f"[RATE-LIMIT] Discord blocked a command (guild={guild_id}, user={interaction.user.id}).")
-        msg = RATE_LIMIT_MESSAGE
+        return  # jangan kirim pesan lagi saat sedang diblokir
     else:
         # Detail error hanya masuk log; user cuma dapat kode rujukan singkat.
         error_id = secrets.token_hex(3).upper()
@@ -4628,12 +4632,24 @@ async def material_assign(interaction: discord.Interaction, material_id: int, su
 
 
 @bot.event
+async def sync_commands_if_changed():
+    """Sync the slash commands only when their definitions differ from the last sync."""
+    payload = [command.to_dict(bot.tree) for command in bot.tree.get_commands()]
+    digest = hashlib.sha256(json.dumps(
+        [bot.application_id, payload], sort_keys=True).encode()).hexdigest()
+    if get_text_setting("command_sync_hash") == digest and os.getenv("FORCE_SYNC") != "1":
+        print("Commands unchanged, sync skipped.")
+        return
+    synced = await bot.tree.sync()
+    set_text_setting("command_sync_hash", digest)
+    print(f"Synced {len(synced)} top-level command(s).")
+
+
 async def setup_hook():
     # Runs once per start (on_ready runs again after every reconnect).
     school.register_views(bot)
     try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} top-level command(s).")
+        await sync_commands_if_changed()
     except Exception as e:
         print(f"Failed to sync commands: {e}")
 

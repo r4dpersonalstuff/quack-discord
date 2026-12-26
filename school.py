@@ -187,12 +187,19 @@ async def sync_guild(guild):
         return
     if not guild.chunked:
         await guild.chunk()
+    failures = 0
     for member in sorted(guild.members, key=lambda m: (str(m.joined_at), m.id)):
         try:
             if await sync_member(member, config):
                 await asyncio.sleep(1)  # pelan supaya tidak kena rate limit
+                failures = 0
         except discord.HTTPException as e:
-            print(f"School sync failed for {member.id}: {e}")
+            failures += 1
+            print(f"School sync failed for {member.id}: {str(e)[:200]}")
+            if e.status == 429 or failures >= 3:
+                print(f"School sync stopped in {guild.id}; retrying next hour.")
+                return
+            await asyncio.sleep(2)
 
 
 async def judge(answers):
