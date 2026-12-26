@@ -360,7 +360,7 @@ async def _post_quiz(channel, guild_id, author_id, topic=""):
         f"**Daily Quiz**\n{question}\n"
         f"Reply to this message with your answer. {points} points for a correct answer."
     )
-    msg = await channel.send(content)
+    msg = await channel.send(content, allowed_mentions=discord.AllowedMentions.none())
     _store_quiz(guild_id, channel.id, msg.id, author_id, question, keywords, points)
     return msg
 
@@ -684,19 +684,31 @@ async def send_random_fun(interaction, kind="random"):
 
     if kind == "fact":
         content = await _generate_fact()
-        msg = await interaction.followup.send(f"**Fun Fact**\n{content}", wait=True)
+        msg = await interaction.followup.send(
+            f"**Fun Fact**\n{content}",
+            wait=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "fact", content)
     elif kind == "riddle":
         riddle, answer, keywords = await _generate_riddle()
         text = f"**Riddle**\n{riddle}\nReply to this message with your guess."
-        msg = await interaction.followup.send(text, wait=True)
+        msg = await interaction.followup.send(
+            text,
+            wait=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "riddle", riddle, answer=answer, keywords=keywords)
     else:
         content = await _generate_opinion()
         text = f"**Opinion**\n{content}\nReply to this message with your thoughts."
-        msg = await interaction.followup.send(text, wait=True)
+        msg = await interaction.followup.send(
+            text,
+            wait=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         if msg is not None:
             _store_post(guild.id, channel.id, msg.id, interaction.user.id, "opinion", content)
     await interaction.followup.send(f"Sent a {kind} post.", ephemeral=True)
@@ -715,7 +727,10 @@ async def send_quiz_leaderboard(interaction):
         for i, row in enumerate(rows, start=1):
             prefix = medals[i - 1] if i <= 3 else f"**{i}.**"
             lines.append(f"{prefix} <@{row['user_id']}> - **{row['points']}** points ({row['correct']} correct)")
-    await interaction.followup.send("\n".join(lines))
+    await interaction.followup.send(
+        "\n".join(lines),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 # ---------- message handling ----------

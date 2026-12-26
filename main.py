@@ -300,7 +300,10 @@ async def check_scheduled_messages():
                         ch = None
                 if ch:
                     try:
-                        await ch.send(chosen_msg)
+                        await ch.send(
+                            chosen_msg,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
                     except Exception as e:
                         print(f"Failed to send auto-message to the channel {ch_id}: {e}")
 
@@ -543,7 +546,11 @@ async def on_message(message: discord.Message):
                 for achievement in check_achievements(message.author.id, message.guild.id):
                     text += "\n" + format_unlock(achievement)
                 try:
-                    await message.channel.send(text, delete_after=10)
+                    await message.channel.send(
+                        text,
+                        delete_after=10,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
                 except discord.HTTPException as e:
                     print(f"Failed to send the level-up message in {message.channel.id}: {e}")
         except Exception as e:
@@ -559,7 +566,8 @@ async def on_message(message: discord.Message):
                 try:
                     for achievement in check_achievements(message.author.id, message.guild.id):
                         await message.channel.send(
-                            format_unlock(achievement, message.author.mention)
+                            format_unlock(achievement),
+                            allowed_mentions=discord.AllowedMentions.none(),
                         )
                 except discord.HTTPException as e:
                     print(f"Achievement notice failed for {message.author.id}: {e}")
@@ -3237,7 +3245,10 @@ async def marketplaceunban_command(interaction: discord.Interaction, user: disco
         interaction, "Marketplace access restored",
         [("Member", f"{user.mention} (`{user.id}`)")],
     )
-    await interaction.followup.send(f"{user.mention} can access the Marketplace channels again.")
+    await interaction.followup.send(
+        f"{user.display_name} can access the Marketplace channels again.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 @bot.tree.command(name="mypost", description="View, edit, renew, or close your own marketplace listings")

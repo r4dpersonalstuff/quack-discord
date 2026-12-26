@@ -21,6 +21,10 @@ import audit
 from emojis import GREETINGS_EMOJI
 from market import DB_NAME
 
+# Keep the member ping available, but never let a template ping roles or @everyone.
+MESSAGE_ALLOWED_MENTIONS = discord.AllowedMentions(
+    users=True, roles=False, everyone=False, replied_user=False
+)
 MAX_MESSAGE_LENGTH = 1500
 WELCOME_IMAGE_SIZE = (1460, 620)
 WELCOME_BG_NAMES = ("WelcomeBanner.png", "WelcomeBanner.jpg", "WelcomeBanner.jpeg", "WelcomeBanner.webp")
@@ -260,7 +264,11 @@ async def _send(kind: str, member: discord.Member) -> bool:
             print(f"Failed to make the welcome picture for {member.id}: {e}")
 
     try:
-        await channel.send(render_message(settings["message"], member), **extra)
+        await channel.send(
+            render_message(settings["message"], member),
+            allowed_mentions=MESSAGE_ALLOWED_MENTIONS,
+            **extra,
+        )
     except discord.HTTPException as e:
         print(f"Failed to send the {kind} message in {guild.id}: {e}")
         return False
@@ -415,7 +423,11 @@ class MessagePanelView(discord.ui.View):
             except Exception as e:
                 print(f"Failed to make the welcome test picture: {e}")
         try:
-            await channel.send(render_message(self.message, interaction.user), **extra)
+            await channel.send(
+                render_message(self.message, interaction.user),
+                allowed_mentions=MESSAGE_ALLOWED_MENTIONS,
+                **extra,
+            )
         except discord.Forbidden:
             return await interaction.followup.send(
                 f"The bot has no permission to send messages in {channel.mention}.", ephemeral=True

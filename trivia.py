@@ -449,6 +449,7 @@ async def _finish_event(bot, event):
         await _send_channel(
             bot, event["channel_id"],
             content=f"Congratulations to <@{rows[0]['user_id']}>, our trivia champion! 🎉",
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
