@@ -39,9 +39,11 @@ def _join_time(member):
     return member.joined_at or datetime.now(timezone.utc)
 
 
-def assign_student_ids(guild_id: int, members) -> None:
+def assign_student_ids(guild_id: int, members, years=None) -> None:
     """Beri ID ke semua member (non-bot) yang belum punya, urut waktu join."""
-    queue = sorted((m for m in members if not m.bot), key=lambda m: (_join_time(m), m.id))
+    """years: {user_id: angkatan}. Kalau diisi, hanya member itu yang diberi ID."""
+    queue = sorted((m for m in members if not m.bot and (years is None or m.id in years)),
+                   key=lambda m: (_join_time(m), m.id))
     conn = sqlite3.connect(DB_NAME, timeout=10)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -50,7 +52,7 @@ def assign_student_ids(guild_id: int, members) -> None:
         for member in queue:
             if member.id in have:
                 continue
-            year = _join_time(member).astimezone(WIB).year
+            year = years[member.id] if years else _join_time(member).astimezone(WIB).year
             seq = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM student_ids WHERE guild_id = ? AND year = ?",
                 (guild_id, year)).fetchone()[0]
@@ -69,14 +71,31 @@ async def sync_student_ids(guild) -> None:
     # Daftar member harus lengkap dulu, kalau tidak urutannya bisa salah.
     if not guild.chunked:
         await guild.chunk()
-    assign_student_ids(guild.id, guild.members)
+    years = school_years(guild.id)
+    if years is None or years:
+        assign_student_ids(guild.id, guild.members, years)
 
 
-async def get_student_id(member) -> str:
-    await sync_student_ids(member.guild)
-    assign_student_ids(member.guild.id, [member])  # jaga-jaga kalau belum ada di cache
+def school_years(guild_id: int):
+    """None kalau sistem sekolah belum aktif; kalau aktif, {user_id: angkatan}."""
     with sqlite3.connect(DB_NAME) as conn:
-        year, seq = conn.execute(
+        active = conn.execute(
+            "SELECT 1 FROM school_config WHERE guild_id = ? AND activated_at IS NOT NULL",
+            (guild_id,)).fetchone()
+        if not active:
+            return None
+        return dict(conn.execute(
+            "SELECT user_id, cohort FROM school_students WHERE guild_id = ?", (guild_id,)))
+
+
+async def get_student_id(member):
+    """Student ID member, atau None kalau belum diterima."""
+    await sync_student_ids(member.guild)
+    years = school_years(member.guild.id)
+    if years is None or member.id in years:
+        assign_student_ids(member.guild.id, [member], years)  # kalau belum ada di cache
+    with sqlite3.connect(DB_NAME) as conn:
+        row = conn.execute(
             "SELECT year, seq FROM student_ids WHERE guild_id = ? AND user_id = ?",
             (member.guild.id, member.id)).fetchone()
-    return format_student_id(year, seq)
+    return format_student_id(*row) if row else None

@@ -35,6 +35,7 @@ import time
 import traceback
 from rank_card import generate_rank_card
 from student_id import migrate_student_id_db, sync_student_ids, get_student_id
+import school
 from datetime import datetime, timedelta
 import discord
 from discord import app_commands
@@ -680,6 +681,10 @@ async def on_member_join(member: discord.Member):
         await sync_student_ids(member.guild)
     except Exception as e:
         print(f"Student ID failed for {member.id} in {member.guild.id}: {e}")
+    try:
+        await school.on_join(member)
+    except Exception as e:
+        print(f"School join failed for {member.id} in {member.guild.id}: {e}")
     try:
         await send_welcome(member)
     except Exception as e:
@@ -1756,6 +1761,10 @@ async def rank_command(interaction: discord.Interaction, user: discord.Member = 
             break
 
     student_id = await get_student_id(target_user)
+    if student_id is None:
+        return await interaction.followup.send(
+            f"{target_user.display_name} belum terdaftar. Daftar dulu di channel pendaftaran.",
+            allowed_mentions=discord.AllowedMentions.none())
     image_buffer = await generate_rank_card(
         target_user, student_id, rank_name,
         current_level, current_xp, get_xp_for_level(current_level))
@@ -4621,6 +4630,7 @@ async def material_assign(interaction: discord.Interaction, material_id: int, su
 @bot.event
 async def setup_hook():
     # Runs once per start (on_ready runs again after every reconnect).
+    school.register_views(bot)
     try:
         synced = await bot.tree.sync()
         print(f"Synced {len(synced)} top-level command(s).")
@@ -4630,6 +4640,7 @@ async def setup_hook():
 
 @bot.event
 async def on_ready():
+    school.start(bot)
     # Member lama yang belum punya Student ID diberi nomor sesuai urutan join.
     for guild in bot.guilds:
         try:
@@ -4683,6 +4694,7 @@ async def on_ready():
 
 # Must stay after every command definition.
 group_commands(bot)
+school.setup(bot)
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 if not TOKEN:
