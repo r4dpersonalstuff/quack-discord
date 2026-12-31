@@ -40,7 +40,7 @@ def _join_time(member):
 
 
 def assign_student_ids(guild_id: int, members, years=None) -> None:
-    """Beri ID ke semua member (non-bot) yang belum punya, urut waktu join."""
+    """Beri ID hanya kepada member yang tercantum sebagai siswa diterima."""
     """years: {user_id: angkatan}. Kalau diisi, hanya member itu yang diberi ID."""
     queue = sorted((m for m in members if not m.bot and (years is None or m.id in years)),
                    key=lambda m: (_join_time(m), m.id))
@@ -68,12 +68,14 @@ def assign_student_ids(guild_id: int, members, years=None) -> None:
 
 
 async def sync_student_ids(guild) -> None:
-    # Daftar member harus lengkap dulu, kalau tidak urutannya bisa salah.
+    # Student ID hanya untuk siswa yang sudah diterima. Jangan membuat ID
+    # sebelum sistem aktif atau untuk seluruh anggota server.
+    years = school_years(guild.id)
+    if years is None or not years:
+        return
     if not guild.chunked:
         await guild.chunk()
-    years = school_years(guild.id)
-    if years is None or years:
-        assign_student_ids(guild.id, guild.members, years)
+    assign_student_ids(guild.id, guild.members, years)
 
 
 def school_years(guild_id: int):
@@ -90,10 +92,14 @@ def school_years(guild_id: int):
 
 async def get_student_id(member):
     """Student ID member, atau None kalau belum diterima."""
+    years = school_years(member.guild.id)
+    if years is None or member.id not in years:
+        return None
     await sync_student_ids(member.guild)
     years = school_years(member.guild.id)
-    if years is None or member.id in years:
-        assign_student_ids(member.guild.id, [member], years)  # kalau belum ada di cache
+    if not years or member.id not in years:
+        return None
+    assign_student_ids(member.guild.id, [member], years)
     with sqlite3.connect(DB_NAME) as conn:
         row = conn.execute(
             "SELECT year, seq FROM student_ids WHERE guild_id = ? AND user_id = ?",

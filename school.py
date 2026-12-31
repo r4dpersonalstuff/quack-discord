@@ -20,12 +20,12 @@ from student_id import WIB, assign_student_ids
 
 FIRST_COHORT = 2027
 REJECT_COOLDOWN = 300
-QUESTIONS = [  # (label maks. 45 karakter, contoh isian)
-    ("Kenapa tertarik join RoSchool?", "Ceritakan alasanmu"),
-    ("Pengalamanmu di Roblox Studio?", "Pemula juga boleh"),
-    ("Bidang yang ingin dipelajari?", "scripting, building, modeling, UI, animasi"),
-    ("Game apa yang ingin kamu buat?", "Ide game impianmu"),
-    ("Siap ikut aturan? Sebut satu yang penting", "Jelaskan kenapa aturan itu penting"),
+QUESTIONS = [  # Discord Modal membatasi maksimal lima input
+    ("Roblox Username", "Masukkan username Roblox kamu"),
+    ("Student Display Name", "Nama yang ingin ditampilkan di RoSchool"),
+    ("Main Interest", "Contoh: Scripting, Building, UI, Animation"),
+    ("Experience Level", "Beginner, Intermediate, atau Advanced"),
+    ("About Yourself", "Ceritakan sedikit tentang dirimu (opsional)"),
 ]
 AI_PROMPT = (
     "Kamu petugas penerimaan siswa baru RoSchool, komunitas belajar Roblox. "
@@ -51,8 +51,30 @@ def init_db():
             guild_id INTEGER, user_id INTEGER, cohort INTEGER, accepted_at TEXT,
             PRIMARY KEY (guild_id, user_id));
         CREATE TABLE IF NOT EXISTS school_pending (
-            guild_id INTEGER, user_id INTEGER, PRIMARY KEY (guild_id, user_id));
+            guild_id INTEGER, user_id INTEGER, answers_json TEXT, submitted_at TEXT,
+            PRIMARY KEY (guild_id, user_id));
+        CREATE TABLE IF NOT EXISTS student_profiles (
+            guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            roblox_username TEXT, display_name TEXT, main_interest TEXT,
+            experience_level TEXT, about TEXT, updated_at TEXT,
+            PRIMARY KEY (guild_id, user_id));
+        CREATE TABLE IF NOT EXISTS school_enrollments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL, answers_json TEXT NOT NULL,
+            status TEXT NOT NULL, reason TEXT, submitted_at TEXT NOT NULL,
+            reviewed_at TEXT, reviewer_id INTEGER);
+        CREATE TABLE IF NOT EXISTS school_rejections (
+            guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            rejected_at REAL NOT NULL, reason TEXT,
+            PRIMARY KEY (guild_id, user_id));
         """)
+        # Migrasi aman untuk database lama yang masih memiliki school_pending
+        # dengan dua kolom saja.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(school_pending)")}
+        if "answers_json" not in columns:
+            conn.execute("ALTER TABLE school_pending ADD COLUMN answers_json TEXT")
+        if "submitted_at" not in columns:
+            conn.execute("ALTER TABLE school_pending ADD COLUMN submitted_at TEXT")
 
 
 def _query(sql, args=()):
@@ -116,14 +138,44 @@ async def apply_roles(member, config, cohort, day=None) -> bool:
     return changed
 
 
-async def accept(member) -> str:
-    """Terima member. Mengembalikan pesan untuk pendaftar."""
+def _save_profile(guild_id, user_id, answers):
+    values = {
+        "Roblox Username": answers.get("Roblox Username", "").strip(),
+        "Student Display Name": answers.get("Student Display Name", "").strip(),
+        "Main Interest": answers.get("Main Interest", "").strip(),
+        "Experience Level": answers.get("Experience Level", "").strip(),
+        "About Yourself": answers.get("About Yourself", "").strip(),
+    }
+    _query("""INSERT INTO student_profiles
+        (guild_id,user_id,roblox_username,display_name,main_interest,experience_level,about,updated_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(guild_id,user_id) DO UPDATE SET
+        roblox_username=excluded.roblox_username, display_name=excluded.display_name,
+        main_interest=excluded.main_interest, experience_level=excluded.experience_level,
+        about=excluded.about, updated_at=excluded.updated_at""",
+        (guild_id,user_id,values["Roblox Username"],values["Student Display Name"],
+         values["Main Interest"],values["Experience Level"],values["About Yourself"],
+         datetime.now(timezone.utc).isoformat()))
+
+
+def _record_enrollment(guild_id, user_id, answers, status, reason="", reviewer_id=None):
+    now = datetime.now(timezone.utc).isoformat()
+    _query("""INSERT INTO school_enrollments
+        (guild_id,user_id,answers_json,status,reason,submitted_at,reviewed_at,reviewer_id)
+        VALUES (?,?,?,?,?,?,?,?)""",
+        (guild_id,user_id,json.dumps(answers,ensure_ascii=False),status,reason,now,
+         now if status in ("approved", "rejected") else None,reviewer_id))
+
+
+async def accept(member, answers=None, reviewer_id=None) -> str:
+    """Terima member dan simpan profil jika data pendaftaran tersedia."""
     config = get_config(member.guild.id)
     cohort = get_cohort(member.guild.id, member.id) or cohort_for(today())
     add_student(member.guild.id, member.id, cohort)
-    assign_student_ids(member.guild.id, [member], years={member.id: cohort})
+    if answers:
+        _save_profile(member.guild.id, member.id, answers)
     _query("DELETE FROM school_pending WHERE guild_id = ? AND user_id = ?",
            (member.guild.id, member.id))
+    assign_student_ids(member.guild.id, [member], years={member.id: cohort})
     try:
         await apply_roles(member, config, cohort)
     except discord.HTTPException as e:
@@ -167,11 +219,8 @@ async def sync_member(member, config):
     if member.bot or not config.get("activated_at"):
         return False
     cohort = get_cohort(member.guild.id, member.id)
-    activated = datetime.fromisoformat(config["activated_at"])
-    if cohort is None and member.joined_at and member.joined_at <= activated:
-        cohort = max(FIRST_COHORT, activated.astimezone(WIB).year)  # member lama
-        add_student(member.guild.id, member.id, cohort)
-        assign_student_ids(member.guild.id, [member], years={member.id: cohort})
+    # Anggota yang sudah ada sebelum aktivasi tidak otomatis menjadi siswa.
+    # Mereka tetap calon siswa sampai menyelesaikan enrollment.
     if cohort is not None:
         return await apply_roles(member, config, cohort)
     calon = member.guild.get_role(config.get("calon_role") or 0)
@@ -231,12 +280,16 @@ class RegisterModal(discord.ui.Modal, title="Pendaftaran Siswa Baru RoSchool"):
     def __init__(self):
         super().__init__()
         for label, hint in QUESTIONS:
+            optional = label == "About Yourself"
             self.add_item(discord.ui.TextInput(
                 label=label, placeholder=hint, style=discord.TextStyle.paragraph,
-                min_length=2, max_length=500))
+                required=not optional, min_length=0 if optional else 2, max_length=500))
 
     async def on_submit(self, interaction: discord.Interaction):
         member = interaction.user
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Pendaftaran hanya bisa dilakukan di server RoSchool.", ephemeral=True)
         key = (interaction.guild.id, member.id)
         if key in _busy:
             return await interaction.response.send_message(
@@ -253,7 +306,10 @@ class RegisterModal(discord.ui.Modal, title="Pendaftaran Siswa Baru RoSchool"):
                 if staff is None:
                     return await interaction.followup.send(
                         "Penilaian sedang bermasalah. Tolong hubungi staff.", ephemeral=True)
-                _query("INSERT OR IGNORE INTO school_pending VALUES (?, ?)", key)
+                _query("INSERT OR REPLACE INTO school_pending (guild_id,user_id,answers_json,submitted_at) VALUES (?,?,?,?)",
+                       (interaction.guild.id, member.id, json.dumps(answers, ensure_ascii=False),
+                        datetime.now(timezone.utc).isoformat()))
+                _record_enrollment(interaction.guild.id, member.id, answers, "pending", "AI review unavailable")
                 view = discord.ui.View(timeout=None)
                 view.add_item(ReviewButton("terima", member.id))
                 view.add_item(ReviewButton("tolak", member.id))
@@ -261,11 +317,15 @@ class RegisterModal(discord.ui.Modal, title="Pendaftaran Siswa Baru RoSchool"):
                 message = "Jawabanmu diteruskan ke staff. Tunggu keputusannya ya."
             elif passed:
                 status = "DITERIMA oleh AI"
-                message = await accept(member)
+                _record_enrollment(interaction.guild.id, member.id, answers, "approved", reason, None)
+                message = await accept(member, answers)
             else:
                 status = f"DITOLAK oleh AI: {reason}"
                 _rejected[key] = time.monotonic()
-                message = f"Maaf, belum diterima. {reason}\nKamu bisa daftar ulang 5 menit lagi."
+                _query("INSERT OR REPLACE INTO school_rejections VALUES (?,?,?,?)",
+                       (interaction.guild.id, member.id, time.time(), reason))
+                _record_enrollment(interaction.guild.id, member.id, answers, "rejected", reason, None)
+                message = f"Maaf, pendaftaran belum dapat diterima. {reason}\nKamu bisa mencoba lagi dalam 5 menit."
             await interaction.followup.send(message, ephemeral=True, allowed_mentions=NO_PING)
             if staff:
                 extra = {"view": view} if view else {}
@@ -293,14 +353,30 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button],
         key = (interaction.guild.id, self.user_id)
         if not _query("SELECT 1 FROM school_pending WHERE guild_id = ? AND user_id = ?", key):
             return await interaction.response.send_message("Sudah diproses.", ephemeral=True)
+        pending_rows = _query("SELECT answers_json FROM school_pending WHERE guild_id = ? AND user_id = ?", key)
+        answers = {}
+        if pending_rows and pending_rows[0]["answers_json"]:
+            try:
+                answers = json.loads(pending_rows[0]["answers_json"])
+            except (TypeError, json.JSONDecodeError):
+                answers = {}
         _query("DELETE FROM school_pending WHERE guild_id = ? AND user_id = ?", key)
         await interaction.response.defer()
         member = interaction.guild.get_member(self.user_id)
         if member is None:
             text = "Member sudah keluar server."
         else:
-            note = (await accept(member) if self.action == "terima"
-                    else "Maaf, pendaftaranmu belum diterima. Silakan daftar ulang.")
+            if self.action == "terima":
+                _record_enrollment(interaction.guild.id, self.user_id, answers, "approved",
+                                   "Disetujui staff", interaction.user.id)
+                note = await accept(member, answers, interaction.user.id)
+            else:
+                reason = "Ditolak oleh staff"
+                _record_enrollment(interaction.guild.id, self.user_id, answers, "rejected",
+                                   reason, interaction.user.id)
+                _query("INSERT OR REPLACE INTO school_rejections VALUES (?,?,?,?)",
+                       (interaction.guild.id, self.user_id, time.time(), reason))
+                note = "Maaf, pendaftaranmu belum diterima. Kamu bisa mencoba lagi dalam 5 menit."
             try:
                 await member.send(note)
             except discord.HTTPException:
@@ -322,8 +398,10 @@ class RegisterView(discord.ui.View):
         if get_cohort(interaction.guild.id, interaction.user.id) is not None:
             await interaction.response.defer(ephemeral=True)
             return await interaction.followup.send(await accept(interaction.user), ephemeral=True)
-        wait = REJECT_COOLDOWN - (time.monotonic() - _rejected.get(
-            (interaction.guild.id, interaction.user.id), -REJECT_COOLDOWN))
+        rejection = _query("SELECT rejected_at FROM school_rejections WHERE guild_id = ? AND user_id = ?",
+                           (interaction.guild.id, interaction.user.id))
+        last_rejected = rejection[0]["rejected_at"] if rejection else None
+        wait = REJECT_COOLDOWN - (time.time() - last_rejected) if last_rejected else 0
         if wait > 0:
             return await interaction.response.send_message(
                 f"Tunggu {int(wait // 60) + 1} menit lagi sebelum daftar ulang.", ephemeral=True)
@@ -429,15 +507,18 @@ async def activate_cmd(interaction: discord.Interaction, yakin: bool):
     moment = datetime.now(timezone.utc)
     cohort = max(FIRST_COHORT, moment.astimezone(WIB).year)
     members = [m for m in guild.members if not m.bot]
-    for member in members:
-        add_student(guild.id, member.id, cohort)
-    # Sekali saja: Student ID lama diganti ke angkatan, urut waktu join.
-    _query("DELETE FROM student_ids WHERE guild_id = ?", (guild.id,))
-    assign_student_ids(guild.id, members, years={m.id: cohort for m in members})
+    # Anggota lama tidak otomatis dianggap lulus enrollment. Mereka mendapat
+    # role calon siswa dan dapat mendaftar melalui panel seperti anggota baru.
     set_config(guild.id, activated_at=moment.isoformat())
+    for member in members:
+        if calon not in member.roles:
+            try:
+                await member.add_roles(calon, reason="RoSchool: existing member enrollment")
+            except discord.HTTPException as exc:
+                print(f"Could not assign calon role to {member.id}: {exc}")
     failed = await lock_all(guild)
-    await _reply(interaction, f"Aktif. {len(members)} member lama masuk angkatan {cohort}; "
-                 f"role dibagikan bertahap. Channel gagal dikunci: {failed}.")
+    await _reply(interaction, f"Sistem aktif. {len(members)} member lama ditandai sebagai calon siswa "
+                 f"dan perlu menyelesaikan enrollment. Channel gagal dikunci: {failed}.")
     asyncio.create_task(sync_guild(guild))
 
 
